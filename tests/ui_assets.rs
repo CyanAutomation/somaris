@@ -25,11 +25,7 @@ async fn dashboard_and_assets_are_served_with_correct_content_types() {
             "text/javascript",
             "renderSettingsPage",
         ),
-        (
-            "/ui/rooms-page.mjs",
-            "text/javascript",
-            "renderRoomsPage",
-        ),
+        ("/ui/rooms-page.mjs", "text/javascript", "renderRoomsPage"),
         ("/ui/clock.mjs", "text/javascript", "formatClockTime"),
         (
             "/ui/api-docs.mjs",
