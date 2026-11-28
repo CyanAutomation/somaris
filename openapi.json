@@ -1512,6 +1512,17 @@
       },
       "options": { "operationId": "preflightAdminAuthLogin", "summary": "Browser CORS preflight", "responses": { "204": { "description": "Preflight accepted." } } }
     },
+    "/api/control/v1/auth/change-passphrase": {
+      "post": {
+        "operationId": "changeAdminPassphrase",
+        "summary": "Change the administrator passphrase",
+        "description": "Requires the current same-origin administrator session and the current passphrase. On success, all existing administrator sessions are revoked and a new session is issued to this browser.",
+        "parameters": [{ "$ref": "#/components/parameters/AdminSessionCookie" }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AdminPassphraseChangeRequest" } } } },
+        "responses": { "200": { "description": "Passphrase changed; the current browser receives a fresh administrator session.", "headers": { "Set-Cookie": { "schema": { "type": "string" } } }, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AdminAuthInfoEnvelope" } } } }, "400": { "$ref": "#/components/responses/Error" }, "401": { "$ref": "#/components/responses/Error" }, "403": { "$ref": "#/components/responses/Error" }, "404": { "$ref": "#/components/responses/Error" }, "429": { "description": "Too many failed administrator authentication attempts; wait before retrying.", "headers": { "Retry-After": { "description": "Seconds to wait before retrying.", "schema": { "type": "integer", "minimum": 1 } } }, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorEnvelope" } } } }, "500": { "$ref": "#/components/responses/Error" } }
+      },
+      "options": { "operationId": "preflightAdminAuthChangePassphrase", "summary": "Browser CORS preflight", "responses": { "204": { "description": "Preflight accepted." }, "403": { "$ref": "#/components/responses/Error" } } }
+    },
     "/api/control/v1/auth/logout": {
       "post": {
         "operationId": "logoutAdminAuth",
@@ -2552,13 +2563,21 @@
         "required": ["code", "passphrase"],
         "properties": {
           "code": { "type": "string" },
-          "passphrase": { "type": "string", "minLength": 12, "maxLength": 256 }
+          "passphrase": { "type": "string", "description": "10 to 256 Unicode code points; no character-class requirements.", "minLength": 10, "maxLength": 256 }
         }
       },
       "AdminLoginRequest": {
         "type": "object",
         "required": ["passphrase"],
-        "properties": { "passphrase": { "type": "string", "maxLength": 256 } }
+        "properties": { "passphrase": { "type": "string", "description": "Existing passphrases up to 256 Unicode code points are accepted; no minimum is imposed at sign-in.", "maxLength": 256 } }
+      },
+      "AdminPassphraseChangeRequest": {
+        "type": "object",
+        "required": ["current_passphrase", "new_passphrase"],
+        "properties": {
+          "current_passphrase": { "type": "string", "description": "The currently configured passphrase, up to 256 Unicode code points.", "maxLength": 256 },
+          "new_passphrase": { "type": "string", "description": "10 to 256 Unicode code points; no character-class requirements.", "minLength": 10, "maxLength": 256 }
+        }
       },
       "SetupChecksEnvelope": {
         "type": "object",

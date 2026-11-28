@@ -1,5 +1,6 @@
 import { escapeHtml, renderBlindActions, renderBlindCard, renderBlindStatus, renderIcon, renderButton, renderIconButton, renderLinkButton, renderDismissButton, renderDemoBanner, renderRoomGroup, renderRoomCollection, renderRoomPicker, roomFromChoice, renderServiceSummary, renderIconLinkButton, renderDestructiveButton, renderConfirmationPanel, renderDeviceList, renderTopbarActions, DISPLAY_MODE_OPTIONS, renderHomeSupportingSections, renderBatchControls, renderPanelNotice, renderInfoGrid, renderBatteryReading, renderRelativeTime, relativeTimeLabel, renderActivitySection, renderBackButton, renderMotorSpeedControl, renderCalibrationControls, renderEmptyState, renderHomeContent, renderPageHeader, renderDisclosure, renderMobileTabs, renderSnackbar, renderSnackbarRegion, } from './components.mjs';
 import { UI_PAGE_SIZE, windowPage, renderLoadMore } from './pagination.mjs';
+import { changeAdministratorPassphrase, passphraseConfirmationError, passphraseLengthError } from './admin-auth.mjs';
 import { createLazyModule } from './lazy-module.mjs';
 import { SnackbarQueue } from './snackbar.mjs';
 import { mountClock } from './clock.mjs';
@@ -811,6 +812,27 @@ function restoreAppFocus(appRoot, focusedAction) {
     actionTargets.find(element => element.dataset.action === preferredAction)?.focus({ preventScroll: true });
 }
 let pageRenderRevision = 0;
+function syncPassphraseLengthValidity(input) {
+    if (!input.value) {
+        input.setCustomValidity('');
+        return;
+    }
+    const minimum = input.dataset.codepointMin === undefined ? null : Number(input.dataset.codepointMin);
+    const maximum = input.dataset.codepointMax === undefined ? null : Number(input.dataset.codepointMax);
+    input.setCustomValidity(passphraseLengthError(input.value, minimum ?? undefined, maximum ?? undefined));
+}
+function syncAdminPassphraseConfirmation(form) {
+    const newPassphrase = form.elements.namedItem('new_passphrase');
+    const confirmation = form.elements.namedItem('confirm_new_passphrase');
+    if (!(newPassphrase instanceof HTMLInputElement) || !(confirmation instanceof HTMLInputElement))
+        return;
+    const confirmationError = passphraseConfirmationError(newPassphrase.value, confirmation.value);
+    if (confirmationError) {
+        confirmation.setCustomValidity(confirmationError);
+        return;
+    }
+    syncPassphraseLengthValidity(confirmation);
+}
 const addPageModule = createLazyModule(() => import('./add-page.mjs'));
 const settingsPageModule = createLazyModule(() => import('./settings-page.mjs'));
 const roomsPageModule = createLazyModule(() => import('./rooms-page.mjs'));
@@ -887,6 +909,8 @@ function render() {
         app.removeAttribute('aria-busy');
         app.removeAttribute('aria-label');
         app.innerHTML = `${state.demoMode ? renderDemoBanner() : ''}${content}${document.documentElement.dataset.displayMode === 'panel' ? '' : renderMobileTabs(route)}`;
+        for (const input of app.querySelectorAll('[data-codepoint-min], [data-codepoint-max]'))
+            syncPassphraseLengthValidity(input);
         for (const popover of app.querySelectorAll('[popover]'))
             popover.addEventListener('toggle', () => {
                 const trigger = app?.querySelector(`[aria-controls="${CSS.escape(popover.id)}"]`);
@@ -1955,6 +1979,11 @@ async function handleFormSubmit(event) {
         await submitAdminLogin(form);
         return;
     }
+    if (form.matches('[data-admin-change-passphrase]')) {
+        event.preventDefault();
+        await submitAdminPassphraseChange(form);
+        return;
+    }
     if (form.matches('[data-service-settings]')) {
         event.preventDefault();
         await submitServiceSettings(form);
@@ -2070,6 +2099,35 @@ async function submitAdminLogin(form) {
     catch (error) {
         snackbarQueue.push({ message: `Sign in failed: ${errorMessage(error)}`, tone: 'error' });
         render();
+    }
+}
+async function submitAdminPassphraseChange(form) {
+    for (const input of form.querySelectorAll('[data-codepoint-min], [data-codepoint-max]'))
+        syncPassphraseLengthValidity(input);
+    syncAdminPassphraseConfirmation(form);
+    if (!form.reportValidity())
+        return;
+    const values = new FormData(form);
+    const currentPassphrase = String(values.get('current_passphrase') || '');
+    const newPassphrase = String(values.get('new_passphrase') || '');
+    const button = form.querySelector('button[type="submit"]');
+    if (button)
+        button.disabled = true;
+    try {
+        await changeAdministratorPassphrase(api, currentPassphrase, newPassphrase);
+        form.reset();
+        for (const input of form.querySelectorAll('[data-codepoint-min], [data-codepoint-max]'))
+            syncPassphraseLengthValidity(input);
+        syncAdminPassphraseConfirmation(form);
+        snackbarQueue.push({ message: 'Administrator passphrase changed. Other administrator sessions were signed out.', tone: 'success' });
+        await loadServerSettings(true);
+    }
+    catch (error) {
+        snackbarQueue.push({ message: `Could not change the administrator passphrase: ${errorMessage(error)}`, tone: 'error' });
+    }
+    finally {
+        if (button)
+            button.disabled = false;
     }
 }
 async function logoutAdmin() {
@@ -2274,6 +2332,14 @@ if (app) {
                 snackbarQueue.resume(item.dataset.snackbarId ?? '', 'focus');
         });
         actionRoot.addEventListener('input', (event) => {
+            const passphraseInput = closestHtmlElement(event.target, '[data-codepoint-min], [data-codepoint-max]');
+            if (passphraseInput instanceof HTMLInputElement) {
+                syncPassphraseLengthValidity(passphraseInput);
+                const form = passphraseInput.closest('form[data-admin-change-passphrase]');
+                if (form instanceof HTMLFormElement)
+                    syncAdminPassphraseConfirmation(form);
+                return;
+            }
             const nameInput = closestHtmlElement(event.target, '[data-display-name]');
             if (nameInput instanceof HTMLInputElement) {
                 if (nameInput.getAttribute('aria-invalid') === 'true') {

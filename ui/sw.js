@@ -7,6 +7,7 @@ const PRECACHE = [
   '/ui/components.css',
   '/ui/panel.css',
   '/ui/app.mjs',
+  '/ui/admin-auth.mjs',
   '/ui/add-page.mjs',
   '/ui/lazy-module.mjs',
   '/ui/clock.mjs',

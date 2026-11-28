@@ -17,6 +17,8 @@ import {
   renderDeviceCardHeader,
   renderFreshnessIndicator,
   renderButton,
+  renderTextField,
+  renderPasswordField,
   renderIconButton,
   renderLinkButton,
   renderIconLinkButton,
@@ -363,6 +365,26 @@ test('shared button primitive escapes user text and supports icon-only accessibl
   const unsafeType = 'button" onclick="alert(1)' as unknown as 'button';
   const escapedType = parseMarkup(renderButton({label:'Unsafe type', type:unsafeType})).querySelector('button');
   assert.equal(escapedType?.getAttribute('onclick'), null);
+});
+
+test('shared text and password field primitives escape labels and expose code-point limits accessibly', () => {
+  const textField = parseMarkup(renderTextField({name:'code',label:'<Setup code>',required:true,autocomplete:'one-time-code'}));
+  assert.equal(textField.querySelector('label')?.textContent,'<Setup code>');
+  assert.equal(textField.querySelector('input')?.getAttribute('autocomplete'),'one-time-code');
+  assert.equal(textField.querySelector('input')?.hasAttribute('required'),true);
+
+  const passwordField = parseMarkup(renderPasswordField({
+    name:'new_passphrase',label:'New passphrase',required:true,autocomplete:'new-password',
+    minLength:10,maxLength:256,hint:'Symbols are optional.',
+  }));
+  const input = passwordField.querySelector('input');
+  assert.equal(input?.getAttribute('type'),'password');
+  assert.equal(input?.getAttribute('minlength'),'10');
+  assert.equal(input?.getAttribute('maxlength'),'512');
+  assert.equal(input?.dataset.codepointMin,'10');
+  assert.equal(input?.dataset.codepointMax,'256');
+  assert.equal(input?.getAttribute('aria-describedby'),'field-new_passphrase-hint');
+  assert.equal(passwordField.querySelector('#field-new_passphrase-hint')?.textContent,'Symbols are optional.');
 });
 
 test('icon-only actions expose an accessible name and an actionable enabled state', () => {
@@ -714,12 +736,21 @@ test('authenticated settings render editable bounded controls and require admini
  const base={themePreference:'auto',displayPreference:'auto',demoMode:false,diagnostics:null,simulators:null,managedCount:0,serviceError:null,serverSettings,serverSettingsError:null,adminAuthError:null,setupChecks:null};
  const locked=parseMarkup(renderSettingsPage({...base,adminAuth:{configured:false,authenticated:false,setup_required:true}}));
  assert.equal(locked.querySelector('[data-admin-setup] input[name="code"]')!==null,true);
+ assert.equal(locked.querySelector<HTMLInputElement>('[data-admin-setup] input[name="passphrase"]')?.dataset.codepointMin,'10');
+ assert.match(locked.querySelector('.settings-auth')?.textContent||'',/Symbols and character types are not required/);
  assert.equal(locked.querySelector('[data-service-settings] input'),null);
+ assert.equal(locked.querySelector('[data-admin-change-passphrase]'),null);
+ const signIn=parseMarkup(renderSettingsPage({...base,adminAuth:{configured:true,authenticated:false,setup_required:false}}));
+ assert.equal(signIn.querySelector<HTMLInputElement>('[data-admin-login] input[name="passphrase"]')?.hasAttribute('minlength'),false);
+ assert.equal(signIn.querySelector<HTMLInputElement>('[data-admin-login] input[name="passphrase"]')?.getAttribute('maxlength'),'512');
  const open=parseMarkup(renderSettingsPage({...base,adminAuth:{configured:true,authenticated:true,setup_required:false}}));
  assert.equal(open.querySelector('[data-service-settings] select[name="simulator_enabled"]')?.getAttribute('name'),'simulator_enabled');
  assert.equal(open.querySelector('[data-service-settings] input[name="adapter_scan_window_ms"]')?.getAttribute('max'),'10000');
  assert.equal(open.querySelector('[data-action="settings-reset"]')!==null,true);
  assert.equal(open.querySelector('[data-action="service-restart"]')!==null,true);
+ assert.equal(open.querySelector<HTMLInputElement>('[data-admin-change-passphrase] input[name="current_passphrase"]')?.getAttribute('autocomplete'),'current-password');
+ assert.equal(open.querySelector<HTMLInputElement>('[data-admin-change-passphrase] input[name="new_passphrase"]')?.dataset.codepointMin,'10');
+ assert.equal(open.querySelector<HTMLInputElement>('[data-admin-change-passphrase] input[name="confirm_new_passphrase"]')?.getAttribute('autocomplete'),'new-password');
 });
 
 test('battery and relative-time primitives show the last reading without cached jargon or duplicate info controls',()=>{
