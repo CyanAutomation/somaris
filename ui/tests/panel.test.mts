@@ -9,11 +9,12 @@ import {
   renderDeviceList,
   renderPanelNotice,
   renderTopbarActions,
+  renderLinkButton,
   renderRoomGroup,
   renderRoomCollection,
-  renderRoomPicker,
 } from '../components.mjs';
 import {renderClock} from '../clock.mjs';
+import {renderRoomsPage} from '../rooms-page.mjs';
 
 const styles = [
   'style.css',
@@ -180,36 +181,69 @@ test('blind position text stays clear of the interactive graphic in narrow cards
   }
 });
 
-test('room controls stack below the heading and keep 44px targets on mobile', async () => {
-  // Contract: UI-ROOM-02 in docs/test-contracts.md.
-  const room = renderRoomGroup({
-    room:'Living Room',
-    actionsMarkup:'<button class="button">Rename room</button><button class="button danger">Remove room</button>',
+test('room management page stacks its actions below the room heading and keeps 44px targets on mobile', async () => {
+  const rooms = renderRoomsPage({
+    rooms:[{name:'Living Room',blind_count:2}],
+    editingRoomName:null,
+    confirmingRoomRemoval:null,
   });
-  const picker = renderRoomPicker({id:'room-choice',rooms:['Living Room']});
   const page = await browser.newPage({viewport:{width:390,height:800}});
   try {
-    await page.setContent(`<!doctype html><html><head><style>${styles}</style></head><body><main class="app-shell">${room}${picker}</main></body></html>`);
+    await page.setContent(`<!doctype html><html><head><style>${styles}</style></head><body><main class="app-shell">${rooms}</main></body></html>`);
     const layout = await page.evaluate(() => {
-      const heading = document.querySelector('.room-group__heading h3')!.getBoundingClientRect();
-      const actions = document.querySelector('.room-group__actions')!.getBoundingClientRect();
-      const buttons = [...document.querySelectorAll('.room-group__actions button')].map(button => button.getBoundingClientRect());
-      const select = document.querySelector('.room-picker select')!.getBoundingClientRect();
-      const input = document.querySelector('.room-picker input')!;
-      input.closest('[data-room-custom-field]')!.removeAttribute('hidden');
-      const customInput = input.getBoundingClientRect();
+      const heading = document.querySelector('.room-management-card__summary')!.getBoundingClientRect();
+      const actions = document.querySelector('.room-management-card__actions')!.getBoundingClientRect();
+      const buttons = [...document.querySelectorAll('.room-management-card__actions button')].map(button => button.getBoundingClientRect());
       return {
         headingBottom:heading.bottom,
         actionsTop:actions.top,
         buttonSizes:buttons.map(button => [button.width,button.height]),
-        selectSize:[select.width,select.height],
-        customInputSize:[customInput.width,customInput.height],
       };
     });
     assert.ok(layout.actionsTop >= layout.headingBottom);
     assert.ok(layout.buttonSizes.every(([width,height]) => width >= 44 && height >= 44));
-    assert.ok(layout.selectSize[0] >= 44 && layout.selectSize[1] >= 44);
-    assert.ok(layout.customInputSize[0] >= 44 && layout.customInputSize[1] >= 44);
+
+    const editor = renderRoomsPage({
+      rooms:[{name:'Living Room',blind_count:2}],
+      editingRoomName:'Living Room',
+      confirmingRoomRemoval:null,
+    });
+    await page.setContent(`<!doctype html><html><head><style>${styles}</style></head><body><main class="app-shell">${editor}</main></body></html>`);
+    const editorLayout = await page.evaluate(() => {
+      const input = document.querySelector('.room-management-card__editor input')!.getBoundingClientRect();
+      const buttons = [...document.querySelectorAll('.room-management-card__editor-actions button')].map(button => button.getBoundingClientRect());
+      return {inputSize:[input.width,input.height],buttonSizes:buttons.map(button => [button.width,button.height])};
+    });
+    assert.ok(editorLayout.inputSize[0] >= 44 && editorLayout.inputSize[1] >= 44);
+    assert.ok(editorLayout.buttonSizes.every(([width,height]) => width >= 44 && height >= 44));
+  } finally {
+    await page.close();
+  }
+});
+
+test('manage-rooms entry stays reachable beside the blind count on narrow screens', async () => {
+  const list = renderDeviceList({
+    count:4,
+    headingActionsMarkup:renderLinkButton({label:'Manage rooms',href:'#rooms',variant:'secondary'}),
+  });
+  const page = await browser.newPage({viewport:{width:360,height:800}});
+  try {
+    await page.setContent(`<!doctype html><html><head><style>${styles}</style></head><body><main class="app-shell">${list}</main></body></html>`);
+    const layout = await page.evaluate(() => {
+      const title = document.querySelector('.device-list-heading h2')!.getBoundingClientRect();
+      const meta = document.querySelector('.device-list-heading__meta')!.getBoundingClientRect();
+      const link = document.querySelector('.device-list-heading__actions a')!.getBoundingClientRect();
+      return {
+        titleRight:title.right,
+        metaLeft:meta.left,
+        linkSize:[link.width,link.height],
+        documentWidth:document.documentElement.scrollWidth,
+        viewportWidth:window.innerWidth,
+      };
+    });
+    assert.ok(layout.metaLeft >= layout.titleRight);
+    assert.ok(layout.linkSize[0] >= 44 && layout.linkSize[1] >= 44);
+    assert.ok(layout.documentWidth <= layout.viewportWidth);
   } finally {
     await page.close();
   }

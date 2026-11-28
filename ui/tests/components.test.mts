@@ -18,6 +18,7 @@ import {
   renderFreshnessIndicator,
   renderButton,
   renderIconButton,
+  renderLinkButton,
   renderIconLinkButton,
   renderAddBlindButton,
   renderRoomPicker,
@@ -33,6 +34,8 @@ import {
   renderHomeContent,
   renderDisclosure,
   renderDeviceList,
+  renderPageHeader,
+  renderRoomManagementCard,
   renderMobileTabs,
   renderBatchControls,
   renderBatchFeedback,
@@ -254,6 +257,49 @@ test('mobile tabs show labels below their icons and expose the current route', (
   assert.equal(tabs[2]?.getAttribute('aria-current'), 'page');
   assert.deepEqual(tabs.map(tab => tab.querySelector('.mobile-tab__label')?.textContent), ['Blinds', 'Activity', 'Settings']);
   assert.equal(tabs[2]?.getAttribute('href'),'#settings');
+});
+
+test('room management stays under the blinds tab in mobile navigation', () => {
+  const tabs = parseMarkup(renderMobileTabs('rooms'));
+  assert.equal(tabs.querySelector('[href="#home"]')?.getAttribute('aria-current'), 'page');
+});
+
+test('device list heading can compose a reusable page action beside its count', () => {
+  const list = parseMarkup(renderDeviceList({
+    count:4,
+    headingActionsMarkup:renderLinkButton({label:'Manage rooms',href:'#rooms'}),
+  }));
+  assert.equal(list.querySelector('.device-list-heading h2')?.textContent, 'Your blinds');
+  assert.equal(list.querySelector('.device-list-heading .count')?.textContent, '4 blinds');
+  assert.equal(list.querySelector('.device-list-heading a')?.textContent, 'Manage rooms');
+  assert.equal(list.querySelector('.device-list-heading a')?.getAttribute('href'), '#rooms');
+  const link = parseMarkup(renderLinkButton({label:'<unsafe>',href:'javascript:alert(1)'})).querySelector('a');
+  assert.equal(link?.getAttribute('href'), '#home');
+  assert.equal(link?.textContent, '<unsafe>');
+  assert.match(link?.outerHTML || '', /&lt;unsafe&gt;/);
+});
+
+test('page header and room management card compose shared accessible primitives', () => {
+  const header = parseMarkup(renderPageHeader({
+    title:'Rooms & zones',
+    description:'Organize your blinds.',
+    backMarkup:'<a href="#home">Back</a>',
+    actionsMarkup:renderLinkButton({label:'Add room',href:'#add'}),
+  }));
+  assert.equal(header.querySelector('h1')?.textContent, 'Rooms & zones');
+  assert.equal(header.querySelector('.page-intro')?.textContent, 'Organize your blinds.');
+  assert.equal(header.querySelector('.page-header__actions a')?.getAttribute('href'), '#add');
+  assert.match(renderPageHeader({title:'<unsafe>'}), /&lt;unsafe&gt;/);
+
+  const room = parseMarkup(renderRoomManagementCard({
+    name:'Living Room',
+    blindCount:2,
+    actionsMarkup:'<button>Rename</button>',
+  }));
+  assert.equal(room.querySelector('h2')?.textContent, 'Living Room');
+  assert.equal(room.querySelector('[data-room-management-count]')?.textContent, '2 blinds');
+  assert.equal(room.querySelector('.room-management-card__actions button')?.textContent, 'Rename');
+  assert.equal(room.querySelector('[aria-labelledby]')?.getAttribute('aria-labelledby'), room.querySelector('h2')?.getAttribute('id'));
 });
 
 test('panel blind controls omit percentage positioning while other views retain it', () => {
@@ -828,14 +874,12 @@ test('room picker offers Unassigned, existing names, and a custom room field', (
   assert.equal(custom?.closest('[data-room-custom-field]')?.hasAttribute('hidden'), true);
 });
 
-test('room group provides reusable, accessible management actions', () => {
-  const group = parseMarkup(renderRoomGroup({
-    room:'Unassigned',
-    actionsMarkup:'<button type="button" data-action="room-rename">Rename room</button>',
-  }));
+test('dashboard room group is a presentation component without management controls', () => {
+  const group = parseMarkup(renderRoomGroup({room:'Unassigned'}));
   assert.equal(group.querySelector('.room-heading')?.textContent, 'Unassigned');
-  assert.equal(group.querySelector('[data-action="room-rename"]')?.textContent, 'Rename room');
   assert.match(group.querySelector('[data-room-group]')?.getAttribute('data-room-group') || '', /Unassigned/);
+  assert.equal(group.querySelector('[data-action]'), null);
+  assert.equal(group.querySelector('.room-group__actions'), null);
 });
 
 test('panel home omits supporting sections while regular view retains activity and service', () => {

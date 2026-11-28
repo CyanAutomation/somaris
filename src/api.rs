@@ -2088,6 +2088,7 @@ pub fn router(state: AppState) -> Router {
         .route("/ui/lazy-module.mjs", get(ui_lazy_module))
         .route("/ui/pagination.mjs", get(ui_pagination))
         .route("/ui/settings-page.mjs", get(ui_settings_page))
+        .route("/ui/rooms-page.mjs", get(ui_rooms_page))
         .route("/ui/clock.mjs", get(ui_clock))
         .route("/ui/api-docs.mjs", get(ui_api_docs))
         .route("/ui/components.mjs", get(ui_components))
@@ -2309,6 +2310,13 @@ async fn ui_settings_page() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
         include_str!("../ui/settings-page.mjs"),
+    )
+}
+
+async fn ui_rooms_page() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        include_str!("../ui/rooms-page.mjs"),
     )
 }
 

@@ -55,6 +55,11 @@ export interface ManagedDevice {
   battery?: BatteryReading | null;
 }
 
+export interface RoomSummary {
+  name: string;
+  blind_count: number;
+}
+
 export interface Observation {
   id: string;
   logical_id?: string;

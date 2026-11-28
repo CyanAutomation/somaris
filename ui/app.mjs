@@ -1,4 +1,4 @@
-import { escapeHtml, renderBlindActions, renderBlindCard, renderBlindStatus, renderIcon, renderButton, renderIconButton, renderDismissButton, renderDemoBanner, renderRoomGroup, renderRoomCollection, renderRoomPicker, roomFromChoice, renderServiceSummary, renderIconLinkButton, renderDestructiveButton, renderConfirmationPanel, renderDeviceList, renderTopbarActions, DISPLAY_MODE_OPTIONS, renderHomeSupportingSections, renderBatchControls, renderPanelNotice, renderInfoGrid, renderBatteryReading, renderRelativeTime, relativeTimeLabel, renderActivitySection, renderBackButton, renderMotorSpeedControl, renderCalibrationControls, renderEmptyState, renderHomeContent, renderDisclosure, renderMobileTabs, renderSnackbar, renderSnackbarRegion, } from './components.mjs';
+import { escapeHtml, renderBlindActions, renderBlindCard, renderBlindStatus, renderIcon, renderButton, renderIconButton, renderLinkButton, renderDismissButton, renderDemoBanner, renderRoomGroup, renderRoomCollection, renderRoomPicker, roomFromChoice, renderServiceSummary, renderIconLinkButton, renderDestructiveButton, renderConfirmationPanel, renderDeviceList, renderTopbarActions, DISPLAY_MODE_OPTIONS, renderHomeSupportingSections, renderBatchControls, renderPanelNotice, renderInfoGrid, renderBatteryReading, renderRelativeTime, relativeTimeLabel, renderActivitySection, renderBackButton, renderMotorSpeedControl, renderCalibrationControls, renderEmptyState, renderHomeContent, renderPageHeader, renderDisclosure, renderMobileTabs, renderSnackbar, renderSnackbarRegion, } from './components.mjs';
 import { UI_PAGE_SIZE, windowPage, renderLoadMore } from './pagination.mjs';
 import { createLazyModule } from './lazy-module.mjs';
 import { SnackbarQueue } from './snackbar.mjs';
@@ -308,13 +308,25 @@ export function validateRoomName(value) {
     return '';
 }
 export function roomNamesFromDevices(devices) {
+    return roomSummariesFromDevices(devices).map(room => room.name);
+}
+export function roomSummariesFromDevices(devices) {
     const rooms = new Map();
     for (const device of devices) {
         const name = device.enrollment.room?.trim();
-        if (name && !rooms.has(name.toLowerCase()))
-            rooms.set(name.toLowerCase(), name);
+        if (!name || name.toLowerCase() === 'unassigned')
+            continue;
+        const key = name.toLowerCase();
+        const existing = rooms.get(key);
+        if (existing)
+            existing.blind_count++;
+        else
+            rooms.set(key, { name, blind_count: 1 });
     }
-    return [...rooms.values()].sort((left, right) => left.localeCompare(right, undefined, { sensitivity: 'base' }));
+    return [...rooms.values()].sort((left, right) => left.name.localeCompare(right.name, undefined, { sensitivity: 'base' }));
+}
+export function renderDashboardRoomHeading(room) {
+    return renderRoomGroup({ room });
 }
 const terminalBatchStatuses = new Set(['completed', 'partial', 'failed', 'rejected']);
 function blindBatchIsLocked(batch) {
@@ -593,23 +605,6 @@ export function renderManagedDeviceCard(device, dashboard, panelMode, now = Date
 function card(device, showRoom = false) {
     return renderManagedDeviceCard(device, state, document.documentElement.dataset.displayMode === 'panel', Date.now(), showRoom);
 }
-function roomGroupMarkup(room, devices) {
-    const encoded = encodeURIComponent(room);
-    const unassigned = room === 'Unassigned';
-    const actionsMarkup = unassigned ? '' : `${renderButton({ label: 'Rename room', action: `room-rename:${encoded}`, variant: 'secondary' })}${renderDestructiveButton({ label: 'Remove room', action: `room-remove:${encoded}` })}`;
-    let managementMarkup = '';
-    if (editingRoomName === room) {
-        managementMarkup = `<form class="room-group__management" data-room-rename="${esc(encoded)}" novalidate><label class="field" for="room-name-${esc(encoded)}">Room name<input id="room-name-${esc(encoded)}" name="name" maxlength="40" required value="${esc(room)}" data-room-name-input aria-invalid="false" aria-describedby="room-name-${esc(encoded)}-error"><span id="room-name-${esc(encoded)}-error" class="field-error" data-room-name-error hidden role="alert"></span></label><div class="room-actions">${renderButton({ label: 'Cancel', action: `room-edit-cancel:${encoded}`, variant: 'secondary' })}${renderButton({ label: 'Save room', type: 'submit' })}</div></form>`;
-    }
-    else if (confirmingRoomRemoval === room) {
-        managementMarkup = `<div class="room-group__management">${renderConfirmationPanel({ title: `Remove ${room}?`, message: `${devices.length} ${devices.length === 1 ? 'blind will' : 'blinds will'} move to Unassigned. Their history will stay with each blind.`, confirmLabel: 'Remove room', confirmAction: `room-remove-confirm:${encoded}`, cancelAction: `room-remove-cancel:${encoded}` })}</div>`;
-    }
-    return renderRoomGroup({
-        room,
-        actionsMarkup,
-        managementMarkup,
-    });
-}
 function activityPanel() {
     const entries = state.activity || [];
     const list = entries.length
@@ -659,13 +654,14 @@ function home() {
         ? [...[...roomMap.values()].sort((left, right) => left.room.localeCompare(right.room, undefined, { sensitivity: 'base' })), ...(unassigned.length ? [{ room: 'Unassigned', devices: unassigned }] : [])]
         : [];
     const visibleRoomGroups = roomGroups.filter(group => group.devices.some(device => visibleIds.has(device.enrollment.id)));
-    const roomGroupsMarkup = visibleRoomGroups.map(group => roomGroupMarkup(group.room, group.devices)).join('');
+    const roomGroupsMarkup = visibleRoomGroups.map(group => renderDashboardRoomHeading(group.room)).join('');
     const roomCardsMarkup = visibleRoomGroups.flatMap(group => group.devices.filter(device => visibleIds.has(device.enrollment.id))).map(device => card(device, true)).join('');
     const groupsMarkup = visibleRoomGroups.length ? renderRoomCollection({ groupsMarkup: roomGroupsMarkup, cardsMarkup: roomCardsMarkup }) : '';
     const listMarkup = renderDeviceList({
         count: state.managed.length, panelMode,
         cardsMarkup: panelMode ? page.items.map(device => card(device)).join('') : '', emptyMarkup: loadingError || empty, toolbarMarkup: batchControls,
         paginationMarkup: renderLoadMore({ shown: page.items.length, total: page.total, action: 'more-managed', singular: 'blind', plural: 'blinds' }),
+        headingActionsMarkup: state.managed.length && !panelMode ? renderLinkButton({ label: 'Manage rooms', href: '#rooms', variant: 'secondary' }) : '',
         groupsMarkup,
     });
     const serviceMarkup = renderServiceSummary(scannerSummary());
@@ -754,7 +750,7 @@ function detailPage(id) {
         : '';
     const calibration = calibrationSection(id, device, busy);
     const enrollment = enrollmentConfirmation(id, device);
-    return `${back()}<h1 class="page-title">${esc(device.enrollment.label ?? 'Blind')}</h1><p class="page-intro">The latest observations reported by your blind.</p>${roomAssignmentSection(device)}${fields}<p class="message">Position is observed telemetry and may not reflect the current physical position.</p>${advanced}${motorSettings}${calibration}<section class="panel enrollment-actions"><h2>Manage enrollment</h2><p>Remove this blind from your Somaris dashboard. If it is still nearby, it will remain discoverable and can be added again.</p>${enrollment}</section>`;
+    return `${renderPageHeader({ title: device.enrollment.label ?? 'Blind', description: 'The latest observations reported by your blind.', backMarkup: back() })}${roomAssignmentSection(device)}${fields}<p class="message">Position is observed telemetry and may not reflect the current physical position.</p>${advanced}${motorSettings}${calibration}<section class="panel enrollment-actions"><h2>Manage enrollment</h2><p>Remove this blind from your Somaris dashboard. If it is still nearby, it will remain discoverable and can be added again.</p>${enrollment}</section>`;
 }
 function page() { return location.hash.slice(1) || 'home'; }
 function pageContent(route) {
@@ -817,6 +813,7 @@ function restoreAppFocus(appRoot, focusedAction) {
 let pageRenderRevision = 0;
 const addPageModule = createLazyModule(() => import('./add-page.mjs'));
 const settingsPageModule = createLazyModule(() => import('./settings-page.mjs'));
+const roomsPageModule = createLazyModule(() => import('./rooms-page.mjs'));
 let serverSettings = null;
 let serverSettingsError = null;
 let serverSettingsLoad = null;
@@ -933,7 +930,15 @@ function render() {
         }));
         return;
     }
-    if (route === 'add' || route === 'settings' || route === 'service') {
+    if (route === 'rooms' && roomsPageModule.loaded) {
+        commit(roomsPageModule.loaded.renderRoomsPage({
+            rooms: roomSummariesFromDevices(state.managed),
+            editingRoomName,
+            confirmingRoomRemoval,
+        }));
+        return;
+    }
+    if (route === 'add' || route === 'settings' || route === 'service' || route === 'rooms') {
         app.setAttribute('aria-busy', 'true');
         app.innerHTML = '<p class="page-loading" role="status">Loading page…</p>';
         updateTopbar();
@@ -946,20 +951,26 @@ function render() {
                 adapterAvailable: state.diagnostics?.scanner?.adapter_available === true,
                 visibleCount: visibleNearbyCount,
             }))
-            : settingsPageModule.load().then(({ renderSettingsPage }) => renderSettingsPage({
-                themePreference,
-                displayPreference,
-                demoMode: state.demoMode,
-                diagnostics: state.diagnostics,
-                simulators: state.simulators,
-                managedCount: state.managed.length,
-                serviceError: state.serviceError,
-                serverSettings,
-                serverSettingsError,
-                adminAuth,
-                adminAuthError,
-                setupChecks,
-            }));
+            : route === 'rooms'
+                ? roomsPageModule.load().then(({ renderRoomsPage }) => renderRoomsPage({
+                    rooms: roomSummariesFromDevices(state.managed),
+                    editingRoomName,
+                    confirmingRoomRemoval,
+                }))
+                : settingsPageModule.load().then(({ renderSettingsPage }) => renderSettingsPage({
+                    themePreference,
+                    displayPreference,
+                    demoMode: state.demoMode,
+                    diagnostics: state.diagnostics,
+                    simulators: state.simulators,
+                    managedCount: state.managed.length,
+                    serviceError: state.serviceError,
+                    serverSettings,
+                    serverSettingsError,
+                    adminAuth,
+                    adminAuthError,
+                    setupChecks,
+                }));
         void content.then(commit).catch(() => commit('<div class="notice" role="alert">This page could not be loaded. Try opening it again.</div>'));
         return;
     }

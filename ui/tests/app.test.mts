@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {activityMessage, availability, batchEligibleCount, buildCommandRequestBody, closedPercentFromOpenPercent, commandAwareMovementStatus, commandMessage, displayPreferenceFrom, escapeHtml, gattReadinessLabel, gattTransportEvidenceLabel, handleCommandPollFailure, isThemePreference, motionFeedbackLabel, nextDisplayPreference, observationFor, openPercentFromClosedPercent, positionCommandMessage, refreshCommandTelemetry, refreshService, relativeAt, resetDemo, resolveDisplayMode, shouldPauseRefresh, validateDisplayName} from '../app.mjs';
+import {activityMessage, availability, batchEligibleCount, buildCommandRequestBody, closedPercentFromOpenPercent, commandAwareMovementStatus, commandMessage, displayPreferenceFrom, escapeHtml, gattReadinessLabel, gattTransportEvidenceLabel, handleCommandPollFailure, isThemePreference, motionFeedbackLabel, nextDisplayPreference, observationFor, openPercentFromClosedPercent, positionCommandMessage, refreshCommandTelemetry, refreshService, relativeAt, renderDashboardRoomHeading, resetDemo, resolveDisplayMode, shouldPauseRefresh, validateDisplayName} from '../app.mjs';
 import type {ActivityEntry, ApiError, ApiRequest, BatchState, CommandRecord, DashboardState, ManagedDevice, Notification, RefreshTarget} from '../types.mjs';
 
 type CommandTarget = RefreshTarget & {
@@ -75,21 +75,34 @@ test('display name validation reports required and maximum length failures',()=>
  assert.equal(validateDisplayName(' Living Room '), '');
 });
 
-test('room names are trimmed, capped at forty characters, and deduplicated without case',async()=>{
- const {roomNamesFromDevices,validateRoomName}=await import('../app.mjs') as unknown as {
+test('room names and counts are normalized, sorted, and deduplicated without case',async()=>{
+ const {roomNamesFromDevices,roomSummariesFromDevices,validateRoomName}=await import('../app.mjs') as unknown as {
   roomNamesFromDevices:(devices:ManagedDevice[])=>string[];
+  roomSummariesFromDevices:(devices:ManagedDevice[])=>{name:string;blind_count:number}[];
   validateRoomName:(value:string)=>string;
  };
  assert.equal(validateRoomName('  '),'Enter a room name.');
  assert.equal(validateRoomName('x'.repeat(41)),'Use 40 characters or fewer.');
  assert.equal(validateRoomName(' Unassigned '),'Choose another name; Unassigned is reserved.');
  assert.equal(validateRoomName('Study'),'');
- assert.deepEqual(roomNamesFromDevices([
+ const devices=[
   {enrollment:{id:'one',room:'Living Room'}},
   {enrollment:{id:'two',room:'living room'}},
   {enrollment:{id:'three',room:'Study'}},
   {enrollment:{id:'four'}},
- ]),['Living Room','Study']);
+  {enrollment:{id:'five',room:' Unassigned '}},
+ ];
+ assert.deepEqual(roomNamesFromDevices(devices),['Living Room','Study']);
+ assert.deepEqual(roomSummariesFromDevices(devices),[
+  {name:'Living Room',blind_count:2},
+  {name:'Study',blind_count:1},
+ ]);
+});
+
+test('dashboard room headings keep the room labels but no longer expose management actions',()=>{
+ const markup=renderDashboardRoomHeading('Bedroom');
+ assert.match(markup,/class="room-heading">Bedroom/);
+ assert.doesNotMatch(markup,/room-rename|room-remove/);
 });
 
 test('demo readiness stays positive while the physical adapter remains unavailable', async () => {

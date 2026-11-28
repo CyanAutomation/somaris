@@ -1,4 +1,4 @@
-import { movementStatusFromPositions, renderBackButton, renderBlindStatus, renderInfoGrid, renderServiceHealthSummary, renderThemePreferenceControl, } from './components.mjs';
+import { movementStatusFromPositions, renderBackButton, renderBlindStatus, renderInfoGrid, renderPageHeader, renderServiceHealthSummary, renderThemePreferenceControl, } from './components.mjs';
 import { escapeHtml } from './escape.mjs';
 export function renderSettingsPage({ themePreference, displayPreference, demoMode, diagnostics, simulators, managedCount, serviceError, serverSettings, serverSettingsError, adminAuth, adminAuthError, setupChecks, }) {
     const scanner = diagnostics?.scanner;
@@ -31,7 +31,7 @@ export function renderSettingsPage({ themePreference, displayPreference, demoMod
         : serverSettings
             ? renderServiceSettings(serverSettings, demoMode, adminAuth, adminAuthError)
             : '<section class="panel settings-service-config"><h2>Service configuration</h2><p class="subtle" role="status">Loading service settings…</p></section>';
-    return `${renderBackButton()}<h1 class="page-title">Settings</h1>${renderThemePreferenceControl(themePreference, displayPreference)}${settingsMarkup}${renderSetupChecks(setupChecks)}<section class="settings-service"><h2>Service status</h2>${renderServiceHealthSummary({ summary: serviceSummary, fields, notUsedMarkup })}${simulatorMarkup}</section>`;
+    return `${renderPageHeader({ title: 'Settings', backMarkup: renderBackButton() })}${renderThemePreferenceControl(themePreference, displayPreference)}${settingsMarkup}${renderSetupChecks(setupChecks)}<section class="settings-service"><h2>Service status</h2>${renderServiceHealthSummary({ summary: serviceSummary, fields, notUsedMarkup })}${simulatorMarkup}</section>`;
 }
 function renderServiceSettings(settings, demoMode, adminAuth, adminAuthError) {
     const rows = [

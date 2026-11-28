@@ -8,6 +8,7 @@ interface DeviceListOptions {
   toolbarMarkup?: string;
   paginationMarkup?: string;
   groupsMarkup?: string;
+  headingActionsMarkup?: string;
   title?: string;
 }
 
@@ -17,12 +18,24 @@ interface InfoItemOptions {
   contentMarkup?: string;
 }
 
-export function renderDeviceList({count, panelMode = false, cardsMarkup = '', emptyMarkup = '', toolbarMarkup = '', paginationMarkup = '', groupsMarkup = '', title = 'Your blinds'}: DeviceListOptions): string {
+export function renderDeviceList({count, panelMode = false, cardsMarkup = '', emptyMarkup = '', toolbarMarkup = '', paginationMarkup = '', groupsMarkup = '', headingActionsMarkup = '', title = 'Your blinds'}: DeviceListOptions): string {
   const titleContent = panelMode ? '' : `<h2>${escapeHtml(title)}</h2>`;
   const countLabel = panelMode ? '' : `<span class="count">${count} ${count === 1 ? 'blind' : 'blinds'}</span>`;
   const content = groupsMarkup || (cardsMarkup ? `<div class="grid">${cardsMarkup}</div>` : emptyMarkup);
-  const heading = panelMode ? '' : `<div class="section-heading device-list-heading">${titleContent}${countLabel}</div>`;
+  const headingMeta = `${countLabel}${headingActionsMarkup ? `<div class="device-list-heading__actions">${headingActionsMarkup}</div>` : ''}`;
+  const heading = panelMode ? '' : `<div class="section-heading device-list-heading">${titleContent}<div class="device-list-heading__meta">${headingMeta}</div></div>`;
   return `<section class="device-list${panelMode ? ' device-list--panel' : ''}" aria-label="${escapeHtml(title)}">${heading}${toolbarMarkup}${content}${paginationMarkup}</section>`;
+}
+
+export function renderPageHeader({title, description = '', backMarkup = '', actionsMarkup = ''}: {
+  title: string;
+  description?: string;
+  backMarkup?: string;
+  actionsMarkup?: string;
+}): string {
+  const descriptionMarkup = description ? `<p class="page-intro">${escapeHtml(description)}</p>` : '';
+  const actions = actionsMarkup ? `<div class="page-header__actions">${actionsMarkup}</div>` : '';
+  return `${backMarkup}<header class="page-header"><div class="page-header__copy"><h1 class="page-title">${escapeHtml(title)}</h1>${descriptionMarkup}</div>${actions}</header>`;
 }
 
 export function renderHomeSupportingSections({panelMode = false, activityMarkup = '', serviceMarkup = ''}: {panelMode?: boolean; activityMarkup?: string; serviceMarkup?: string}): string {

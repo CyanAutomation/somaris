@@ -25,6 +25,11 @@ async fn dashboard_and_assets_are_served_with_correct_content_types() {
             "text/javascript",
             "renderSettingsPage",
         ),
+        (
+            "/ui/rooms-page.mjs",
+            "text/javascript",
+            "renderRoomsPage",
+        ),
         ("/ui/clock.mjs", "text/javascript", "formatClockTime"),
         (
             "/ui/api-docs.mjs",
@@ -89,6 +94,7 @@ async fn service_worker_is_allowed_to_control_the_root_scope_and_skips_api_respo
     assert!(worker.contains("'/ui/lazy-module.mjs'"));
     assert!(worker.contains("'/ui/pagination.mjs'"));
     assert!(worker.contains("'/ui/settings-page.mjs'"));
+    assert!(worker.contains("'/ui/rooms-page.mjs'"));
 }
 
 #[tokio::test]
