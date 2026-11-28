@@ -44,7 +44,17 @@
 .blind-state--compact{margin-top:8px}
 .blind-state--compact .blind-state__label{font-size:20px}
 .blind-state--compact .blind-state__percent{font-size:13px}
-.device-list-heading .count{margin-left:auto}
+.device-list-heading__meta{display:flex;align-items:center;justify-content:flex-end;gap:12px}
+.device-list-heading .count{margin-left:0;white-space:nowrap}
+.device-list-heading__actions{display:flex;align-items:center;gap:8px}
+.device-list-heading__actions .button{min-height:44px;padding:9px 14px}
+.button[href]{display:inline-flex;align-items:center;justify-content:center;gap:8px;text-decoration:none}
+.button[href] .ui-icon{width:18px;height:18px}
+.page-header{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;margin:25px 0 28px}
+.page-header__copy{min-width:0}
+.page-header .page-title{margin:0 0 8px}
+.page-header .page-intro{margin:0}
+.page-header__actions{display:flex;align-items:center;gap:8px;flex:none}
 .list-pagination{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:16px 0}
 .list-pagination .subtle{font-size:13px}
 .page-loading{padding:18px 0;color:var(--color-muted)}
@@ -146,13 +156,17 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .room-collection__groups{display:flex;align-items:flex-start;flex-wrap:wrap;gap:8px 14px;margin:0 0 14px}
 .room-collection__grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,280px),1fr));gap:14px}
 .room-group{margin:0}
-.room-group__heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 10px}
-.room-group__heading .room-heading{margin:0}
-.room-group__actions{display:flex;align-items:center;gap:8px;flex:none}
-.room-group__actions .button{min-height:44px;padding:9px 14px}
-.room-group__management{display:grid;gap:10px;margin:0 0 14px;padding:16px;border:1px solid var(--color-border);border-radius:16px;background:var(--color-surface)}
-.room-group__management .field{margin:0}
-.room-group__management .room-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}
+.room-management-list{display:grid;gap:12px}
+.room-management-card{display:grid;gap:16px;padding:22px;border:1px solid var(--token-card-border);border-radius:var(--radius-card);background:var(--color-surface)}
+.room-management-card__header{display:flex;align-items:center;justify-content:space-between;gap:20px}
+.room-management-card__summary{display:grid;gap:6px;min-width:0}
+.room-management-card__summary h2{margin:0;font-size:20px;letter-spacing:-.035em;overflow-wrap:anywhere}
+.room-management-card__actions,.room-management-card__editor-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}
+.room-management-card__actions .button,.room-management-card__editor-actions .button{min-height:44px;padding:9px 14px}
+.room-management-card__editor{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:end;padding-top:14px;border-top:1px solid var(--color-border)}
+.room-management-card__editor .field{margin:0}
+.room-management-card__editor input{min-height:44px}
+.room-management-card__editor-actions{align-self:end}
 .room-picker{display:grid;grid-template-columns:minmax(160px,1fr) minmax(160px,1fr);gap:10px;align-items:start}
 .room-picker .field{margin:0}
 .room-picker select,.room-picker input{min-height:44px}
@@ -165,9 +179,18 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .room-assignment__actions .button{min-height:44px}
 .room-assignment .room-picker__custom-field{grid-column:2}
 @media(max-width:600px){
- .room-group__heading{align-items:stretch;flex-direction:column}
- .room-group__actions{width:100%}
- .room-group__actions .button{flex:1}
+ .device-list-heading__meta{gap:8px}
+ .device-list-heading__actions .button{padding:8px 12px}
+ .page-header{align-items:stretch;flex-direction:column;gap:12px}
+ .page-header__actions{width:100%}
+ .page-header__actions .button{width:100%}
+ .room-management-card{padding:18px}
+ .room-management-card__header{align-items:stretch;flex-direction:column;gap:14px}
+ .room-management-card__actions{width:100%}
+ .room-management-card__actions .button{flex:1}
+ .room-management-card__editor{grid-template-columns:minmax(0,1fr)}
+ .room-management-card__editor-actions{width:100%}
+ .room-management-card__editor-actions .button{flex:1}
  .room-picker,.room-assignment form,.room-assignment form .room-picker{grid-template-columns:minmax(0,1fr)}
  .room-assignment .room-picker__custom-field{grid-column:1}
  .room-assignment__actions .button{width:100%}

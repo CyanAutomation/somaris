@@ -6,6 +6,7 @@ import {
   renderIcon,
   renderButton,
   renderIconButton,
+  renderLinkButton,
   renderDismissButton,
   renderDemoBanner,
   renderRoomGroup,
@@ -32,6 +33,7 @@ import {
   renderCalibrationControls,
   renderEmptyState,
   renderHomeContent,
+  renderPageHeader,
   renderDisclosure,
   renderMobileTabs,
   renderSnackbar,
@@ -61,6 +63,7 @@ import type {
   Observation,
   ObservationIdentity,
   RefreshTarget,
+  RoomSummary,
   SettingsSnapshot,
   SetupChecks,
   Simulator,
@@ -337,12 +340,22 @@ export function validateRoomName(value: string): string {
  return '';
 }
 export function roomNamesFromDevices(devices: Pick<ManagedDevice,'enrollment'>[]): string[] {
- const rooms=new Map<string,string>();
+ return roomSummariesFromDevices(devices).map(room=>room.name);
+}
+export function roomSummariesFromDevices(devices: Pick<ManagedDevice,'enrollment'>[]): RoomSummary[] {
+ const rooms=new Map<string,RoomSummary>();
  for(const device of devices){
   const name=device.enrollment.room?.trim();
-  if(name&&!rooms.has(name.toLowerCase()))rooms.set(name.toLowerCase(),name);
+  if(!name||name.toLowerCase()==='unassigned')continue;
+  const key=name.toLowerCase();
+  const existing=rooms.get(key);
+  if(existing)existing.blind_count++;
+  else rooms.set(key,{name,blind_count:1});
  }
- return [...rooms.values()].sort((left,right)=>left.localeCompare(right,undefined,{sensitivity:'base'}));
+ return [...rooms.values()].sort((left,right)=>left.name.localeCompare(right.name,undefined,{sensitivity:'base'}));
+}
+export function renderDashboardRoomHeading(room: string): string {
+ return renderRoomGroup({room});
 }
 const terminalBatchStatuses = new Set(['completed', 'partial', 'failed', 'rejected']);
 function blindBatchIsLocked(batch: BatchState | null | undefined): boolean {
@@ -651,22 +664,6 @@ export function renderManagedDeviceCard(
 function card(device: ManagedDevice, showRoom = false): string {
  return renderManagedDeviceCard(device,state,document.documentElement.dataset.displayMode==='panel',Date.now(),showRoom);
 }
-function roomGroupMarkup(room: string, devices: ManagedDevice[]): string {
- const encoded=encodeURIComponent(room);
- const unassigned=room==='Unassigned';
- const actionsMarkup=unassigned?'':`${renderButton({label:'Rename room',action:`room-rename:${encoded}`,variant:'secondary'})}${renderDestructiveButton({label:'Remove room',action:`room-remove:${encoded}`})}`;
- let managementMarkup='';
- if(editingRoomName===room){
-  managementMarkup=`<form class="room-group__management" data-room-rename="${esc(encoded)}" novalidate><label class="field" for="room-name-${esc(encoded)}">Room name<input id="room-name-${esc(encoded)}" name="name" maxlength="40" required value="${esc(room)}" data-room-name-input aria-invalid="false" aria-describedby="room-name-${esc(encoded)}-error"><span id="room-name-${esc(encoded)}-error" class="field-error" data-room-name-error hidden role="alert"></span></label><div class="room-actions">${renderButton({label:'Cancel',action:`room-edit-cancel:${encoded}`,variant:'secondary'})}${renderButton({label:'Save room',type:'submit'})}</div></form>`;
- }else if(confirmingRoomRemoval===room){
-  managementMarkup=`<div class="room-group__management">${renderConfirmationPanel({title:`Remove ${room}?`,message:`${devices.length} ${devices.length===1?'blind will':'blinds will'} move to Unassigned. Their history will stay with each blind.`,confirmLabel:'Remove room',confirmAction:`room-remove-confirm:${encoded}`,cancelAction:`room-remove-cancel:${encoded}`})}</div>`;
- }
- return renderRoomGroup({
-  room,
-  actionsMarkup,
-  managementMarkup,
- });
-}
 function activityPanel() {
  const entries = state.activity || [];
  const list = entries.length
@@ -710,13 +707,14 @@ function home() {
   ? [...[...roomMap.values()].sort((left,right)=>left.room.localeCompare(right.room,undefined,{sensitivity:'base'})),...(unassigned.length?[{room:'Unassigned',devices:unassigned}]:[])]
   : [];
  const visibleRoomGroups=roomGroups.filter(group=>group.devices.some(device=>visibleIds.has(device.enrollment.id)));
- const roomGroupsMarkup=visibleRoomGroups.map(group=>roomGroupMarkup(group.room,group.devices)).join('');
+ const roomGroupsMarkup=visibleRoomGroups.map(group=>renderDashboardRoomHeading(group.room)).join('');
  const roomCardsMarkup=visibleRoomGroups.flatMap(group=>group.devices.filter(device=>visibleIds.has(device.enrollment.id))).map(device=>card(device,true)).join('');
  const groupsMarkup=visibleRoomGroups.length?renderRoomCollection({groupsMarkup:roomGroupsMarkup,cardsMarkup:roomCardsMarkup}):'';
  const listMarkup=renderDeviceList({
   count:state.managed.length, panelMode,
   cardsMarkup:panelMode?page.items.map(device=>card(device)).join(''):'', emptyMarkup:loadingError||empty, toolbarMarkup:batchControls,
   paginationMarkup:renderLoadMore({shown:page.items.length,total:page.total,action:'more-managed',singular:'blind',plural:'blinds'}),
+  headingActionsMarkup:state.managed.length&&!panelMode?renderLinkButton({label:'Manage rooms',href:'#rooms',variant:'secondary'}):'',
   groupsMarkup,
  });
  const serviceMarkup=renderServiceSummary(scannerSummary());
@@ -816,7 +814,7 @@ function detailPage(id: string): string {
   : '';
  const calibration=calibrationSection(id,device,busy);
  const enrollment=enrollmentConfirmation(id,device);
- return `${back()}<h1 class="page-title">${esc(device.enrollment.label ?? 'Blind')}</h1><p class="page-intro">The latest observations reported by your blind.</p>${roomAssignmentSection(device)}${fields}<p class="message">Position is observed telemetry and may not reflect the current physical position.</p>${advanced}${motorSettings}${calibration}<section class="panel enrollment-actions"><h2>Manage enrollment</h2><p>Remove this blind from your Somaris dashboard. If it is still nearby, it will remain discoverable and can be added again.</p>${enrollment}</section>`;
+ return `${renderPageHeader({title:device.enrollment.label ?? 'Blind',description:'The latest observations reported by your blind.',backMarkup:back()})}${roomAssignmentSection(device)}${fields}<p class="message">Position is observed telemetry and may not reflect the current physical position.</p>${advanced}${motorSettings}${calibration}<section class="panel enrollment-actions"><h2>Manage enrollment</h2><p>Remove this blind from your Somaris dashboard. If it is still nearby, it will remain discoverable and can be added again.</p>${enrollment}</section>`;
 }
 function page(): string {return location.hash.slice(1)||'home'}
 function pageContent(route: string): string {
@@ -871,6 +869,7 @@ function restoreAppFocus(appRoot: HTMLElement, focusedAction: string | null): vo
 let pageRenderRevision = 0;
 const addPageModule=createLazyModule(()=>import('./add-page.mjs'));
 const settingsPageModule=createLazyModule(()=>import('./settings-page.mjs'));
+const roomsPageModule=createLazyModule(()=>import('./rooms-page.mjs'));
 let serverSettings: SettingsSnapshot | null = null;
 let serverSettingsError: string | null = null;
 let serverSettingsLoad: Promise<void> | null = null;
@@ -962,7 +961,15 @@ function render(): void {
   }));
   return;
  }
- if(route==='add'||route==='settings'||route==='service'){
+ if(route==='rooms'&&roomsPageModule.loaded){
+  commit(roomsPageModule.loaded.renderRoomsPage({
+   rooms:roomSummariesFromDevices(state.managed),
+   editingRoomName,
+   confirmingRoomRemoval,
+  }));
+  return;
+ }
+ if(route==='add'||route==='settings'||route==='service'||route==='rooms'){
   app.setAttribute('aria-busy','true');
   app.innerHTML='<p class="page-loading" role="status">Loading page…</p>';
   updateTopbar();
@@ -975,7 +982,13 @@ function render(): void {
      adapterAvailable:state.diagnostics?.scanner?.adapter_available===true,
      visibleCount:visibleNearbyCount,
    }))
-   : settingsPageModule.load().then(({renderSettingsPage})=>renderSettingsPage({
+   : route==='rooms'
+    ? roomsPageModule.load().then(({renderRoomsPage})=>renderRoomsPage({
+      rooms:roomSummariesFromDevices(state.managed),
+      editingRoomName,
+      confirmingRoomRemoval,
+     }))
+    : settingsPageModule.load().then(({renderSettingsPage})=>renderSettingsPage({
      themePreference,
      displayPreference,
      demoMode:state.demoMode,
@@ -1224,7 +1237,7 @@ export async function removeEnrolledBlind(target: RefreshTarget, request: ApiReq
 
 async function refresh(quiet = false): Promise<void> {
  const active=document.activeElement;
- if(quiet&&(shouldPauseRefresh({dragging:positionInteraction,focusedTag:active?.tagName||'',confirmationOpen:!!state.confirmingRemovalId,documentHidden:document.hidden})||active instanceof HTMLElement&&active.matches('button,a,summary,[role="slider"]')))return;
+ if(quiet&&(shouldPauseRefresh({dragging:positionInteraction,focusedTag:active?.tagName||'',confirmationOpen:!!state.confirmingRemovalId||!!confirmingRoomRemoval,documentHidden:document.hidden})||active instanceof HTMLElement&&active.matches('button,a,summary,[role="slider"]')))return;
  await refreshService(state,api);
  if(quiet&&document.hidden)return;
  updatePositionFeedback();

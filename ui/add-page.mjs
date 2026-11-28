@@ -1,4 +1,4 @@
-import { renderAddDeviceEmptyState, renderBackButton, renderButton, renderRoomPicker } from './components.mjs';
+import { renderAddDeviceEmptyState, renderBackButton, renderButton, renderPageHeader, renderRoomPicker } from './components.mjs';
 import { escapeHtml } from './escape.mjs';
 import { windowPage, renderLoadMore } from './pagination.mjs';
 export function renderAddDevicePage({ observations, managed, rooms, demoMode, adapterAvailable, visibleCount, now = Date.now(), }) {
@@ -23,7 +23,7 @@ export function renderAddDevicePage({ observations, managed, rooms, demoMode, ad
         : demoMode
             ? renderAddDeviceEmptyState({ demoMode: true, adapterAvailable: false })
             : `<div class="section-heading"><h2>Nearby devices</h2><span class="count">0 found</span></div>${renderAddDeviceEmptyState({ demoMode: false, adapterAvailable })}`;
-    return `${renderBackButton()}<h1 class="page-title">Add a blind</h1><p class="page-intro">${intro}</p>${nearby}`;
+    return `${renderPageHeader({ title: 'Add a blind', description: intro, backMarkup: renderBackButton() })}${nearby}`;
 }
 function relativeAt(date, now) {
     if (!date)

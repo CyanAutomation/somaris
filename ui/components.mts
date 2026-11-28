@@ -12,7 +12,7 @@ import type {BatchFeedbackView} from './batch-feedback.mjs';
 import {renderInfoGrid} from './page-components.mjs';
 
 export {escapeHtml};
-export {renderDeviceList, renderHomeSupportingSections, renderInfoGrid} from './page-components.mjs';
+export {renderDeviceList, renderHomeSupportingSections, renderInfoGrid, renderPageHeader} from './page-components.mjs';
 export {renderSnackbar, renderSnackbarRegion} from './snackbar-components.mjs';
 
 const icons: Record<string, string> = {
@@ -332,6 +332,19 @@ export function renderButton({
   return `<button type="${escapeHtml(type)}" class="${classes}"${actionAttribute}${accessibility}${titleAttribute}${tooltipAttribute}${disabled ? ' disabled' : ''}>${iconContent}${labelContent}</button>`;
 }
 
+export function renderLinkButton({label, href, variant = '', icon = null, accessibleLabel}: {
+  label: string;
+  href: string;
+  variant?: string;
+  icon?: string | null;
+  accessibleLabel?: string;
+}): string {
+  const safeHref = href.startsWith('#') || (href.startsWith('/') && !href.startsWith('//')) ? href : '#home';
+  const classes = ['button', variant].filter(Boolean).map(escapeHtml).join(' ');
+  const accessibility = accessibleLabel ? ` aria-label="${escapeHtml(accessibleLabel)}"` : '';
+  return `<a class="${classes}" href="${escapeHtml(safeHref)}"${accessibility}>${iconMarkup(icon)}<span class="button-label">${escapeHtml(label)}</span></a>`;
+}
+
 export function renderIconButton({label, accessibleLabel, title, action, icon, variant = '', disabled = false}: IconButtonOptions): string {
   return renderButton({
     label,
@@ -472,20 +485,20 @@ export function renderAddBlindButton({variant = ''}: {variant?: string} = {}): s
   });
 }
 
-export function renderRoomGroup({room, actionsMarkup, managementMarkup}: {
-  room:string;
-  actionsMarkup?:string;
-  managementMarkup?:string;
-}): string {
-  return renderRoomGroupWithActions({room,actionsMarkup,managementMarkup});
+export function renderRoomGroup({room}: {room:string}): string {
+  return `<section class="room-group" data-room-group="${escapeHtml(room)}" aria-label="${escapeHtml(room)} room"><h3 class="room-heading">${escapeHtml(room)}</h3></section>`;
 }
 
-export function renderRoomGroupWithActions({room, actionsMarkup = '', managementMarkup = ''}: {
-  room:string;
-  actionsMarkup?:string;
-  managementMarkup?:string;
+export function renderRoomManagementCard({name, blindCount, actionsMarkup = '', managementMarkup = ''}: {
+  name: string;
+  blindCount: number;
+  actionsMarkup?: string;
+  managementMarkup?: string;
 }): string {
-  return `<section class="room-group" data-room-group="${escapeHtml(room)}" aria-label="${escapeHtml(room)} room"><div class="room-group__heading"><h3 class="room-heading">${escapeHtml(room)}</h3>${actionsMarkup ? `<div class="room-group__actions">${actionsMarkup}</div>` : ''}</div>${managementMarkup}</section>`;
+  const count = Number.isFinite(blindCount) ? Math.max(0, Math.floor(blindCount)) : 0;
+  const countLabel = `${count} ${count === 1 ? 'blind' : 'blinds'}`;
+  const headingId = `room-management-${encodeURIComponent(name)}`;
+  return `<section class="room-management-card" data-room-management="${escapeHtml(name)}" aria-labelledby="${escapeHtml(headingId)}"><div class="room-management-card__header"><div class="room-management-card__summary"><h2 id="${escapeHtml(headingId)}">${escapeHtml(name)}</h2><span class="count" data-room-management-count>${countLabel}</span></div>${actionsMarkup ? `<div class="room-management-card__actions">${actionsMarkup}</div>` : ''}</div>${managementMarkup}</section>`;
 }
 
 export function renderRoomCollection({groupsMarkup,cardsMarkup}:{groupsMarkup:string;cardsMarkup:string}):string {
@@ -579,7 +592,7 @@ export function renderTopbarActions({
 }
 
 export function renderMobileTabs(route = 'home'): string {
-  const active = route.startsWith('details/') || route === 'add' ? 'home' : route === 'service' ? 'settings' : route;
+  const active = route.startsWith('details/') || route === 'add' || route === 'rooms' ? 'home' : route === 'service' ? 'settings' : route;
   const tabs = [
     ['home','Blinds','home'],['activity','Activity','activity'],['settings','Settings','settings'],
   ] as const;
