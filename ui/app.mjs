@@ -1223,7 +1223,7 @@ export async function removeEnrolledBlind(target, request, refreshData, managedD
 }
 async function refresh(quiet = false) {
     const active = document.activeElement;
-    if (quiet && (shouldPauseRefresh({ dragging: positionInteraction, focusedTag: active?.tagName || '', confirmationOpen: !!state.confirmingRemovalId, documentHidden: document.hidden }) || active instanceof HTMLElement && active.matches('button,a,summary,[role="slider"]')))
+    if (quiet && (shouldPauseRefresh({ dragging: positionInteraction, focusedTag: active?.tagName || '', confirmationOpen: !!state.confirmingRemovalId || !!confirmingRoomRemoval, documentHidden: document.hidden }) || active instanceof HTMLElement && active.matches('button,a,summary,[role="slider"]')))
         return;
     await refreshService(state, api);
     if (quiet && document.hidden)
