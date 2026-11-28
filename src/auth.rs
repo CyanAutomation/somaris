@@ -173,8 +173,8 @@ impl AdminAuth {
         if !self.is_configured() {
             return Err(AuthFailure::NotConfigured);
         }
-        validate_passphrase(new_passphrase)?;
         self.check_rate_limit(client_ip, Instant::now())?;
+        validate_passphrase(new_passphrase)?;
         let password_hash = self
             .password_hash
             .as_deref()
@@ -342,7 +342,7 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{AdminAuth, AuthFailure, constant_time_eq};
-    use std::{fs, net::IpAddr, os::unix::fs::PermissionsExt};
+    use std::{fs, net::IpAddr, os::unix::fs::PermissionsExt, time::Instant};
 
     #[test]
     fn setup_persists_only_a_private_argon2_hash_and_consumes_the_code() {
@@ -430,6 +430,22 @@ mod tests {
             Err(AuthFailure::InvalidPassphrase)
         );
         assert!(auth.login("new passphrase 10").is_ok());
+    }
+
+    #[test]
+    fn rate_limited_passphrase_change_checks_limit_before_validation() {
+        let mut auth = AdminAuth::memory();
+        let code = auth.setup_code().unwrap().to_owned();
+        auth.setup(&code, "correct horse battery staple").unwrap();
+        let client = IpAddr::from([192, 0, 2, 24]);
+        for _ in 0..super::AUTH_FAILURE_LIMIT {
+            auth.record_failure(client, Instant::now());
+        }
+
+        assert!(matches!(
+            auth.change_passphrase_from(client, "correct horse battery staple", "short"),
+            Err(AuthFailure::RateLimited(_))
+        ));
     }
 
     #[test]
