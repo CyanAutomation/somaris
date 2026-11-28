@@ -18,7 +18,7 @@ test('rooms page lists room counts and keeps rename and remove actions together'
     confirmingRoomRemoval:null,
   }));
 
-  assert.equal(page.querySelector('h1')?.textContent, 'Manage rooms');
+  assert.equal(page.querySelector('h1')?.textContent, 'Rooms');
   assert.match(page.querySelector('.page-intro')?.textContent || '', /rename rooms.*remove a room/i);
   assert.deepEqual([...page.querySelectorAll('.room-management-card h2')].map(node=>node.textContent), ['Living Room','Study']);
   assert.deepEqual([...page.querySelectorAll('[data-room-management-count]')].map(node=>node.textContent), ['2 blinds','1 blind']);

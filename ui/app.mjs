@@ -1,4 +1,4 @@
-import { escapeHtml, renderBlindActions, renderBlindCard, renderBlindStatus, renderIcon, renderButton, renderIconButton, renderLinkButton, renderDismissButton, renderDemoBanner, renderRoomGroup, renderRoomCollection, renderRoomPicker, roomFromChoice, renderServiceSummary, renderIconLinkButton, renderDestructiveButton, renderConfirmationPanel, renderDeviceList, renderTopbarActions, DISPLAY_MODE_OPTIONS, renderHomeSupportingSections, renderBatchControls, renderPanelNotice, renderInfoGrid, renderBatteryReading, renderRelativeTime, relativeTimeLabel, renderActivitySection, renderBackButton, renderMotorSpeedControl, renderCalibrationControls, renderEmptyState, renderHomeContent, renderPageHeader, renderDisclosure, renderMobileTabs, renderSnackbar, renderSnackbarRegion, } from './components.mjs';
+import { escapeHtml, renderBlindActions, renderBlindCard, renderBlindStatus, renderIcon, renderButton, renderIconButton, renderLinkButton, renderDismissButton, renderDemoBanner, renderRoomGroup, renderRoomSection, renderRoomCollection, renderRoomPicker, roomFromChoice, renderServiceSummary, renderIconLinkButton, renderDestructiveButton, renderConfirmationPanel, renderDeviceList, renderTopbarActions, DISPLAY_MODE_OPTIONS, renderHomeSupportingSections, renderBatchControls, renderPanelNotice, renderInfoGrid, renderBatteryReading, renderRelativeTime, relativeTimeLabel, renderActivitySection, renderBackButton, renderMotorSpeedControl, renderCalibrationControls, renderEmptyState, renderHomeContent, renderPageHeader, renderDisclosure, renderMobileTabs, renderSnackbar, renderSnackbarRegion, } from './components.mjs';
 import { UI_PAGE_SIZE, windowPage, renderLoadMore } from './pagination.mjs';
 import { changeAdministratorPassphrase, passphraseConfirmationError, passphraseLengthError } from './admin-auth.mjs';
 import { createLazyModule } from './lazy-module.mjs';
@@ -78,6 +78,8 @@ export function commandAwareMovementStatus(observed, command) {
         return 'stop_queued';
     if (command.status === 'connecting')
         return 'stopping';
+    if (command.status === 'write_acknowledged')
+        return 'stopped';
     return observed;
 }
 export function activityMessage(activity) {
@@ -144,6 +146,7 @@ let themePreference = storedPreference('somaris-theme', 'auto');
 let hintDismissed = storedFlag('somaris-demo-hint-dismissed');
 let positionCueDismissed = storedFlag('somaris-position-cue-dismissed');
 let activityCollapsedByUser = null;
+let confirmingBatchClose = false;
 let editingRoomName = null;
 let confirmingRoomRemoval = null;
 let positionInteraction = false;
@@ -153,7 +156,7 @@ const lastPositionCommit = new Map();
 let positionUndo = null;
 const positionFeedback = new Map();
 let batchUndo = null;
-let lastRenderedRoute = typeof location === 'undefined' ? 'home' : location.hash.slice(1) || 'home';
+let lastRenderedRoute = typeof location === 'undefined' ? 'home' : pageRouteFromHash(location.hash);
 const routeScrollPositions = new Map();
 const esc = escapeHtml;
 export function relativeAt(date, now) {
@@ -360,11 +363,11 @@ function batchNotificationCopy(label, status, acknowledged, total, failed, skipp
     switch (status) {
         case 'completed':
             return {
-                message: `${label} commands acknowledged for ${acknowledged} of ${total} ready blinds${unavailable}. Acknowledgement does not confirm movement.`,
+                message: `${label} commands acknowledged for ${acknowledged} of ${total} ready blinds${unavailable}. Movement may still be underway; position feedback confirms the result.`,
                 tone: skipped ? 'warning' : 'success',
             };
         case 'partial':
-            return { message: `${label} commands acknowledged for ${acknowledged} of ${total} ready blinds; ${failed} failed${unavailable}.`, tone: 'warning' };
+            return { message: `${label} commands acknowledged for ${acknowledged} of ${total} ready blinds; ${failed} failed${unavailable}. Movement may continue for acknowledged blinds.`, tone: 'warning' };
         case 'failed':
             return { message: `No ${label.toLowerCase()} commands were acknowledged; ${failed} failed${unavailable}.`, tone: 'error' };
         case 'rejected':
@@ -606,7 +609,7 @@ export function renderManagedDeviceCard(device, dashboard, panelMode, now = Date
 function card(device, showRoom = false) {
     return renderManagedDeviceCard(device, state, document.documentElement.dataset.displayMode === 'panel', Date.now(), showRoom);
 }
-function activityPanel() {
+function activityPanel(expandedOverride) {
     const entries = state.activity || [];
     const list = entries.length
         ? `<ol class="activity-list">${entries.map(entry => {
@@ -614,7 +617,7 @@ function activityPanel() {
             return `<li class="activity-item"><span class="activity-copy">${esc(activityMessage(entry))}${entry.detail && entry.kind !== 'simulator_settings_changed' && entry.kind !== 'simulator_reset' ? `<span class="subtle">${esc(entry.detail)}</span>` : ''}</span>${renderRelativeTime(occurredAt, Date.now())}</li>`;
         }).join('')}</ol>`
         : '<div class="panel activity-empty"><p>Changes you make will show up here.</p></div>';
-    const expanded = activityCollapsedByUser ?? document.documentElement.dataset.displayMode !== 'mobile';
+    const expanded = expandedOverride ?? activityCollapsedByUser ?? document.documentElement.dataset.displayMode !== 'mobile';
     return renderActivitySection({ count: entries.length, expanded, listMarkup: list });
 }
 function home() {
@@ -629,6 +632,7 @@ function home() {
         busy: blindBatchIsLocked(state.batch),
         panelMode,
         batch: state.batch,
+        confirmingClose: confirmingBatchClose,
     });
     const loadingError = state.serviceError && !state.managed.length ? `<div class="panel error-state" role="alert"><span class="error-state__icon" role="img" aria-label="Connection problem">${renderIcon('warning')}</span><h3>Somaris is disconnected</h3><p>${esc(globalThis.navigator?.onLine === false ? 'You are offline. Reconnect and try again.' : 'Could not load your blinds. Check the connection and try again.')}</p>${renderIconButton({ label: 'Retry loading blinds', action: 'refresh', icon: 'refresh', variant: 'secondary' })}</div>` : '';
     const page = windowPage(state.managed, visibleManagedCount);
@@ -655,9 +659,10 @@ function home() {
         ? [...[...roomMap.values()].sort((left, right) => left.room.localeCompare(right.room, undefined, { sensitivity: 'base' })), ...(unassigned.length ? [{ room: 'Unassigned', devices: unassigned }] : [])]
         : [];
     const visibleRoomGroups = roomGroups.filter(group => group.devices.some(device => visibleIds.has(device.enrollment.id)));
-    const roomGroupsMarkup = visibleRoomGroups.map(group => renderDashboardRoomHeading(group.room)).join('');
-    const roomCardsMarkup = visibleRoomGroups.flatMap(group => group.devices.filter(device => visibleIds.has(device.enrollment.id))).map(device => card(device, true)).join('');
-    const groupsMarkup = visibleRoomGroups.length ? renderRoomCollection({ groupsMarkup: roomGroupsMarkup, cardsMarkup: roomCardsMarkup }) : '';
+    const groupsMarkup = visibleRoomGroups.length ? renderRoomCollection({ groupsMarkup: visibleRoomGroups.map(group => renderRoomSection({
+            room: group.room,
+            cardsMarkup: group.devices.filter(device => visibleIds.has(device.enrollment.id)).map(device => card(device, true)).join(''),
+        })).join('') }) : '';
     const listMarkup = renderDeviceList({
         count: state.managed.length, panelMode,
         cardsMarkup: panelMode ? page.items.map(device => card(device)).join('') : '', emptyMarkup: loadingError || empty, toolbarMarkup: batchControls,
@@ -753,10 +758,16 @@ function detailPage(id) {
     const enrollment = enrollmentConfirmation(id, device);
     return `${renderPageHeader({ title: device.enrollment.label ?? 'Blind', description: 'The latest observations reported by your blind.', backMarkup: back() })}${roomAssignmentSection(device)}${fields}<p class="message">Position is observed telemetry and may not reflect the current physical position.</p>${advanced}${motorSettings}${calibration}<section class="panel enrollment-actions"><h2>Manage enrollment</h2><p>Remove this blind from your Somaris dashboard. If it is still nearby, it will remain discoverable and can be added again.</p>${enrollment}</section>`;
 }
-function page() { return location.hash.slice(1) || 'home'; }
+export function pageRouteFromHash(hash) {
+    const route = hash.replace(/^#/, '') || 'home';
+    return route.startsWith('settings-') ? 'settings' : route;
+}
+function page() { return pageRouteFromHash(location.hash); }
 function pageContent(route) {
     if (route.startsWith('details/'))
         return detailPage(decodeURIComponent(route.slice(8)));
+    if (route === 'activity')
+        return `${renderPageHeader({ title: 'Activity', description: 'Recent changes across your blinds.' })}${activityPanel(true)}`;
     return home();
 }
 function topbarStatus() {
@@ -768,10 +779,10 @@ function topbarStatus() {
     if (!diagnostics)
         return { serviceLabel: 'Connecting', serviceShortLabel: 'Loading', serviceTone: '' };
     if (diagnostics.demo_mode && diagnostics.simulator_ready) {
-        return { serviceLabel: 'Connected', serviceShortLabel: 'Ready', serviceTone: 'good' };
+        return { serviceLabel: 'Connected', serviceShortLabel: 'Somaris Ready', serviceTone: 'good' };
     }
     if (diagnostics.scanner?.adapter_available)
-        return { serviceLabel: 'Connected', serviceShortLabel: 'Ready', serviceTone: 'good' };
+        return { serviceLabel: 'Connected', serviceShortLabel: 'Somaris Ready', serviceTone: 'good' };
     return { serviceLabel: 'Service degraded', serviceShortLabel: 'Degraded', serviceTone: '' };
 }
 function updateTopbar() {
@@ -924,7 +935,11 @@ function render() {
             app.querySelector(`[data-position-input="${CSS.escape(focusedPositionInput)}"]`)?.focus({ preventScroll: true });
         else if (focusedInputId)
             document.getElementById(focusedInputId)?.focus({ preventScroll: true });
-        window.scrollTo({ top: scrollY, behavior: 'instant' });
+        const sectionHash = route === 'settings' && location.hash.slice(1).startsWith('settings-') ? location.hash.slice(1) : '';
+        if (sectionHash)
+            document.getElementById(sectionHash)?.scrollIntoView({ block: 'start', behavior: 'instant' });
+        else
+            window.scrollTo({ top: scrollY, behavior: 'instant' });
     };
     if (route === 'add' && addPageModule.loaded) {
         commit(addPageModule.loaded.renderAddDevicePage({
@@ -1247,7 +1262,7 @@ export async function removeEnrolledBlind(target, request, refreshData, managedD
 }
 async function refresh(quiet = false) {
     const active = document.activeElement;
-    if (quiet && (shouldPauseRefresh({ dragging: positionInteraction, focusedTag: active?.tagName || '', confirmationOpen: !!state.confirmingRemovalId || !!confirmingRoomRemoval, documentHidden: document.hidden }) || active instanceof HTMLElement && active.matches('button,a,summary,[role="slider"]')))
+    if (quiet && (shouldPauseRefresh({ dragging: positionInteraction, focusedTag: active?.tagName || '', confirmationOpen: !!state.confirmingRemovalId || !!confirmingRoomRemoval || confirmingBatchClose, documentHidden: document.hidden }) || active instanceof HTMLElement && active.matches('button,a,summary,[role="slider"]')))
         return;
     await refreshService(state, api);
     if (quiet && document.hidden)
@@ -1614,6 +1629,7 @@ function pollBlindBatch(batch) {
     }, 1500);
 }
 async function startBlindBatch(action) {
+    confirmingBatchClose = false;
     const previous = new Map();
     for (const device of state.managed) {
         const position = device.position?.target_closed_percent ?? device.position?.current_closed_percent;
@@ -1658,9 +1674,9 @@ function completeBatchUndo(batch) {
     const previous = new Map([...batchUndo.previous].filter(([id]) => acknowledged.has(id)));
     if (!previous.size)
         return;
-    const expires = Date.now() + 10000;
+    const expires = Date.now() + 120000;
     batchUndo = { id: batch.id || 'batch', previous, expires };
-    state.notify({ key: `batch-undo:${batch.id || 'last'}`, message: `${batch.action === 'open' ? 'Open' : 'Close'} all finished. Restore the previous targets?`, tone: 'success', duration: 10000, action: { label: 'Undo all-blinds command', action: 'undo-batch', icon: 'undo' } });
+    state.notify({ key: `batch-undo:${batch.id || 'last'}`, message: `${batch.action === 'open' ? 'Open' : 'Close'} commands were acknowledged. Movement may continue while position feedback catches up. Restore the previous targets?`, tone: 'success', duration: 120000, action: { label: 'Undo all-blinds command', action: 'undo-batch', icon: 'undo' } });
 }
 async function simulatorReset(id) { try {
     await api(`/api/dev/simulators/${encodeURIComponent(id)}/reset`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ position_closed_percent: 100 }) });
@@ -1734,8 +1750,14 @@ function toggleTheme() {
 function handleBatchClick(argument) {
     if (argument === 'check')
         void retryBlindBatchCheck();
-    else if (argument === 'open' || argument === 'close')
+    else if (argument === 'open')
         void startBlindBatch(argument);
+    else if (argument === 'close') {
+        if (!state.busy.size && !blindBatchIsLocked(state.batch)) {
+            confirmingBatchClose = true;
+            render();
+        }
+    }
     return true;
 }
 function handlePositionClick(argument, id) {
@@ -1784,6 +1806,15 @@ const clickActionHandlers = {
     'theme-toggle': () => { toggleTheme(); return true; },
     command: (argument, id) => dispatchBlindCommand(argument, id),
     batch: argument => handleBatchClick(argument),
+    'batch-close-confirm': () => {
+        if (confirmingBatchClose) {
+            confirmingBatchClose = false;
+            render();
+            void startBlindBatch('close');
+        }
+        return true;
+    },
+    'batch-close-cancel': () => { confirmingBatchClose = false; render(); return true; },
     position: (_argument, id, deviceId) => handlePositionClick(deviceId, id),
     'activity-toggle': () => { const expanded = activityCollapsedByUser ?? document.documentElement.dataset.displayMode !== 'mobile'; activityCollapsedByUser = !expanded; render(); return true; },
     'more-managed': () => { visibleManagedCount += UI_PAGE_SIZE; render(); return true; },
@@ -2197,9 +2228,15 @@ if (app) {
         window.addEventListener('hashchange', () => {
             routeScrollPositions.set(lastRenderedRoute, window.scrollY);
             const next = page();
+            if (next !== 'home')
+                confirmingBatchClose = false;
             if (initialized) {
                 render();
-                window.scrollTo({ top: routeScrollPositions.get(next) ?? (next === 'activity' ? document.getElementById('activity')?.offsetTop ?? 0 : 0), behavior: 'instant' });
+                if (next === 'settings' && location.hash.slice(1).startsWith('settings-')) {
+                    requestAnimationFrame(() => document.getElementById(location.hash.slice(1))?.scrollIntoView({ block: 'start', behavior: 'instant' }));
+                }
+                else
+                    window.scrollTo({ top: routeScrollPositions.get(next) ?? 0, behavior: 'instant' });
             }
             lastRenderedRoute = next;
         });

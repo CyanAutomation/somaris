@@ -26,6 +26,7 @@ import {
   renderRoomPicker,
   renderRoomGroup,
   renderRoomCollection,
+  renderRoomSection,
   renderThemePreferenceControl,
   renderDemoBanner,
   renderPositionPreset,
@@ -209,7 +210,7 @@ test('demo banner exposes a named reset action', () => {
   const banner = parseMarkup(renderDemoBanner());
   const reset = banner.querySelector('[data-action="demo-reset"]');
   assert.equal(reset?.getAttribute('aria-label'), 'Reset demo');
-  assert.equal(reset?.textContent, '');
+  assert.equal(reset?.textContent?.trim(), 'Reset demo');
   assert.equal(reset?.querySelector('svg')?.getAttribute('data-icon'), 'reset');
   assert.equal(reset?.getAttribute('title'), 'Reset demo');
 });
@@ -254,16 +255,35 @@ test('direct blind graphic is a keyboard accessible percent-open slider with a d
 test('mobile tabs show labels below their icons and expose the current route', () => {
   const root = parseMarkup(renderMobileTabs('service'));
   const tabs = [...root.querySelectorAll('.mobile-tab')];
-  assert.equal(tabs.length, 3);
-  assert.deepEqual(tabs.map(tab => tab.getAttribute('aria-label')), ['Blinds', 'Activity', 'Settings']);
-  assert.equal(tabs[2]?.getAttribute('aria-current'), 'page');
-  assert.deepEqual(tabs.map(tab => tab.querySelector('.mobile-tab__label')?.textContent), ['Blinds', 'Activity', 'Settings']);
-  assert.equal(tabs[2]?.getAttribute('href'),'#settings');
+  assert.equal(tabs.length, 4);
+  assert.deepEqual(tabs.map(tab => tab.getAttribute('aria-label')), ['Blinds', 'Activity', 'Rooms', 'Settings']);
+  assert.equal(tabs[3]?.getAttribute('aria-current'), 'page');
+  assert.deepEqual(tabs.map(tab => tab.querySelector('.mobile-tab__label')?.textContent), ['Blinds', 'Activity', 'Rooms', 'Settings']);
+  assert.equal(tabs[3]?.getAttribute('href'),'#settings');
 });
 
-test('room management stays under the blinds tab in mobile navigation', () => {
+test('rooms has its own mobile navigation destination', () => {
   const tabs = parseMarkup(renderMobileTabs('rooms'));
-  assert.equal(tabs.querySelector('[href="#home"]')?.getAttribute('aria-current'), 'page');
+  assert.equal(tabs.querySelector('[href="#rooms"]')?.getAttribute('aria-current'), 'page');
+  assert.equal(tabs.querySelector('[href="#home"]')?.getAttribute('aria-current'), null);
+});
+
+test('room sections keep each room heading with only that room’s blind cards', async () => {
+  const collection=parseMarkup(renderRoomCollection({
+    groupsMarkup:renderRoomSection({room:'Bedroom',cardsMarkup:'<article class="card" data-device-card="bedroom"></article>'})
+      +renderRoomSection({room:'Living Room',cardsMarkup:'<article class="card" data-device-card="living"></article>'}),
+  }));
+  const groups=[...collection.querySelectorAll('[data-room-group]')];
+  assert.equal(groups.length,2);
+  assert.equal(groups[0]?.querySelector('.room-heading')?.textContent,'Bedroom');
+  assert.deepEqual([...groups[0]?.querySelectorAll('[data-device-card]')||[]].map(card=>card.getAttribute('data-device-card')),['bedroom']);
+  assert.equal(groups[1]?.querySelector('.room-heading')?.textContent,'Living Room');
+  assert.deepEqual([...groups[1]?.querySelectorAll('[data-device-card]')||[]].map(card=>card.getAttribute('data-device-card')),['living']);
+});
+
+test('mobile ready status uses the Somaris product name',()=>{
+  const topbar=parseMarkup(renderTopbarActions({serviceLabel:'Connected',serviceShortLabel:'Somaris Ready',serviceTone:'good'}));
+  assert.equal(topbar.querySelector('.service-status__short')?.textContent,'Somaris Ready');
 });
 
 test('device list heading can compose a reusable page action beside its count', () => {
@@ -600,14 +620,23 @@ test('all-blinds batch controls are reusable, accessible, and disabled while una
   }
 });
 
+test('closing all blinds asks for confirmation before sending commands',()=>{
+  const controls=parseMarkup(renderBatchControls({blindCount:3,eligibleCount:2,confirmingClose:true}));
+  assert.equal(controls.querySelector('[data-action="batch:close"]'),null);
+  assert.equal(controls.querySelector('[data-action="batch-close-confirm"]')?.textContent?.trim(),'Close all');
+  assert.equal(controls.querySelector('[data-action="batch-close-cancel"]')?.textContent?.trim(),'Cancel');
+  assert.match(controls.querySelector('.confirmation-copy p')?.textContent||'',/all 2 ready blinds/i);
+});
+
 test('batch feedback distinguishes progress, acknowledgements, failures, and skipped blinds', () => {
   const running = renderBatchFeedback({
     action:'open', status:'running', target_count:3, acknowledged_count:1,
     pending_count:2, failed_count:0, skipped_count:1,
     skipped:[{label:'Back room', availability:'stale'}], targets:[],
   });
-  assert.match(running, /Opening blinds/);
+  assert.match(running, /Open commands acknowledged/);
   assert.match(running, /1 of 3/);
+  assert.match(running, /Movement may continue until position feedback confirms/);
   assert.match(running, /Back room/);
   assert.match(running, /stale/i);
 
@@ -722,7 +751,15 @@ test('settings page reuses the icon-only back control and retains service diagno
  assert.equal(page.querySelector('[data-setting="simulator_enabled"] .setting-value')?.textContent,'On');
  assert.match(page.querySelector('[data-setting="simulator_enabled"]')?.textContent||'',/SOMARIS_SIMULATOR/);
  assert.match(page.querySelector('.settings-advanced')?.textContent||'',/Adapter concurrency/);
- assert.match(page.querySelector('.settings-setup-checks')?.textContent||'',/Network access/);
+  assert.equal(page.querySelector('.settings-section-nav')?.getAttribute('aria-label'),'Settings sections');
+  assert.deepEqual([...page.querySelectorAll('.settings-section-nav a')].map(link=>link.getAttribute('href')),
+    ['#settings-appearance','#settings-service','#settings-checks','#settings-health']);
+  assert.ok(page.querySelector('#settings-appearance'));
+  assert.ok(page.querySelector('#settings-service'));
+  assert.ok(page.querySelector('#settings-checks'));
+  assert.ok(page.querySelector('#settings-health'));
+  assert.match(page.querySelector('.settings-setup-checks')?.textContent||'',/not used in this demo/i);
+  assert.doesNotMatch(page.querySelector('.settings-setup-checks')?.textContent||'',/Network access/);
 });
 
 test('authenticated settings render editable bounded controls and require administrator setup before edits',async()=>{
@@ -843,7 +880,7 @@ test('panel topbar keeps an accessible icon-only demo reset button when the bann
   assert.equal(reset.getAttribute('title'),'Reset demo');
 });
 
-test('room-aware cards show their room label and preserve a shared collection grid', () => {
+test('room-aware cards show their room label inside their own room section', () => {
   // Contract: UI-ROOM-01 in docs/test-contracts.md.
   const markup = renderBlindCard({
     id:'demo-living', label:'Living Room — Main Window', room:'Living Room', isSimulated:true,
@@ -865,13 +902,14 @@ test('room-aware cards show their room label and preserve a shared collection gr
     movementStatus:'at_target', controlsMarkup:'',
   }));
   assert.equal(caseVariant.querySelector('.card-title')?.textContent, 'Side Window');
-  const groupsMarkup=renderRoomGroup({room:'Bedroom'})+renderRoomGroup({room:'Living Room'});
-  const collection=parseMarkup(renderRoomCollection({groupsMarkup,cardsMarkup:markup+renderBlindCard({
+  const bedroomCard=renderBlindCard({
     id:'bedroom',label:'Blackout Blind',room:'Bedroom',showRoom:true,availabilityLabel:'Online',positionPercent:0,
     movementStatus:'at_target',controlsMarkup:'',
-  })}));
-  assert.equal(collection.querySelectorAll('.room-collection__grid').length,1);
-  assert.equal(collection.querySelector('.room-collection__grid')?.querySelectorAll('.card').length,2);
+  });
+  const collection=parseMarkup(renderRoomCollection({groupsMarkup:renderRoomSection({room:'Bedroom',cardsMarkup:bedroomCard})+renderRoomSection({room:'Living Room',cardsMarkup:markup})}));
+  assert.equal(collection.querySelectorAll('.room-group__grid').length,2);
+  assert.equal(collection.querySelector('.room-group[data-room-group="Bedroom"] .card')?.getAttribute('data-device-card'),'bedroom');
+  assert.equal(collection.querySelector('.room-group[data-room-group="Living Room"] .card')?.getAttribute('data-device-card'),'demo-living');
   assert.deepEqual([...collection.querySelectorAll('.room-heading')].map(heading=>heading.textContent),['Bedroom','Living Room']);
   assert.deepEqual(
     [...card.querySelectorAll('.controls button')].map(button => [

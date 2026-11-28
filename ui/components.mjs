@@ -22,6 +22,7 @@ const icons = {
     check: '<circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16.5 9"/>',
     warning: '<path d="M12 3 22 20H2L12 3Z"/><path d="M12 9v5m0 3h.01"/>',
     home: '<path d="m3 11 9-8 9 8v10h-6v-6H9v6H3z"/>',
+    rooms: '<rect x="3" y="4" width="8" height="7" rx="1.5"/><rect x="13" y="4" width="8" height="7" rx="1.5"/><rect x="3" y="13" width="8" height="7" rx="1.5"/><rect x="13" y="13" width="8" height="7" rx="1.5"/>',
     position0: '<rect x="4" y="3" width="16" height="18" rx="1.5"/>',
     position1: '<rect x="4" y="3" width="16" height="18" rx="1.5"/><path d="M5 8h14"/>',
     position2: '<rect x="4" y="3" width="16" height="18" rx="1.5"/><path d="M5 8h14m-14 5h14"/>',
@@ -154,7 +155,7 @@ export function renderThemePreferenceControl(themePreference = 'auto', displayPr
     const displayOptions = DISPLAY_MODE_OPTIONS.map(([value, label]) => `<option value="${value}"${value === displayPreference ? ' selected' : ''}>${label}</option>`).join('');
     const displayControl = displayPreference === undefined ? '' : `<label class="field" for="display-preference">Display mode<select id="display-preference" name="display_mode" aria-label="Display mode" data-display-preference>${displayOptions}</select></label>`;
     const heading = displayPreference === undefined ? 'Appearance' : 'This device';
-    return `<section class="panel appearance-settings"><h2>${heading}</h2>${displayControl}<label class="field" for="theme-preference">Theme<select id="theme-preference" name="theme" aria-label="Theme" data-theme-preference>${options}</select></label><p class="subtle">Display mode and theme are saved on this device.</p></section>`;
+    return `<section id="settings-appearance" class="panel appearance-settings"><h2>${heading}</h2>${displayControl}<label class="field" for="theme-preference">Theme<select id="theme-preference" name="theme" aria-label="Theme" data-theme-preference>${options}</select></label><p class="subtle">Display mode and theme are saved on this device.</p></section>`;
 }
 export function renderFreshnessIndicator(label) {
     const name = escapeHtml(label || 'Last heard time unavailable');
@@ -270,10 +271,12 @@ export function renderActivitySection({ count, expanded, listMarkup }) {
     return `<section class="activity-section" id="activity"><div class="section-heading"><h2>Last 30 changes</h2><div class="activity-actions">${countMarkup}${toggle}</div></div><div id="activity-list"${collapsed ? ' hidden' : ''}>${listMarkup}</div></section>`;
 }
 export function renderDemoBanner() {
-    const reset = renderIconButton({
+    const reset = renderButton({
         label: 'Reset demo',
+        accessibleLabel: 'Reset demo',
         action: 'demo-reset',
         icon: 'reset',
+        title: 'Reset demo',
         variant: 'secondary demo-banner__reset',
     });
     return `<section class="demo-banner" aria-label="Demo"><div><p class="eyebrow">Demo</p><p>Explore four simulated blinds. Changes stay in this session.</p></div>${reset}</section>`;
@@ -340,14 +343,19 @@ export function renderAddBlindButton({ variant = '' } = {}) {
 export function renderRoomGroup({ room }) {
     return `<section class="room-group" data-room-group="${escapeHtml(room)}" aria-label="${escapeHtml(room)} room"><h3 class="room-heading">${escapeHtml(room)}</h3></section>`;
 }
+export function renderRoomSection({ room, cardsMarkup }) {
+    const safeRoom = escapeHtml(room);
+    return `<section class="room-group" data-room-group="${safeRoom}" aria-label="${safeRoom} room"><h3 class="room-heading">${safeRoom}</h3><div class="grid room-group__grid">${cardsMarkup}</div></section>`;
+}
 export function renderRoomManagementCard({ name, blindCount, actionsMarkup = '', managementMarkup = '' }) {
     const count = Number.isFinite(blindCount) ? Math.max(0, Math.floor(blindCount)) : 0;
     const countLabel = `${count} ${count === 1 ? 'blind' : 'blinds'}`;
     const headingId = `room-management-${encodeURIComponent(name)}`;
     return `<section class="room-management-card" data-room-management="${escapeHtml(name)}" aria-labelledby="${escapeHtml(headingId)}"><div class="room-management-card__header"><div class="room-management-card__summary"><h2 id="${escapeHtml(headingId)}">${escapeHtml(name)}</h2><span class="count" data-room-management-count>${countLabel}</span></div>${actionsMarkup ? `<div class="room-management-card__actions">${actionsMarkup}</div>` : ''}</div>${managementMarkup}</section>`;
 }
-export function renderRoomCollection({ groupsMarkup, cardsMarkup }) {
-    return `<div class="room-collection"><div class="room-collection__groups">${groupsMarkup}</div><div class="grid room-collection__grid">${cardsMarkup}</div></div>`;
+export function renderRoomCollection({ groupsMarkup, cardsMarkup = '' }) {
+    const legacyCards = cardsMarkup ? `<div class="grid room-collection__grid">${cardsMarkup}</div>` : '';
+    return `<div class="room-collection">${groupsMarkup}${legacyCards}</div>`;
 }
 export function roomChoiceValue(room) {
     return `existing:${encodeURIComponent(room)}`;
@@ -404,7 +412,7 @@ export function renderPositionControl({ deviceId, blindLabel, positionClosedPerc
 export function renderTopbarActions({ blindCount = 0, panelMode = false, demoMode = false, serviceLabel = 'Connecting', serviceTone = '', themePreference = 'auto', serviceShortLabel, route = 'home', } = {}) {
     const count = Number.isInteger(blindCount) && blindCount >= 0 ? blindCount : 0;
     const countLabel = `${count} ${count === 1 ? 'blind' : 'blinds'}`;
-    const shortLabel = serviceShortLabel || (serviceTone === 'good' ? 'Ready' : serviceTone === 'bad' ? 'Offline' : 'Check');
+    const shortLabel = serviceShortLabel || (serviceTone === 'good' ? 'Somaris Ready' : serviceTone === 'bad' ? 'Offline' : 'Check');
     const status = `<span id="service-status" class="service-status"><span class="status-dot${serviceTone ? ` ${escapeHtml(serviceTone)}` : ''}" aria-hidden="true"></span><span class="service-status__full">${escapeHtml(serviceLabel)}</span><span class="service-status__short">${escapeHtml(shortLabel)}</span></span>`;
     const panelCount = panelMode ? `<span class="topbar-device-count">${escapeHtml(countLabel)}</span>` : '';
     const themeControl = renderThemeControl({ themePreference });
@@ -413,12 +421,21 @@ export function renderTopbarActions({ blindCount = 0, panelMode = false, demoMod
     const demoReset = panelMode && demoMode ? renderIconButton({ label: 'Reset demo', action: 'demo-reset', icon: 'reset', variant: 'topbar-action topbar-icon-button' }) : '';
     return `${status}${panelCount}${serviceButton}${demoReset}${renderAddBlindButton()}${themeControl}${refreshButton}`;
 }
+export function renderNavigationItem({ href, label, icon, active = false, className = 'navigation-item', labelClass = '' }) {
+    const safeLabelClass = labelClass ? ` class="${escapeHtml(labelClass)}"` : '';
+    return `<a class="${escapeHtml(className)}" href="${escapeHtml(href)}" aria-label="${escapeHtml(label)}"${active ? ' aria-current="page"' : ''}>${icon ? iconMarkup(icon) : ''}<span${safeLabelClass}>${escapeHtml(label)}</span></a>`;
+}
+export function renderSectionNavigation({ label, items, className = 'section-navigation' }) {
+    const links = items.map(item => `<li>${renderNavigationItem({ ...item, className: `${className}__link` })}</li>`).join('');
+    return `<nav class="${escapeHtml(className)}" aria-label="${escapeHtml(label)}"><ul>${links}</ul></nav>`;
+}
 export function renderMobileTabs(route = 'home') {
-    const active = route.startsWith('details/') || route === 'add' || route === 'rooms' ? 'home' : route === 'service' ? 'settings' : route;
+    const active = route.startsWith('details/') || route === 'add' ? 'home' : route === 'service' ? 'settings' : route;
     const tabs = [
-        ['home', 'Blinds', 'home'], ['activity', 'Activity', 'activity'], ['settings', 'Settings', 'settings'],
+        ['home', 'Blinds', 'home'], ['activity', 'Activity', 'activity'], ['rooms', 'Rooms', 'rooms'], ['settings', 'Settings', 'settings'],
     ];
-    return `<nav class="mobile-tabs" aria-label="Main navigation">${tabs.map(([id, label, icon]) => `<a class="mobile-tab" href="#${id}" aria-label="${label}"${active === id ? ' aria-current="page"' : ''}>${iconMarkup(icon)}<span class="mobile-tab__label">${escapeHtml(label)}</span></a>`).join('')}</nav>`;
+    const links = tabs.map(([id, label, icon]) => renderNavigationItem({ href: `#${id}`, label, icon, active: active === id, className: 'mobile-tab', labelClass: 'mobile-tab__label' })).join('');
+    return `<nav class="mobile-tabs" aria-label="Main navigation">${links}</nav>`;
 }
 export function renderEmptyState({ title, description, icon = null, actionMarkup = '' }) {
     const illustration = icon ? `<div class="empty-icon empty-illustration">${iconMarkup(icon)}</div>` : '';
@@ -480,7 +497,7 @@ export function renderBlindActions({ deviceId, blindLabel, panelMode = false, di
 export function renderBatchFeedback(batch) {
     return renderBatchFeedbackMarkup(batch, escapeHtml, renderButton);
 }
-export function renderBatchControls({ blindCount = 0, eligibleCount = 0, disabled = false, busy = false, panelMode = false, batch = null } = {}) {
+export function renderBatchControls({ blindCount = 0, eligibleCount = 0, disabled = false, busy = false, panelMode = false, batch = null, confirmingClose = false } = {}) {
     if (blindCount < 1 && !batch)
         return '';
     const unavailable = disabled || busy || eligibleCount < 1;
@@ -490,8 +507,17 @@ export function renderBatchControls({ blindCount = 0, eligibleCount = 0, disable
             ? `Open or close all ${eligibleCount} available blinds in sequence.`
             : 'No enrolled blinds are currently ready to move.';
     const panelVariant = panelMode ? ' all-blinds-controls--panel' : '';
+    const closeAction = confirmingClose ? '' : renderButton({ label: 'Close all', accessibleLabel: 'Close all blinds', action: 'batch:close', icon: 'close', iconOnly: panelMode, title: panelMode ? 'Close all blinds' : '', variant: panelMode ? 'secondary panel-target' : 'secondary', disabled: unavailable });
+    const confirmation = confirmingClose ? renderConfirmationPanel({
+        title: 'Close all blinds?',
+        message: `This will send a close command to all ${eligibleCount} ready blinds. You can stop an individual blind while it moves.`,
+        confirmLabel: 'Close all',
+        confirmAction: 'batch-close-confirm',
+        cancelAction: 'batch-close-cancel',
+        disabled: unavailable,
+    }) : '';
     const controls = blindCount > 0
-        ? `<section class="all-blinds-controls${panelVariant}" aria-label="All blinds controls"${busy ? ' aria-busy="true"' : ''}><div class="all-blinds-copy"><h2>All blinds</h2><p>${escapeHtml(description)}</p></div><div class="all-blinds-actions">${renderButton({ label: 'Open all', accessibleLabel: 'Open all blinds', action: 'batch:open', icon: 'open', iconOnly: panelMode, title: panelMode ? 'Open all blinds' : '', variant: panelMode ? 'panel-target' : '', disabled: unavailable })}${renderButton({ label: 'Close all', accessibleLabel: 'Close all blinds', action: 'batch:close', icon: 'close', iconOnly: panelMode, title: panelMode ? 'Close all blinds' : '', variant: panelMode ? 'secondary panel-target' : 'secondary', disabled: unavailable })}</div>${renderBatchFeedback(batch)}</section>`
+        ? `<section class="all-blinds-controls${panelVariant}" aria-label="All blinds controls"${busy ? ' aria-busy="true"' : ''}><div class="all-blinds-copy"><h2>All blinds</h2><p>${escapeHtml(description)}</p></div><div class="all-blinds-actions">${renderButton({ label: 'Open all', accessibleLabel: 'Open all blinds', action: 'batch:open', icon: 'open', iconOnly: panelMode, title: panelMode ? 'Open all blinds' : '', variant: panelMode ? 'panel-target' : '', disabled: unavailable })}${closeAction}</div>${confirmation}${renderBatchFeedback(batch)}</section>`
         : '';
     return `${controls}${blindCount < 1 ? renderBatchFeedback(batch) : ''}`;
 }

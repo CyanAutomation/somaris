@@ -2,7 +2,7 @@ import { renderBackButton, renderButton, renderConfirmationPanel, renderEmptySta
 import { escapeHtml } from './escape.mjs';
 export function renderRoomsPage({ rooms, editingRoomName, confirmingRoomRemoval }) {
     const header = renderPageHeader({
-        title: 'Manage rooms',
+        title: 'Rooms',
         description: 'Rename rooms, see how many blinds each contains, or remove a room. Its blinds will remain enrolled.',
         backMarkup: renderBackButton(),
     });
