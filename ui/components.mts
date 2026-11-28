@@ -123,6 +123,17 @@ interface ButtonOptions {
   title?: string;
 }
 
+interface TextFieldOptions {
+  name: string;
+  label: string;
+  id?: string;
+  autocomplete?: string;
+  required?: boolean;
+  minLength?: number;
+  maxLength?: number;
+  hint?: string;
+}
+
 interface ActivitySectionOptions {
   count: number;
   expanded: boolean;
@@ -343,6 +354,39 @@ export function renderLinkButton({label, href, variant = '', icon = null, access
   const classes = ['button', variant].filter(Boolean).map(escapeHtml).join(' ');
   const accessibility = accessibleLabel ? ` aria-label="${escapeHtml(accessibleLabel)}"` : '';
   return `<a class="${classes}" href="${escapeHtml(safeHref)}"${accessibility}>${iconMarkup(icon)}<span class="button-label">${escapeHtml(label)}</span></a>`;
+}
+function renderInputField({
+  name,
+  label,
+  id = `field-${name}`,
+  autocomplete,
+  required = false,
+  minLength,
+  maxLength,
+  hint,
+  type,
+}: TextFieldOptions & {type: 'text' | 'password'}): string {
+  const safeId = escapeHtml(id);
+  const hintId = `${safeId}-hint`;
+  const hintMarkup = hint ? `<span class="field-hint" id="${hintId}">${escapeHtml(hint)}</span>` : '';
+  const describedBy = hint ? ` aria-describedby="${hintId}"` : '';
+  const safeName = escapeHtml(name);
+  const autoComplete = autocomplete ? ` autocomplete="${escapeHtml(autocomplete)}"` : '';
+  const minAttribute = minLength === undefined ? '' : ` minlength="${minLength}" data-codepoint-min="${minLength}"`;
+  // HTML maxlength counts UTF-16 code units; allow the largest valid representation,
+  // then enforce the documented Unicode code-point limit in the shared form handler.
+  const maxAttribute = maxLength === undefined
+    ? ''
+    : ` maxlength="${type === 'password' ? maxLength * 2 : maxLength}"${type === 'password' ? ` data-codepoint-max="${maxLength}"` : ''}`;
+  return `<label class="field" for="${safeId}"><span>${escapeHtml(label)}</span><input id="${safeId}" name="${safeName}" type="${type}"${autoComplete}${required ? ' required' : ''}${minAttribute}${maxAttribute}${describedBy}>${hintMarkup}</label>`;
+}
+
+export function renderTextField(options: TextFieldOptions): string {
+  return renderInputField({...options, type:'text'});
+}
+
+export function renderPasswordField(options: TextFieldOptions): string {
+  return renderInputField({...options, type:'password'});
 }
 
 export function renderIconButton({label, accessibleLabel, title, action, icon, variant = '', disabled = false}: IconButtonOptions): string {

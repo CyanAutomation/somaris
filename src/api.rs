@@ -2084,6 +2084,7 @@ pub fn router(state: AppState) -> Router {
         .route("/ui/components.css", get(ui_components_style))
         .route("/ui/panel.css", get(ui_panel_style))
         .route("/ui/app.mjs", get(ui_app))
+        .route("/ui/admin-auth.mjs", get(ui_admin_auth))
         .route("/ui/add-page.mjs", get(ui_add_page))
         .route("/ui/lazy-module.mjs", get(ui_lazy_module))
         .route("/ui/pagination.mjs", get(ui_pagination))
@@ -2195,6 +2196,10 @@ pub fn router(state: AppState) -> Router {
             post(login_admin_auth).options(preflight),
         )
         .route(
+            "/api/control/v1/auth/change-passphrase",
+            post(change_admin_passphrase).options(preflight),
+        )
+        .route(
             "/api/control/v1/auth/logout",
             post(logout_admin_auth).options(preflight),
         )
@@ -2282,6 +2287,13 @@ async fn ui_app() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
         include_str!("../ui/app.mjs"),
+    )
+}
+
+async fn ui_admin_auth() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        include_str!("../ui/admin-auth.mjs"),
     )
 }
 
@@ -6891,6 +6903,12 @@ struct AdminLoginRequest {
     passphrase: String,
 }
 
+#[derive(Deserialize)]
+struct AdminPassphraseChangeRequest {
+    current_passphrase: String,
+    new_passphrase: String,
+}
+
 async fn get_admin_auth_status(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if state.demo_mode {
         return error_response(
@@ -7002,6 +7020,58 @@ async fn login_admin_auth(
     )
 }
 
+async fn change_admin_passphrase(
+    State(state): State<AppState>,
+    OriginalUri(uri): OriginalUri,
+    AuthClientIp(client_ip): AuthClientIp,
+    headers: HeaderMap,
+    payload: Result<Json<AdminPassphraseChangeRequest>, JsonRejection>,
+) -> Response {
+    if state.demo_mode {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "admin_auth_unavailable",
+            "Admin settings are unavailable in demo mode.",
+        );
+    }
+    if !request_headers_have_same_origin(&headers, &uri) {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "same_origin_required",
+            "Changing the administrator passphrase must come from this Somaris page.",
+        );
+    }
+    let request = match parse_json(payload) {
+        Ok(request) => request,
+        Err(response) => return *response,
+    };
+    let mut auth = state.admin_auth.lock().await;
+    if !auth.is_authenticated(admin_cookie_value(&headers), Instant::now()) {
+        return error_response(
+            StatusCode::UNAUTHORIZED,
+            "admin_auth_required",
+            "Sign in as the Somaris administrator to change the passphrase.",
+        );
+    }
+    let session = match auth.change_passphrase_from(
+        client_ip,
+        &request.current_passphrase,
+        &request.new_passphrase,
+    ) {
+        Ok(session) => session,
+        Err(error) => return auth_failure_response(error),
+    };
+    auth_success_response(
+        &headers,
+        &session,
+        AdminAuthInfo {
+            configured: true,
+            authenticated: true,
+            setup_required: false,
+        },
+    )
+}
+
 async fn logout_admin_auth(
     State(state): State<AppState>,
     OriginalUri(uri): OriginalUri,
@@ -7091,7 +7161,7 @@ fn auth_failure_response(error: AuthFailure) -> Response {
         AuthFailure::PassphraseTooShort => (
             StatusCode::BAD_REQUEST,
             "admin_passphrase_too_short",
-            "Use a passphrase with at least 12 characters.",
+            "Use a passphrase with at least 10 characters.",
         ),
         AuthFailure::PassphraseTooLong => (
             StatusCode::BAD_REQUEST,
@@ -7102,6 +7172,11 @@ fn auth_failure_response(error: AuthFailure) -> Response {
             StatusCode::UNAUTHORIZED,
             "admin_passphrase_invalid",
             "The passphrase is incorrect.",
+        ),
+        AuthFailure::CurrentPassphraseInvalid => (
+            StatusCode::UNAUTHORIZED,
+            "admin_current_passphrase_invalid",
+            "The current administrator passphrase is incorrect.",
         ),
         AuthFailure::RateLimited(_) => (
             StatusCode::TOO_MANY_REQUESTS,
@@ -9955,6 +10030,146 @@ mod security_hardening_tests {
         );
         let auth_status = get_admin_auth_status(State(state), headers).await;
         assert_eq!(auth_status.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn admin_passphrase_change_requires_auth_and_rotates_sessions() {
+        let directory = tempfile::tempdir().unwrap();
+        let (app, session) =
+            authenticated_settings_app(directory.path().join("settings.json"), HashMap::new())
+                .await;
+        let uri = "/api/control/v1/auth/change-passphrase";
+
+        let (status, _, body) = call_json(
+            &app,
+            axum::http::Method::POST,
+            uri,
+            &[("host", "somaris.test"), ("origin", "http://somaris.test")],
+            Some(serde_json::json!({
+                "current_passphrase": "correct horse battery staple",
+                "new_passphrase": "ten chars"
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(body["error"]["code"], "admin_auth_required");
+
+        let headers = same_origin_headers(&session);
+        let headers = headers
+            .iter()
+            .map(|(name, value)| (*name, value.as_str()))
+            .collect::<Vec<_>>();
+        let (status, _, body) = call_json(
+            &app,
+            axum::http::Method::POST,
+            uri,
+            &[("cookie", &format!("somaris-admin-session={session}"))],
+            Some(serde_json::json!({
+                "current_passphrase": "correct horse battery staple",
+                "new_passphrase": "another valid passphrase"
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["error"]["code"], "same_origin_required");
+
+        let (status, _, body) = call_json(
+            &app,
+            axum::http::Method::POST,
+            uri,
+            &headers,
+            Some(serde_json::json!({
+                "current_passphrase": "incorrect current",
+                "new_passphrase": "another valid passphrase"
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(body["error"]["code"], "admin_current_passphrase_invalid");
+
+        let (status, _, body) = call_json(
+            &app,
+            axum::http::Method::POST,
+            uri,
+            &headers,
+            Some(serde_json::json!({
+                "current_passphrase": "correct horse battery staple",
+                "new_passphrase": "ninechars"
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"]["code"], "admin_passphrase_too_short");
+
+        let (status, response_headers, body) = call_json(
+            &app,
+            axum::http::Method::POST,
+            uri,
+            &headers,
+            Some(serde_json::json!({
+                "current_passphrase": "correct horse battery staple",
+                "new_passphrase": "🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂"
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["data"]["authenticated"], true);
+        assert!(response_headers[header::CACHE_CONTROL] == "no-store");
+        let replacement_cookie = response_headers[header::SET_COOKIE].to_str().unwrap();
+        assert!(replacement_cookie.starts_with("somaris-admin-session="));
+        let replacement_session = replacement_cookie
+            .split(';')
+            .next()
+            .unwrap()
+            .split_once('=')
+            .unwrap()
+            .1;
+
+        let (status, _, body) = call_json(
+            &app,
+            axum::http::Method::GET,
+            "/api/control/v1/auth",
+            &[("cookie", &format!("somaris-admin-session={session}"))],
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["data"]["authenticated"], false);
+
+        let (status, _, body) = call_json(
+            &app,
+            axum::http::Method::GET,
+            "/api/control/v1/auth",
+            &[(
+                "cookie",
+                &format!("somaris-admin-session={replacement_session}"),
+            )],
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["data"]["authenticated"], true);
+
+        let (status, _, body) = call_json(
+            &app,
+            axum::http::Method::POST,
+            "/api/control/v1/auth/login",
+            &[("host", "somaris.test"), ("origin", "http://somaris.test")],
+            Some(serde_json::json!({"passphrase": "correct horse battery staple"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(body["error"]["code"], "admin_passphrase_invalid");
+
+        let (status, _, _) = call_json(
+            &app,
+            axum::http::Method::POST,
+            "/api/control/v1/auth/login",
+            &[("host", "somaris.test"), ("origin", "http://somaris.test")],
+            Some(serde_json::json!({"passphrase": "🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
     }
 
     #[tokio::test]

@@ -106,7 +106,7 @@ The API is available at `http://127.0.0.1:8080` by default, and a named volume r
 The setup code and administrator passphrase are different:
 
 - **Setup code:** a one-time code printed in the service logs while administrator setup is incomplete. It authorizes you to create a passphrase. If setup is still incomplete when Somaris restarts, it generates a new code.
-- **Administrator passphrase:** a passphrase of at least 12 characters that you choose on the Settings page. Somaris never prints or stores it as plain text; only a password hash is saved. You cannot recover a forgotten passphrase from the logs or the hash.
+- **Administrator passphrase:** a passphrase of 10 to 256 Unicode characters that you choose on the Settings page. Symbols, numbers, and mixed case are optional. Somaris never prints or stores it as plain text; only an Argon2 password hash is saved. You can change it from Settings while signed in. You cannot recover a forgotten passphrase from the logs or the hash.
 
 For initial setup, read the service logs and enter the current setup code on the Settings page. Then choose your administrator passphrase:
 

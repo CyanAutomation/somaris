@@ -40,6 +40,7 @@ import {
   renderSnackbarRegion,
 } from './components.mjs';
 import {UI_PAGE_SIZE, windowPage, renderLoadMore} from './pagination.mjs';
+import {changeAdministratorPassphrase,passphraseConfirmationError,passphraseLengthError} from './admin-auth.mjs';
 import {createLazyModule} from './lazy-module.mjs';
 import {SnackbarQueue} from './snackbar.mjs';
 import {mountClock} from './clock.mjs';
@@ -867,6 +868,20 @@ function restoreAppFocus(appRoot: HTMLElement, focusedAction: string | null): vo
  actionTargets.find(element=>element.dataset.action===preferredAction)?.focus({preventScroll:true});
 }
 let pageRenderRevision = 0;
+function syncPassphraseLengthValidity(input:HTMLInputElement):void {
+ if(!input.value){input.setCustomValidity('');return;}
+ const minimum=input.dataset.codepointMin===undefined?null:Number(input.dataset.codepointMin);
+ const maximum=input.dataset.codepointMax===undefined?null:Number(input.dataset.codepointMax);
+ input.setCustomValidity(passphraseLengthError(input.value,minimum??undefined,maximum??undefined));
+}
+function syncAdminPassphraseConfirmation(form:HTMLFormElement):void {
+ const newPassphrase=form.elements.namedItem('new_passphrase');
+ const confirmation=form.elements.namedItem('confirm_new_passphrase');
+ if(!(newPassphrase instanceof HTMLInputElement)||!(confirmation instanceof HTMLInputElement))return;
+ const confirmationError=passphraseConfirmationError(newPassphrase.value,confirmation.value);
+ if(confirmationError){confirmation.setCustomValidity(confirmationError);return;}
+ syncPassphraseLengthValidity(confirmation);
+}
 const addPageModule=createLazyModule(()=>import('./add-page.mjs'));
 const settingsPageModule=createLazyModule(()=>import('./settings-page.mjs'));
 const roomsPageModule=createLazyModule(()=>import('./rooms-page.mjs'));
@@ -922,6 +937,7 @@ function render(): void {
   app.removeAttribute('aria-busy');
   app.removeAttribute('aria-label');
   app.innerHTML=`${state.demoMode?renderDemoBanner():''}${content}${document.documentElement.dataset.displayMode==='panel'?'':renderMobileTabs(route)}`;
+  for(const input of app.querySelectorAll<HTMLInputElement>('[data-codepoint-min], [data-codepoint-max]'))syncPassphraseLengthValidity(input);
   for(const popover of app.querySelectorAll<HTMLElement>('[popover]'))popover.addEventListener('toggle',()=>{
    const trigger=app?.querySelector<HTMLButtonElement>(`[aria-controls="${CSS.escape(popover.id)}"]`);
    trigger?.setAttribute('aria-expanded',String(popover.matches(':popover-open')));
@@ -1852,6 +1868,11 @@ async function handleFormSubmit(event: SubmitEvent): Promise<void> {
   await submitAdminLogin(form);
   return;
  }
+ if(form.matches('[data-admin-change-passphrase]')){
+  event.preventDefault();
+  await submitAdminPassphraseChange(form);
+  return;
+ }
  if(form.matches('[data-service-settings]')){
   event.preventDefault();
   await submitServiceSettings(form);
@@ -1949,6 +1970,27 @@ async function submitAdminLogin(form:HTMLFormElement):Promise<void> {
   await loadServerSettings(true);
   snackbarQueue.push({message:'Signed in to service settings.',tone:'success'});
  }catch(error){snackbarQueue.push({message:`Sign in failed: ${errorMessage(error)}`,tone:'error'});render();}
+}
+
+async function submitAdminPassphraseChange(form:HTMLFormElement):Promise<void> {
+ for(const input of form.querySelectorAll<HTMLInputElement>('[data-codepoint-min], [data-codepoint-max]'))syncPassphraseLengthValidity(input);
+ syncAdminPassphraseConfirmation(form);
+ if(!form.reportValidity())return;
+ const values=new FormData(form);
+ const currentPassphrase=String(values.get('current_passphrase')||'');
+ const newPassphrase=String(values.get('new_passphrase')||'');
+ const button=form.querySelector<HTMLButtonElement>('button[type="submit"]');
+ if(button)button.disabled=true;
+ try{
+  await changeAdministratorPassphrase(api,currentPassphrase,newPassphrase);
+  form.reset();
+  for(const input of form.querySelectorAll<HTMLInputElement>('[data-codepoint-min], [data-codepoint-max]'))syncPassphraseLengthValidity(input);
+  syncAdminPassphraseConfirmation(form);
+  snackbarQueue.push({message:'Administrator passphrase changed. Other administrator sessions were signed out.',tone:'success'});
+  await loadServerSettings(true);
+ }catch(error){
+  snackbarQueue.push({message:`Could not change the administrator passphrase: ${errorMessage(error)}`,tone:'error'});
+ }finally{if(button)button.disabled=false;}
 }
 
 async function logoutAdmin():Promise<void> {
@@ -2090,6 +2132,13 @@ if(app){
   if(item&&!containsRelatedTarget(item,event.relatedTarget))snackbarQueue.resume(item.dataset.snackbarId ?? '','focus');
  });
  actionRoot.addEventListener('input',(event: Event)=>{
+  const passphraseInput=closestHtmlElement(event.target,'[data-codepoint-min], [data-codepoint-max]');
+  if(passphraseInput instanceof HTMLInputElement){
+   syncPassphraseLengthValidity(passphraseInput);
+   const form=passphraseInput.closest('form[data-admin-change-passphrase]');
+   if(form instanceof HTMLFormElement)syncAdminPassphraseConfirmation(form);
+   return;
+  }
   const nameInput=closestHtmlElement(event.target,'[data-display-name]');
   if(nameInput instanceof HTMLInputElement){
    if(nameInput.getAttribute('aria-invalid')==='true'){

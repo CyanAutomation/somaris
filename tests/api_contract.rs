@@ -1567,6 +1567,10 @@ async fn documented_routes_are_registered_and_openapi_paths_are_complete() {
         ("/api/control/v1/auth", &["get", "options"]),
         ("/api/control/v1/auth/setup", &["post", "options"]),
         ("/api/control/v1/auth/login", &["post", "options"]),
+        (
+            "/api/control/v1/auth/change-passphrase",
+            &["post", "options"],
+        ),
         ("/api/control/v1/auth/logout", &["post", "options"]),
         ("/api/control/v1/commands/{id}", &["get", "options"]),
         ("/openapi.json", &["get"]),
@@ -1578,6 +1582,20 @@ async fn documented_routes_are_registered_and_openapi_paths_are_complete() {
     let contract = contract.unwrap();
     assert_eq!(contract["info"]["title"], "Somaris API");
     assert_eq!(contract["info"]["version"], "1.3.0");
+    assert_eq!(
+        contract["paths"]["/api/control/v1/auth/change-passphrase"]["post"]["requestBody"]["content"]
+            ["application/json"]["schema"]["$ref"],
+        "#/components/schemas/AdminPassphraseChangeRequest"
+    );
+    assert_eq!(
+        contract["components"]["schemas"]["AdminSetupRequest"]["properties"]["passphrase"]["minLength"],
+        10
+    );
+    assert_eq!(
+        contract["components"]["schemas"]["AdminPassphraseChangeRequest"]["properties"]["new_passphrase"]
+            ["minLength"],
+        10
+    );
     assert_eq!(
         contract["paths"]["/api/demo/session"]["post"]["responses"]["200"]["headers"]["Set-Cookie"]
             ["schema"]["type"],

@@ -15,6 +15,9 @@ const AUTH_FAILURE_WINDOW: Duration = Duration::from_secs(15 * 60);
 const AUTH_FAILURE_LIMIT: usize = 5;
 const AUTH_LOCKOUT_DURATION: Duration = Duration::from_secs(15 * 60);
 const MAX_AUTH_FAILURE_CLIENTS: usize = 1024;
+const MIN_PASSPHRASE_CHARACTERS: usize = 10;
+const MAX_PASSPHRASE_CHARACTERS: usize = 256;
+const MAX_PASSPHRASE_BYTES: usize = MAX_PASSPHRASE_CHARACTERS * 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthFailure {
@@ -24,6 +27,7 @@ pub enum AuthFailure {
     PassphraseTooShort,
     PassphraseTooLong,
     InvalidPassphrase,
+    CurrentPassphraseInvalid,
     RateLimited(u64),
     Persistence,
 }
@@ -144,7 +148,7 @@ impl AdminAuth {
         client_ip: IpAddr,
         passphrase: &str,
     ) -> Result<String, AuthFailure> {
-        if passphrase.len() > 256 {
+        if passphrase_is_too_long(passphrase) {
             return Err(AuthFailure::InvalidPassphrase);
         }
         let Some(password_hash) = self.password_hash.clone() else {
@@ -158,6 +162,37 @@ impl AdminAuth {
             self.record_failure(client_ip, Instant::now());
             Err(AuthFailure::InvalidPassphrase)
         }
+    }
+
+    pub fn change_passphrase_from(
+        &mut self,
+        client_ip: IpAddr,
+        current_passphrase: &str,
+        new_passphrase: &str,
+    ) -> Result<String, AuthFailure> {
+        if !self.is_configured() {
+            return Err(AuthFailure::NotConfigured);
+        }
+        self.check_rate_limit(client_ip, Instant::now())?;
+        validate_passphrase(new_passphrase)?;
+        let password_hash = self
+            .password_hash
+            .as_deref()
+            .ok_or(AuthFailure::NotConfigured)?;
+        if passphrase_is_too_long(current_passphrase)
+            || !verify_passphrase(password_hash, current_passphrase)
+        {
+            self.record_failure(client_ip, Instant::now());
+            return Err(AuthFailure::CurrentPassphraseInvalid);
+        }
+
+        let new_hash = hash_passphrase(new_passphrase).map_err(|_| AuthFailure::Persistence)?;
+        self.persist(&new_hash)
+            .map_err(|_| AuthFailure::Persistence)?;
+        self.password_hash = Some(new_hash);
+        self.sessions.clear();
+        self.failed_attempts.remove(&client_ip);
+        self.create_session()
     }
 
     fn check_rate_limit(&mut self, client_ip: IpAddr, now: Instant) -> Result<(), AuthFailure> {
@@ -252,13 +287,22 @@ impl AdminAuth {
 }
 
 fn validate_passphrase(passphrase: &str) -> Result<(), AuthFailure> {
-    if passphrase.len() < 12 {
+    if passphrase_is_too_long(passphrase) {
+        return Err(AuthFailure::PassphraseTooLong);
+    }
+    let characters = passphrase.chars().count();
+    if characters < MIN_PASSPHRASE_CHARACTERS {
         return Err(AuthFailure::PassphraseTooShort);
     }
-    if passphrase.len() > 256 {
+    if characters > MAX_PASSPHRASE_CHARACTERS {
         return Err(AuthFailure::PassphraseTooLong);
     }
     Ok(())
+}
+
+fn passphrase_is_too_long(passphrase: &str) -> bool {
+    passphrase.len() > MAX_PASSPHRASE_BYTES
+        || passphrase.chars().count() > MAX_PASSPHRASE_CHARACTERS
 }
 
 fn hash_passphrase(passphrase: &str) -> Result<String, argon2::password_hash::Error> {
@@ -298,7 +342,7 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{AdminAuth, AuthFailure, constant_time_eq};
-    use std::{fs, net::IpAddr, os::unix::fs::PermissionsExt};
+    use std::{fs, net::IpAddr, os::unix::fs::PermissionsExt, time::Instant};
 
     #[test]
     fn setup_persists_only_a_private_argon2_hash_and_consumes_the_code() {
@@ -335,6 +379,98 @@ mod tests {
             auth.setup(&code, "another good passphrase"),
             Err(AuthFailure::AlreadyConfigured)
         );
+    }
+
+    #[test]
+    fn passphrase_bounds_count_unicode_code_points_and_allow_ten() {
+        let mut auth = AdminAuth::memory();
+        let code = auth.setup_code().unwrap().to_owned();
+        assert_eq!(
+            auth.setup(&code, &"a".repeat(9)),
+            Err(AuthFailure::PassphraseTooShort)
+        );
+        let session = auth.setup(&code, "aaaaaaaaaa").unwrap();
+        assert!(auth.is_authenticated(Some(&session), std::time::Instant::now()));
+
+        let mut auth = AdminAuth::memory();
+        let code = auth.setup_code().unwrap().to_owned();
+        assert!(auth.setup(&code, &"🙂".repeat(10)).is_ok());
+
+        let mut auth = AdminAuth::memory();
+        let code = auth.setup_code().unwrap().to_owned();
+        assert_eq!(
+            auth.setup(&code, &"🙂".repeat(257)),
+            Err(AuthFailure::PassphraseTooLong)
+        );
+    }
+
+    #[test]
+    fn changing_passphrase_requires_current_value_and_revokes_other_sessions() {
+        let mut auth = AdminAuth::memory();
+        let code = auth.setup_code().unwrap().to_owned();
+        let first_session = auth.setup(&code, "correct horse battery staple").unwrap();
+        let second_session = auth.login("correct horse battery staple").unwrap();
+        let client = IpAddr::from([192, 0, 2, 22]);
+
+        assert_eq!(
+            auth.change_passphrase_from(client, "incorrect current", "new passphrase 10"),
+            Err(AuthFailure::CurrentPassphraseInvalid)
+        );
+        assert!(auth.is_authenticated(Some(&first_session), std::time::Instant::now()));
+
+        let replacement = auth
+            .change_passphrase_from(client, "correct horse battery staple", "new passphrase 10")
+            .unwrap();
+        let now = std::time::Instant::now();
+        assert!(!auth.is_authenticated(Some(&first_session), now));
+        assert!(!auth.is_authenticated(Some(&second_session), now));
+        assert!(auth.is_authenticated(Some(&replacement), now));
+        assert_eq!(
+            auth.login("correct horse battery staple"),
+            Err(AuthFailure::InvalidPassphrase)
+        );
+        assert!(auth.login("new passphrase 10").is_ok());
+    }
+
+    #[test]
+    fn rate_limited_passphrase_change_checks_limit_before_validation() {
+        let mut auth = AdminAuth::memory();
+        let code = auth.setup_code().unwrap().to_owned();
+        auth.setup(&code, "correct horse battery staple").unwrap();
+        let client = IpAddr::from([192, 0, 2, 24]);
+        for _ in 0..super::AUTH_FAILURE_LIMIT {
+            auth.record_failure(client, Instant::now());
+        }
+
+        assert!(matches!(
+            auth.change_passphrase_from(client, "correct horse battery staple", "short"),
+            Err(AuthFailure::RateLimited(_))
+        ));
+    }
+
+    #[test]
+    fn failed_passphrase_change_does_not_replace_persisted_hash_or_session() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("admin-auth.json");
+        let mut auth = AdminAuth::load(Some(path.clone())).unwrap();
+        let code = auth.setup_code().unwrap().to_owned();
+        let session = auth.setup(&code, "correct horse battery staple").unwrap();
+        let original = fs::read(&path).unwrap();
+        let blocker = directory.path().join("blocker");
+        fs::write(&blocker, b"not a directory").unwrap();
+        auth.path = Some(blocker.join("admin-auth.json"));
+
+        assert_eq!(
+            auth.change_passphrase_from(
+                IpAddr::from([192, 0, 2, 23]),
+                "correct horse battery staple",
+                "another passphrase"
+            ),
+            Err(AuthFailure::Persistence)
+        );
+        assert_eq!(fs::read(path).unwrap(), original);
+        assert!(auth.is_authenticated(Some(&session), std::time::Instant::now()));
+        assert!(auth.login("correct horse battery staple").is_ok());
     }
 
     #[test]
