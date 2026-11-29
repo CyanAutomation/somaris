@@ -51,6 +51,7 @@ import {
   renderRelativeTime,
   renderActivitySection,
   renderServiceHealthSummary,
+  renderChoiceField,
 } from '../components.mjs';
 
 function parseMarkup(markup: string) {
@@ -407,6 +408,23 @@ test('shared text and password field primitives escape labels and expose code-po
   assert.equal(passwordField.querySelector('#field-new_passphrase-hint')?.textContent,'Symbols are optional.');
 });
 
+test('shared text fields render opt-in validation errors without announcing hidden errors', () => {
+  const root = parseMarkup(renderTextField({
+    id:'room-create-name',name:'room_name',label:'New room name',maxLength:40,
+    dataAttribute:'data-room-create-name',
+    validation:{errorId:'room-create-error',dataAttribute:'data-room-create-error'},
+  }));
+  const input = root.querySelector('input');
+  const error = root.querySelector('[data-room-create-error]');
+  assert.equal(input?.getAttribute('data-error'),'room-create-error');
+  assert.equal(input?.getAttribute('data-room-create-name'), '');
+  assert.equal(input?.getAttribute('aria-invalid'),'false');
+  assert.equal(input?.hasAttribute('aria-describedby'),false);
+  assert.equal(error?.id,'room-create-error');
+  assert.equal(error?.getAttribute('role'),'alert');
+  assert.equal(error?.hasAttribute('hidden'),true);
+});
+
 test('icon-only actions expose an accessible name and an actionable enabled state', () => {
   // Contract: UI-CONTROL-01 in docs/test-contracts.md.
   const root = parseMarkup(renderIconButton({label:'Refresh', action:'refresh', icon:'refresh'}));
@@ -514,11 +532,9 @@ test('native disclosure primitive is icon-first and exposes a named keyboard tar
   const details = root.querySelector('details');
   const summary = details?.querySelector('summary');
   assert.ok(details);
-  assert.equal(summary?.getAttribute('aria-label'), 'Advanced device diagnostics');
-  assert.equal(summary?.getAttribute('title'), 'Advanced device diagnostics');
-  assert.equal(summary?.getAttribute('data-tooltip'), 'Advanced device diagnostics');
+  assert.equal(summary?.getAttribute('aria-label'), null);
+  assert.equal(summary?.querySelector('.disclosure__label')?.textContent, 'Advanced device diagnostics');
   assert.equal(summary?.querySelector('svg')?.getAttribute('data-icon'), 'chevron');
-  assert.equal(summary?.textContent, '');
   assert.equal(details?.querySelector('.disclosure__content h2')?.textContent, 'Advanced diagnostics');
 });
 
@@ -795,13 +811,28 @@ test('battery and relative-time primitives show the last reading without cached 
  const battery=parseMarkup(renderBatteryReading({battery:{status:'unavailable',percent_estimate:76,voltage_mv:3980,observed_at:'2026-11-19T10:00:00.000Z'},now}));
  assert.equal(battery.querySelector('[data-icon="battery"]')!==null,true);
  assert.match(battery.textContent||'',/76%/);
- assert.match(battery.textContent||'',/Last reading 2 h ago/);
+ assert.match(battery.textContent||'',/Battery reading 2 h ago/);
  assert.equal(battery.querySelector('button'),null);
  assert.equal(battery.querySelector('[popover]'),null);
  assert.doesNotMatch(battery.textContent||'',/cached/i);
  const time=parseMarkup(renderRelativeTime('2026-11-19T11:58:00.000Z',now)).querySelector('time');
  assert.equal(time?.textContent,'2 min ago');
  assert.ok(time?.getAttribute('title'));
+});
+
+test('reusable choice field renders a labelled native select with selected option',()=>{
+ const root=parseMarkup(renderChoiceField({
+  id:'mobile-blind-select',label:'Choose a blind',name:'blind',selectedValue:'blind-2',
+  options:[{value:'blind-1',label:'Hallway'},{value:'blind-2',label:'Bedroom Left'}],
+  dataAttribute:'data-mobile-blind-picker',
+ }));
+ const select=root.querySelector<HTMLSelectElement>('#mobile-blind-select');
+ assert.ok(select);
+ assert.equal(select.getAttribute('data-mobile-blind-picker'),'');
+ assert.equal(root.querySelector('.choice-field > span')?.textContent,'Choose a blind');
+ assert.deepEqual([...select.options].map(option=>[option.value,option.textContent,option.selected]),[
+  ['blind-1','Hallway',false],['blind-2','Bedroom Left',true],
+ ]);
 });
 
 test('activity section describes the retained window, hides the empty count, and labels its utility toggle',()=>{

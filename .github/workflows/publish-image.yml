@@ -208,6 +208,8 @@ jobs:
           push: false
           load: true
           tags: somaris-scan:amd64
+          # Refresh OS package upgrades without discarding the Rust builder cache.
+          no-cache-filters: runtime
           cache-from: |
             type=gha
             type=gha,scope=somaris-amd64
@@ -230,6 +232,7 @@ jobs:
           push: false
           load: true
           tags: somaris-scan:arm64
+          no-cache-filters: runtime
           cache-from: |
             type=gha
             type=gha,scope=somaris-arm64
@@ -287,6 +290,7 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          no-cache-filters: runtime
           cache-from: |
             type=gha
             type=gha,scope=somaris-amd64

@@ -1,19 +1,19 @@
 import { escapeHtml } from './escape.mjs';
-export function renderDeviceList({ count, panelMode = false, cardsMarkup = '', emptyMarkup = '', toolbarMarkup = '', paginationMarkup = '', groupsMarkup = '', headingActionsMarkup = '', title = 'Your blinds' }) {
+export function renderDeviceList({ count, panelMode = false, mobileMode = false, cardsMarkup = '', emptyMarkup = '', toolbarMarkup = '', paginationMarkup = '', groupsMarkup = '', headingActionsMarkup = '', title = 'Your blinds' }) {
     const titleContent = panelMode ? '' : `<h2>${escapeHtml(title)}</h2>`;
     const countLabel = panelMode ? '' : `<span class="count">${count} ${count === 1 ? 'blind' : 'blinds'}</span>`;
     const content = groupsMarkup || (cardsMarkup ? `<div class="grid">${cardsMarkup}</div>` : emptyMarkup);
     const headingMeta = `${countLabel}${headingActionsMarkup ? `<div class="device-list-heading__actions">${headingActionsMarkup}</div>` : ''}`;
-    const heading = panelMode ? '' : `<div class="section-heading device-list-heading">${titleContent}<div class="device-list-heading__meta">${headingMeta}</div></div>`;
-    return `<section class="device-list${panelMode ? ' device-list--panel' : ''}" aria-label="${escapeHtml(title)}">${heading}${toolbarMarkup}${content}${paginationMarkup}</section>`;
+    const heading = panelMode ? '' : `<div class="section-heading device-list-heading${mobileMode ? ' visually-hidden' : ''}">${titleContent}<div class="device-list-heading__meta">${headingMeta}</div></div>`;
+    return `<section class="device-list${panelMode ? ' device-list--panel' : ''}${mobileMode ? ' device-list--mobile' : ''}" aria-label="${escapeHtml(title)}">${heading}${toolbarMarkup}${content}${paginationMarkup}</section>`;
 }
 export function renderPageHeader({ title, description = '', backMarkup = '', actionsMarkup = '' }) {
     const descriptionMarkup = description ? `<p class="page-intro">${escapeHtml(description)}</p>` : '';
     const actions = actionsMarkup ? `<div class="page-header__actions">${actionsMarkup}</div>` : '';
     return `${backMarkup}<header class="page-header"><div class="page-header__copy"><h1 class="page-title">${escapeHtml(title)}</h1>${descriptionMarkup}</div>${actions}</header>`;
 }
-export function renderHomeSupportingSections({ panelMode = false, activityMarkup = '', serviceMarkup = '' }) {
-    return panelMode ? '' : `${activityMarkup}${serviceMarkup}`;
+export function renderHomeSupportingSections({ panelMode = false, mobileMode = false, activityMarkup = '', serviceMarkup = '' }) {
+    return panelMode || mobileMode ? '' : `${activityMarkup}${serviceMarkup}`;
 }
 function renderInfoItem({ label, value, contentMarkup }) {
     const content = contentMarkup === undefined ? `<strong>${escapeHtml(value)}</strong>` : contentMarkup;
