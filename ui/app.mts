@@ -19,6 +19,7 @@ import {
   renderDestructiveButton,
   renderConfirmationPanel,
   renderDeviceList,
+  renderChoiceField,
   renderTopbarActions,
   DISPLAY_MODE_OPTIONS,
   renderHomeSupportingSections,
@@ -151,15 +152,27 @@ export function commandAwareMovementStatus(observed: NonNullable<ObservationIden
 }
 export function activityMessage(activity: ActivityEntry): string {
   const subject = activity.subject || 'Somaris';
-  const action = activity.action ? `${activity.action.charAt(0).toUpperCase()}${activity.action.slice(1)}` : '';
-  const status = activity.status?.replaceAll('_', ' ');
+  const actionLabels:Record<string,string>={
+    open:'Open',close:'Close',stop:'Stop',set_position:'Position',set_motor_speed:'Motor speed change',
+    calibration_start:'Start calibration',calibration_nudge_open:'Nudge open',calibration_set_open_limit:'Set open limit',
+    calibration_nudge_closed:'Nudge closed',calibration_set_closed_limit:'Set closed limit',calibration_stop:'End calibration',
+  };
+  const statusLabels:Record<string,string>={
+    queued:'queued',connecting:'being sent',deferred:'paused by the Bluetooth cooldown',
+    write_acknowledged:'sent · movement not confirmed',connection_failed:'not sent · could not connect',
+    write_failed:'delivery uncertain · check reported position',outcome_unknown:'delivery uncertain · check reported position',
+    expired:'expired before sending',cancelled:'cancelled before sending',completed:'completed',
+    partial:'partly completed · some blinds may not have moved',failed:'failed · no movement confirmed',rejected:'could not be started',
+  };
+  const action = activity.action ? actionLabels[activity.action] || activity.action.replaceAll('_',' ').replace(/^./,letter=>letter.toUpperCase()) : '';
+  const status = activity.status ? statusLabels[activity.status] || activity.status.replaceAll('_',' ') : '';
   switch (activity.kind) {
     case 'enrollment_added': return `Added ${subject}`;
     case 'enrollment_removed': return `Removed ${subject}`;
     case 'room_assignment_changed': return `Updated room assignment · ${subject}`;
     case 'room_renamed': return `Renamed room · ${subject}`;
     case 'room_removed': return `Removed room · ${subject}`;
-    case 'command': return `${action} command${status ? ` · ${status}` : ''} · ${subject}`;
+    case 'command': return `${action} command${status ? ` ${status}` : ''} · ${subject}`;
     case 'batch': return `${action} batch${status ? ` · ${status}` : ''} · ${subject}`;
     case 'simulator_settings_changed': return `Updated simulator settings · ${subject}${activity.detail ? ` · ${activity.detail}` : ''}`;
     case 'simulator_reset': return `Reset simulator · ${subject}${activity.detail ? ` · ${activity.detail}` : ''}`;
@@ -207,6 +220,9 @@ let activityCollapsedByUser: boolean | null = null;
 let confirmingBatchClose = false;
 let editingRoomName: string | null = null;
 let confirmingRoomRemoval: string | null = null;
+let creatingRoom=false;
+let selectedMobileBlindId:string|null=null;
+let selectedMobileRoomName:string|null=null;
 let positionInteraction = false;
 const positionStartValues = new Map<string,number>();
 let positionInteractionId: string | null = null;
@@ -342,6 +358,14 @@ export function validateRoomName(value: string): string {
  if([...room].length>40)return 'Use 40 characters or fewer.';
  if(room.toLowerCase()==='unassigned')return 'Choose another name; Unassigned is reserved.';
  return '';
+}
+export function validateNewRoomName(value:string,existingRooms:readonly string[]):string{
+ const validation=validateRoomName(value);
+ if(validation)return validation;
+ const normalized=value.trim().toLowerCase();
+ return existingRooms.some(room=>room.trim().toLowerCase()===normalized)
+  ? 'A room with this name already exists.'
+  : '';
 }
 export function roomNamesFromDevices(devices: Pick<ManagedDevice,'enrollment'>[]): string[] {
  return roomSummariesFromDevices(devices).map(room=>room.name);
@@ -629,6 +653,7 @@ export function renderManagedDeviceCard(
  panelMode: boolean,
  now = Date.now(),
  showRoom = false,
+ mobileMode = false,
 ): string {
  const e=device.enrollment, o=observationFor(device,dashboard.observations), [label,tone]=availability(device.availability), p=device.position?.current_closed_percent;
  const blindLabel=e.label ?? 'Blind';
@@ -659,21 +684,22 @@ export function renderManagedDeviceCard(
   availabilityLabel:label, availabilityTone:tone,
   availabilityStatus:device.availability,
   positionPercent:p, movementStatus:commandAwareMovementStatus(o?.movement_status ?? 'unavailable',command), blindLines:lines,
-  controlsMarkup, messageMarkup, footerMarkup, panelMode,
+  controlsMarkup, messageMarkup, footerMarkup, panelMode, mobileMode,
   supportsPosition:device.capabilities?.set_position===true,
   showPositionCue:!positionCueDismissed&&dashboard.managed.find(item=>item.capabilities?.set_position===true)?.enrollment.id===e.id,
   showRoom:showRoom&&!panelMode,
  });
 }
-function card(device: ManagedDevice, showRoom = false): string {
- return renderManagedDeviceCard(device,state,document.documentElement.dataset.displayMode==='panel',Date.now(),showRoom);
+function card(device: ManagedDevice, showRoom = false, mobileMode = false): string {
+ return renderManagedDeviceCard(device,state,document.documentElement.dataset.displayMode==='panel',Date.now(),showRoom,mobileMode);
 }
 function activityPanel(expandedOverride?:boolean) {
  const entries = state.activity || [];
  const list = entries.length
   ? `<ol class="activity-list">${entries.map(entry=>{
    const occurredAt=entry.completed_at||entry.occurred_at;
-   return `<li class="activity-item"><span class="activity-copy">${esc(activityMessage(entry))}${entry.detail&&entry.kind!=='simulator_settings_changed'&&entry.kind!=='simulator_reset'?`<span class="subtle">${esc(entry.detail)}</span>`:''}</span>${renderRelativeTime(occurredAt,Date.now())}</li>`;
+   const detail=entry.detail&&entry.kind!=='command'&&entry.kind!=='simulator_settings_changed'&&entry.kind!=='simulator_reset'?`<span class="subtle">${esc(entry.detail)}</span>`:'';
+   return `<li class="activity-item"><span class="activity-copy">${esc(activityMessage(entry))}${detail}</span>${renderRelativeTime(occurredAt,Date.now())}</li>`;
   }).join('')}</ol>`
   : '<div class="panel activity-empty"><p>Changes you make will show up here.</p></div>';
  const expanded=expandedOverride??activityCollapsedByUser??document.documentElement.dataset.displayMode!=='mobile';
@@ -681,6 +707,7 @@ function activityPanel(expandedOverride?:boolean) {
 }
 function home() {
  const panelMode = document.documentElement.dataset.displayMode === 'panel';
+ const mobileMode = document.documentElement.dataset.displayMode === 'mobile';
  const empty = panelMode
   ? renderEmptyState({title:'No blinds yet',description:'Add a nearby blind to see its status and controls here.'})
   : renderEmptyState({title:'Let’s bring your blinds in.',description:'When a blind is nearby and discovered, add it here to see its status and control it.',icon:'home',actionMarkup:renderIconButton({label:'Add a blind',action:'add',icon:'add'})});
@@ -690,12 +717,17 @@ function home() {
   disabled:!!state.serviceError||globalThis.navigator?.onLine===false||state.busy.size>0,
   busy:blindBatchIsLocked(state.batch),
   panelMode,
+  mobileMode,
   batch:state.batch,
   confirmingClose:confirmingBatchClose,
  });
  const loadingError=state.serviceError&&!state.managed.length?`<div class="panel error-state" role="alert"><span class="error-state__icon" role="img" aria-label="Connection problem">${renderIcon('warning')}</span><h3>Somaris is disconnected</h3><p>${esc(globalThis.navigator?.onLine===false?'You are offline. Reconnect and try again.':'Could not load your blinds. Check the connection and try again.')}</p>${renderIconButton({label:'Retry loading blinds',action:'refresh',icon:'refresh',variant:'secondary'})}</div>`:'';
  const page=windowPage(state.managed,visibleManagedCount);
  const visibleIds=new Set(page.items.map(device=>device.enrollment.id));
+ const mobileDevice=mobileMode
+  ? state.managed.find(device=>device.enrollment.id===selectedMobileBlindId)||state.managed[0]||null
+  : null;
+ if(mobileDevice)selectedMobileBlindId=mobileDevice.enrollment.id;
  const roomMap=new Map<string,{room:string;devices:ManagedDevice[]}>();
  const unassigned:ManagedDevice[]=[];
  if(!panelMode){
@@ -712,21 +744,33 @@ function home() {
   ? [...[...roomMap.values()].sort((left,right)=>left.room.localeCompare(right.room,undefined,{sensitivity:'base'})),...(unassigned.length?[{room:'Unassigned',devices:unassigned}]:[])]
   : [];
  const visibleRoomGroups=roomGroups.filter(group=>group.devices.some(device=>visibleIds.has(device.enrollment.id)));
- const groupsMarkup=visibleRoomGroups.length?renderRoomCollection({groupsMarkup:visibleRoomGroups.map(group=>renderRoomSection({
+ const roomGroupsMarkup=visibleRoomGroups.length?renderRoomCollection({groupsMarkup:visibleRoomGroups.map(group=>renderRoomSection({
   room:group.room,
   cardsMarkup:group.devices.filter(device=>visibleIds.has(device.enrollment.id)).map(device=>card(device,true)).join(''),
  })).join('')}):'';
+ const mobilePicker=mobileMode&&state.managed.length>1?renderChoiceField({
+  id:'mobile-blind-picker',label:'Choose a blind',name:'blind',selectedValue:mobileDevice?.enrollment.id||'',
+  options:state.managed.map(device=>({
+   value:device.enrollment.id,
+   label:`${device.enrollment.room||'Unassigned'} · ${device.enrollment.label||'Blind'}`,
+  })),
+  dataAttribute:'data-mobile-blind-picker',
+ }):'';
+ const groupsMarkup=mobileMode
+  ? `<div class="mobile-focus-view">${mobilePicker}${batchControls}${mobileDevice?`<div class="mobile-focus-device">${card(mobileDevice,true,true)}</div>`:`<div class="mobile-focus-empty">${loadingError||empty}</div>`}</div>`
+  : roomGroupsMarkup;
  const listMarkup=renderDeviceList({
-  count:state.managed.length, panelMode,
-  cardsMarkup:panelMode?page.items.map(device=>card(device)).join(''):'', emptyMarkup:loadingError||empty, toolbarMarkup:batchControls,
-  paginationMarkup:renderLoadMore({shown:page.items.length,total:page.total,action:'more-managed',singular:'blind',plural:'blinds'}),
+  count:state.managed.length, panelMode,mobileMode,
+  cardsMarkup:panelMode?page.items.map(device=>card(device)).join(''):'', emptyMarkup:loadingError||empty, toolbarMarkup:mobileMode?'':batchControls,
+  paginationMarkup:mobileMode?'':renderLoadMore({shown:page.items.length,total:page.total,action:'more-managed',singular:'blind',plural:'blinds'}),
   headingActionsMarkup:state.managed.length&&!panelMode?renderLinkButton({label:'Manage rooms',href:'#rooms',variant:'secondary'}):'',
   groupsMarkup,
  });
  const serviceMarkup=renderServiceSummary(scannerSummary());
- const demoHint=state.demoMode&&!hintDismissed&&!panelMode?`<aside class="demo-hint"><span>${renderIcon('target')} Drag a blind graphic to set its position, or use Open, Stop, and Close for quick moves.</span>${renderDismissButton({label:'Dismiss demo hint',action:'demo-hint-dismiss',variant:'demo-hint-dismiss'})}</aside>`:'';
+ const demoHint=state.demoMode&&!hintDismissed&&!panelMode&&!mobileMode?`<aside class="demo-hint"><span>${renderIcon('target')} Drag a blind graphic to set its position, or use Open, Stop, and Close for quick moves.</span>${renderDismissButton({label:'Dismiss demo hint',action:'demo-hint-dismiss',variant:'demo-hint-dismiss'})}</aside>`:'';
  const supportingSections=renderHomeSupportingSections({
   panelMode,
+  mobileMode,
   activityMarkup:panelMode?'':activityPanel(),
   serviceMarkup:panelMode?'':serviceMarkup,
  });
@@ -755,8 +799,8 @@ export function deviceDetailFields(
  }
  fields.push(
   {label:'Signal strength',value:observation?.rssi_dbm!=null?`${observation.rssi_dbm} dBm`:'Unavailable'},
-  {label:'Battery',value:observation?.battery?.percent_estimate!=null?`~${observation.battery.percent_estimate}%${observation.battery.observed_at?` · Last reading ${relativeTimeLabel(observation.battery.observed_at,now)}`:''}`:'Unavailable'},
-  {label:'Battery voltage',value:observation?.battery?.voltage_mv!=null?`${observation.battery.voltage_mv} mV${observation.battery.observed_at?` · Last reading ${relativeTimeLabel(observation.battery.observed_at,now)}`:''}`:'Unavailable',advanced:true},
+  {label:'Battery',value:observation?.battery?.percent_estimate!=null?`~${observation.battery.percent_estimate}%${observation.battery.observed_at?` · Battery reading ${relativeTimeLabel(observation.battery.observed_at,now)}`:''}`:'Unavailable'},
+  {label:'Battery voltage',value:observation?.battery?.voltage_mv!=null?`${observation.battery.voltage_mv} mV${observation.battery.observed_at?` · Battery reading ${relativeTimeLabel(observation.battery.observed_at,now)}`:''}`:'Unavailable',advanced:true},
   {label:'Source',value:device.enrollment.is_simulated?'Simulator':'Bluetooth'},
  );
  if(device.gatt_readiness)fields.push(...gattDetailFields(device.gatt_readiness,now));
@@ -849,6 +893,7 @@ function updateTopbar(): void {
  const markup=renderTopbarActions({
   blindCount:state.managed.length,
   panelMode:document.documentElement.dataset.displayMode==='panel',
+  mobileMode:document.documentElement.dataset.displayMode==='mobile',
   demoMode:state.demoMode,
   themePreference,
   route:page(),
@@ -931,6 +976,7 @@ function loadServerSettings(force=false): Promise<void> {
 function render(): void {
  if(!app)return;
  const route=page();
+ document.documentElement.dataset.mobileScreen=document.documentElement.dataset.displayMode==='mobile'&&route==='home'?'focus':'scroll';
  if((route==='settings'||route==='service')&&!serverSettings&&!serverSettingsError)loadServerSettings();
  const revision=++pageRenderRevision;
  const scrollY=window.scrollY;
@@ -990,10 +1036,16 @@ function render(): void {
   return;
  }
  if(route==='rooms'&&roomsPageModule.loaded){
+  const rooms=roomSummariesFromDevices(state.managed);
+  if(!selectedMobileRoomName||!rooms.some(room=>room.name===selectedMobileRoomName))selectedMobileRoomName=rooms[0]?.name||null;
   commit(roomsPageModule.loaded.renderRoomsPage({
-   rooms:roomSummariesFromDevices(state.managed),
+   rooms,
+   devices:state.managed.map(device=>({id:device.enrollment.id,label:device.enrollment.label||'Blind',room:device.enrollment.room})),
    editingRoomName,
    confirmingRoomRemoval,
+   creatingRoom,
+   selectedRoomName:selectedMobileRoomName,
+   mobileMode:document.documentElement.dataset.displayMode==='mobile',
   }));
   return;
  }
@@ -1011,11 +1063,19 @@ function render(): void {
      visibleCount:visibleNearbyCount,
    }))
    : route==='rooms'
-    ? roomsPageModule.load().then(({renderRoomsPage})=>renderRoomsPage({
-      rooms:roomSummariesFromDevices(state.managed),
-      editingRoomName,
-      confirmingRoomRemoval,
-     }))
+    ? roomsPageModule.load().then(({renderRoomsPage})=>{
+      const rooms=roomSummariesFromDevices(state.managed);
+      if(!selectedMobileRoomName||!rooms.some(room=>room.name===selectedMobileRoomName))selectedMobileRoomName=rooms[0]?.name||null;
+      return renderRoomsPage({
+       rooms,
+       devices:state.managed.map(device=>({id:device.enrollment.id,label:device.enrollment.label||'Blind',room:device.enrollment.room})),
+       editingRoomName,
+       confirmingRoomRemoval,
+       creatingRoom,
+       selectedRoomName:selectedMobileRoomName,
+       mobileMode:document.documentElement.dataset.displayMode==='mobile',
+      });
+     })
     : settingsPageModule.load().then(({renderSettingsPage})=>renderSettingsPage({
      themePreference,
      displayPreference,
@@ -1036,9 +1096,16 @@ function render(): void {
  commit(pageContent(route));
 }
 const inFlightRefreshes = new WeakMap<RefreshTarget,Promise<void>>();
-export function refreshService(target: RefreshTarget, request: ApiRequest): Promise<void> {
+export interface RefreshServiceOptions {forceFresh?:boolean}
+export function refreshService(target: RefreshTarget, request: ApiRequest, options:RefreshServiceOptions={}): Promise<void> {
  const inFlight=inFlightRefreshes.get(target);
- if(inFlight)return inFlight;
+ if(inFlight){
+  if(!options.forceFresh)return inFlight;
+  return inFlight.then(()=>{
+   if(inFlightRefreshes.get(target)===inFlight)inFlightRefreshes.delete(target);
+   return refreshService(target,request,{forceFresh:true});
+  });
+ }
  const refreshPromise=(async()=>{
   try {
    const [managed, observations, diagnostics, simulators, activity] = await Promise.all([
@@ -1072,7 +1139,7 @@ export function refreshService(target: RefreshTarget, request: ApiRequest): Prom
 export async function resetDemo(
  target: RefreshTarget,
  request: ApiRequest,
- refreshData: () => Promise<unknown>,
+ refreshData: (options?:RefreshServiceOptions) => Promise<unknown>,
  confirmReset: () => boolean = () => true,
 ): Promise<boolean> {
  if(!confirmReset())return false;
@@ -1083,7 +1150,7 @@ export async function resetDemo(
   target.busy?.clear();
   target.reconciliationRequired?.clear();
   if(target.tokens)target.tokens={};
-  await refreshData();
+  await refreshData({forceFresh:true});
   notifyTarget(target,{message:'Your demo was reset to the original household.',tone:'success'});
   return true;
  }catch(error){
@@ -1743,7 +1810,7 @@ const clickActionHandlers: Record<string, ClickActionHandler> = {
   void resetDemo(
    state,
    api,
-   ()=>refreshService(state,api),
+   options=>refreshService(state,api,options),
    ()=>globalThis.confirm('Reset your demo? This restores all four blinds and clears this session’s activity.'),
   ).then(()=>render());
   return true;
@@ -1757,10 +1824,20 @@ const clickActionHandlers: Record<string, ClickActionHandler> = {
  'room-rename':(_argument,_id,room)=>{
   editingRoomName=room;
   confirmingRoomRemoval=null;
+  creatingRoom=false;
   render();
   app?.querySelector<HTMLInputElement>('[data-room-name-input]')?.focus();
   return true;
  },
+ 'room-create':()=>{
+  editingRoomName=null;
+  confirmingRoomRemoval=null;
+  creatingRoom=true;
+  render();
+  app?.querySelector<HTMLSelectElement>('[data-room-create-device]')?.focus();
+  return true;
+ },
+ 'room-create-cancel':()=>{creatingRoom=false;render();return true;},
  'room-edit-cancel':()=>{editingRoomName=null;render();return true;},
  'room-remove':(_argument,_id,room)=>{handleRoomRemovalClick(room,false);return true;},
  'room-remove-confirm':(_argument,_id,room)=>{handleRoomRemovalClick(room,true);return true;},
@@ -1860,6 +1937,27 @@ async function submitRoomAssignmentForm(form:HTMLFormElement):Promise<void>{
  render();
 }
 
+async function submitRoomCreateForm(form:HTMLFormElement):Promise<void>{
+ const deviceSelect=form.querySelector<HTMLSelectElement>('[data-room-create-device]');
+ const nameInput=form.querySelector<HTMLInputElement>('[data-room-create-name]');
+ const deviceError=form.querySelector<HTMLElement>('[data-room-create-device-error]');
+ const nameError=form.querySelector<HTMLElement>('[data-room-create-error]');
+ const deviceId=deviceSelect?.value.trim()||'';
+ const roomName=nameInput?.value.trim()||'';
+ const roomError=validateNewRoomName(roomName,roomNamesFromDevices(state.managed));
+ if(deviceError){deviceError.textContent=deviceId?'':'Choose a blind to assign.';deviceError.hidden=!!deviceId;}
+ deviceSelect?.setAttribute('aria-invalid',String(!deviceId));
+ if(nameError){nameError.textContent=roomError;nameError.hidden=!roomError;}
+ nameInput?.setAttribute('aria-invalid',String(!!roomError));
+ if(!deviceId){deviceSelect?.focus();return;}
+ if(roomError){nameInput?.focus();return;}
+ const button=form.querySelector<HTMLButtonElement>('button[type="submit"]');
+ if(button)button.disabled=true;
+ const created=await updateBlindRoom(state,api,()=>refreshService(state,api),deviceId,roomName);
+ if(created){creatingRoom=false;selectedMobileRoomName=roomName;}
+ render();
+}
+
 async function submitRoomRenameForm(form:HTMLFormElement):Promise<void>{
  const encodedRoom=form.dataset.roomRename;
  const input=form.querySelector<HTMLInputElement>('[data-room-name-input]');
@@ -1912,6 +2010,11 @@ async function handleFormSubmit(event: SubmitEvent): Promise<void> {
  if(form.matches('[data-room-assignment]')){
   event.preventDefault();
   await submitRoomAssignmentForm(form);
+  return;
+ }
+ if(form.matches('[data-room-create]')){
+  event.preventDefault();
+  await submitRoomCreateForm(form);
   return;
  }
  if(form.matches('[data-room-rename]')){
@@ -2201,6 +2304,25 @@ if(app){
   previewPosition(id,Number(range.value));
  });
  app.addEventListener('change',(event:Event)=>{
+  const mobileBlindPicker=closestHtmlElement(event.target,'[data-mobile-blind-picker]');
+  if(mobileBlindPicker instanceof HTMLSelectElement){
+   selectedMobileBlindId=mobileBlindPicker.value;
+   render();
+   return;
+  }
+  const mobileRoomPicker=closestHtmlElement(event.target,'[data-mobile-room-picker]');
+  if(mobileRoomPicker instanceof HTMLSelectElement){
+   selectedMobileRoomName=mobileRoomPicker.value;
+   render();
+   return;
+  }
+  const roomCreateDevice=closestHtmlElement(event.target,'[data-room-create-device]');
+  if(roomCreateDevice instanceof HTMLSelectElement){
+   roomCreateDevice.setAttribute('aria-invalid','false');
+   const error=roomCreateDevice.closest('.room-create-device-field')?.querySelector<HTMLElement>('[data-room-create-device-error]');
+   if(error){error.textContent='';error.hidden=true;}
+   return;
+  }
   const displayPreferenceControl=closestHtmlElement(event.target,'[data-display-preference]');
   if(displayPreferenceControl instanceof HTMLSelectElement){
    changeDisplayMode(displayPreferenceControl.value,applyDisplayMode,displayPreferenceControl.id);

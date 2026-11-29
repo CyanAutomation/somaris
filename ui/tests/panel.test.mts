@@ -6,6 +6,7 @@ import {
   renderBatchControls,
   renderBlindActions,
   renderBlindCard,
+  renderChoiceField,
   renderDeviceList,
   renderPanelNotice,
   renderTopbarActions,
@@ -13,6 +14,7 @@ import {
   renderLinkButton,
   renderRoomSection,
   renderRoomCollection,
+  renderSnackbarRegion,
 } from '../components.mjs';
 import {renderClock} from '../clock.mjs';
 import {renderRoomsPage} from '../rooms-page.mjs';
@@ -84,10 +86,19 @@ async function openMobile(width: number): Promise<Page> {
     positionPercent:50,
     movementStatus:'at_target',
     controlsMarkup:controls,
+    mobileMode:true,
   });
-  const toolbar = renderTopbarActions({blindCount:1});
+  const chooser = renderChoiceField({
+    id:'mobile-blind-select',label:'Choose a blind',name:'blind',selectedValue:'mobile-blind',
+    options:[{value:'mobile-blind',label:'Living Room · Main Window'},{value:'blind-2',label:'Bedroom Left'}],
+    dataAttribute:'data-mobile-blind-picker',
+  });
+  const batch = renderBatchControls({blindCount:2,eligibleCount:2,mobileMode:true});
+  const focusView=`<div class="mobile-focus-view">${chooser}${batch}${card}</div>`;
+  const devices = renderDeviceList({count:2,mobileMode:true,groupsMarkup:focusView});
+  const toolbar = renderTopbarActions({blindCount:2,mobileMode:true,demoMode:true});
   const clock = renderClock(new Date(2026, 10, 19, 17, 42));
-  await page.setContent(`<!doctype html><html lang="en" data-display-mode="mobile"><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>${styles}</style></head><body><div class="app-shell"><header class="topbar"><div class="topbar-brand"><a class="brand" href="#home"><span class="brand-mark"><i></i><i></i><i></i></span><span>somaris<span class="brand-dot">.</span></span></a></div><div id="header-clock-slot" class="topbar-clock">${clock}</div><div class="top-actions">${toolbar}</div></header><main id="app"><section class="demo-banner"><div>Demo</div><button class="button icon-button icon-action">↻</button></section><section class="hero"><div>Welcome</div><button class="button icon-button hero-dismiss icon-action">×</button></section><section class="device-list"><div class="grid">${card}</div></section>${renderMobileTabs('home')}</main></div></body></html>`);
+  await page.setContent(`<!doctype html><html lang="en" data-display-mode="mobile" data-mobile-screen="focus"><head><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><style>${styles}</style></head><body><div class="app-shell"><header class="topbar"><div class="topbar-brand"><a class="brand" href="#home"><span class="brand-mark"><i></i><i></i><i></i></span><span>somaris<span class="brand-dot">.</span></span></a></div><div id="header-clock-slot" class="topbar-clock">${clock}</div><div class="top-actions">${toolbar}</div></header><div id="snackbar-root">${renderSnackbarRegion([{message:'Command sent. Waiting for position feedback…',tone:'info'}])}</div><main id="app">${devices}${renderMobileTabs('home')}</main></div></body></html>`);
   return page;
 }
 
@@ -429,7 +440,8 @@ test('narrow panel view stacks blind cards and batch controls without horizontal
   }
 });
 
-test('mobile cards and topbar fit at 360px and 390px with direct-position presets', async () => {
+test('mobile blind dashboard fits one viewport without scrolling or covering controls', async () => {
+  // Contract: UI-MOBILE-01 in docs/test-contracts.md.
   for (const width of [360, 390]) {
     const page = await openMobile(width);
     try {
@@ -454,22 +466,31 @@ test('mobile cards and topbar fit at 360px and 390px with direct-position preset
           actionsBottom:actionRect.bottom,
           actionsRight:actionRect.right,
           shellContentRight:shellRect.right - parseFloat(shellStyle.paddingRight),
+          app:(()=>{const r=document.querySelector('#app')!.getBoundingClientRect();return {top:r.top,bottom:r.bottom,height:r.height};})(),
+          card:(()=>{const r=document.querySelector('[data-device-card]')!.getBoundingClientRect();return {top:r.top,bottom:r.bottom};})(),
+          snackbar:(()=>{const r=document.querySelector('.snackbar')!.getBoundingClientRect();return {top:r.top,bottom:r.bottom};})(),
+          bodyScrollHeight:document.documentElement.scrollHeight,
+          appScrollHeight:document.querySelector('#app')!.scrollHeight,
           presetsWidth:document.querySelector('.position-presets')!.getBoundingClientRect().width,
           cardWidth:document.querySelector('[data-device-card]')!.getBoundingClientRect().width,
-          heroDismissWidth:document.querySelector('.hero-dismiss')!.getBoundingClientRect().width,
-          demoResetWidth:document.querySelector('.demo-banner button')!.getBoundingClientRect().width,
+          focusCardCount:document.querySelectorAll('.mobile-focus-view [data-device-card]').length,
+          demoResetLabel:document.querySelector('.top-actions [data-action="demo-reset"]')?.getAttribute('aria-label'),
           tabs:[...document.querySelectorAll<HTMLElement>('.mobile-tab')].map(tab=>({label:tab.textContent?.trim(),height:tab.getBoundingClientRect().height})),
         };
       });
       assert.ok(layout.document <= layout.viewport);
+      assert.ok(layout.bodyScrollHeight<=844);
+      assert.ok(layout.appScrollHeight<=layout.app.height+1);
+      assert.equal(layout.focusCardCount,1);
+      assert.ok(layout.card.top>=layout.app.top && layout.card.bottom<=layout.app.bottom);
+      assert.ok(layout.snackbar.bottom<=layout.app.top || layout.snackbar.top>=layout.card.bottom);
+      assert.equal(layout.demoResetLabel,'Reset demo');
       assert.ok(layout.topbarRight <= layout.viewport);
       assert.ok(layout.clockWidth > 0, `${width}px header clock should be visible`);
       const clockAndActionsDisjoint=layout.clockBottom<=layout.actionsTop||layout.clockTop>=layout.actionsBottom||layout.clockRight<=layout.actionsLeft;
       assert.ok(clockAndActionsDisjoint, `${width}px header clock overlaps topbar actions`);
       assert.ok(layout.actionsRight <= layout.shellContentRight, `${width}px topbar actions end at ${layout.actionsRight}px, beyond shell content at ${layout.shellContentRight}px`);
       assert.ok(layout.presetsWidth > layout.cardWidth / 2);
-      assert.ok(layout.heroDismissWidth <= 56);
-      assert.ok(layout.demoResetWidth <= 56);
       assert.deepEqual(layout.tabs.map(tab=>tab.label),['Blinds','Activity','Rooms','Settings']);
       assert.ok(layout.tabs.every(tab=>tab.height>=44),`${width}px mobile navigation targets should be at least 44px high`);
     } finally {

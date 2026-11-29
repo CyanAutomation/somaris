@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {activityMessage, availability, batchEligibleCount, buildCommandRequestBody, closedPercentFromOpenPercent, commandAwareMovementStatus, commandMessage, displayPreferenceFrom, escapeHtml, gattReadinessLabel, gattTransportEvidenceLabel, handleCommandPollFailure, isThemePreference, motionFeedbackLabel, nextDisplayPreference, observationFor, openPercentFromClosedPercent, pageRouteFromHash, positionCommandMessage, refreshCommandTelemetry, refreshService, relativeAt, renderDashboardRoomHeading, resetDemo, resolveDisplayMode, shouldPauseRefresh, validateDisplayName} from '../app.mjs';
+import {readFileSync} from 'node:fs';
+import {activityMessage, availability, batchEligibleCount, buildCommandRequestBody, closedPercentFromOpenPercent, commandAwareMovementStatus, commandMessage, displayPreferenceFrom, escapeHtml, gattReadinessLabel, gattTransportEvidenceLabel, handleCommandPollFailure, isThemePreference, motionFeedbackLabel, nextDisplayPreference, observationFor, openPercentFromClosedPercent, pageRouteFromHash, positionCommandMessage, refreshCommandTelemetry, refreshService, relativeAt, renderDashboardRoomHeading, resetDemo, resolveDisplayMode, shouldPauseRefresh, validateDisplayName, validateNewRoomName} from '../app.mjs';
 import type {ActivityEntry, ApiError, ApiRequest, BatchState, CommandRecord, DashboardState, ManagedDevice, Notification, RefreshTarget} from '../types.mjs';
 
 type CommandTarget = RefreshTarget & {
@@ -60,6 +61,11 @@ test('service worker reloads only after a user-requested waiting worker activati
  assert.equal(reloads,1);
 });
 
+test('static app changes advance the offline shell cache version',()=>{
+ const worker=readFileSync(new URL('../sw.js',import.meta.url),'utf8');
+ assert.match(worker,/const CACHE_NAME = 'somaris-shell-v5'/);
+});
+
 test('availability and relative timestamps use plain language',()=>{
  assert.deepEqual((['ready','stale','not_seen','ambiguous','unavailable'] as const).map(value=>availability(value)[0]),[
   'Online','Not responding','Not found','Needs attention','Unavailable',
@@ -81,6 +87,12 @@ test('display name validation reports required and maximum length failures',()=>
  assert.equal(validateDisplayName('  '), 'Enter a name for this blind.');
  assert.equal(validateDisplayName('x'.repeat(65)), 'Use 64 characters or fewer.');
  assert.equal(validateDisplayName(' Living Room '), '');
+});
+
+test('new room validation prevents duplicate names while allowing trimmed new names',()=>{
+ assert.equal(validateNewRoomName(' Study ',['Study']),'A room with this name already exists.');
+ assert.equal(validateNewRoomName(' new room ',['Study']),'');
+ assert.equal(validateNewRoomName(' Unassigned ',[]),'Choose another name; Unassigned is reserved.');
 });
 
 test('room names and counts are normalized, sorted, and deduplicated without case',async()=>{
@@ -138,15 +150,40 @@ test('reset demo clears client command state and refreshes after confirmation', 
  const calls: string[] = [];
  const request: ApiRequest = async path => { calls.push(path); return {reset:true}; };
  let refreshed = false;
- assert.equal(await resetDemo(target,request,async()=>{refreshed=true;},()=>false),false);
+ let refreshOptions:unknown;
+ assert.equal(await resetDemo(target,request,async options=>{refreshOptions=options;refreshed=true;},()=>false),false);
  assert.deepEqual(calls,[]);
- assert.equal(await resetDemo(target,request,async()=>{refreshed=true;}),true);
+ assert.equal(await resetDemo(target,request,async options=>{refreshOptions=options;refreshed=true;}),true);
  assert.deepEqual(calls,['/api/demo/reset']);
  assert.deepEqual(target.commands,{});
  assert.equal(target.batch,null);
  assert.equal(target.busy.size,0);
  assert.equal(refreshed,true);
+ assert.deepEqual(refreshOptions,{forceFresh:true});
  assert.match(messages.at(-1) ?? '',/reset to the original household/);
+});
+
+test('forced service refresh waits for an older snapshot then fetches reset state',async()=>{
+ let releaseFirst!: (value: unknown) => void;
+ const firstDevices=new Promise<unknown>(resolve=>{releaseFirst=resolve;});
+ let deviceReads=0;
+ const request:ApiRequest=async path=>{
+  if(path==='/api/control/v1/devices'){
+   deviceReads++;
+   return deviceReads===1?firstDevices:[{enrollment:{id:'restored'}}];
+  }
+  if(path==='/api/v1/diagnostics')return {demo_mode:true,simulator_ready:true};
+  return [];
+ };
+ const target:RefreshTarget={};
+ const oldRefresh=refreshService(target,request);
+ await Promise.resolve();
+ const freshRefresh=refreshService(target,request,{forceFresh:true});
+ assert.equal(deviceReads,1);
+ releaseFirst([{enrollment:{id:'old'}}]);
+ await Promise.all([oldRefresh,freshRefresh]);
+ assert.equal(deviceReads,2);
+ assert.deepEqual((target.managed as ManagedDevice[]).map(device=>device.enrollment.id),['restored']);
 });
 
 test('all-blinds batch submission is idempotent and a failed request stays locked for safe recovery', async () => {
@@ -338,8 +375,8 @@ test('device detail fields show cached telemetry age without jargon and only act
   'Learned travel rate','Signal strength','Battery','Battery voltage','Source','Last GATT command',
   'Transport evidence','Last command attempt','Last acknowledged GATT write','Movement cooldown until','Latest failure',
  ]);
- assert.equal(fields.find(field=>field.label==='Battery')?.value,'~80% · Last reading 2 h ago');
- assert.equal(fields.find(field=>field.label==='Battery voltage')?.value,'4000 mV · Last reading 2 h ago');
+ assert.equal(fields.find(field=>field.label==='Battery')?.value,'~80% · Battery reading 2 h ago');
+ assert.equal(fields.find(field=>field.label==='Battery voltage')?.value,'4000 mV · Battery reading 2 h ago');
  assert.doesNotMatch(String(fields.find(field=>field.label==='Battery voltage')?.value),/cached/i);
  assert.equal(fields.find(field=>field.label==='Battery voltage')?.advanced,true);
  assert.equal(fields.find(field=>field.label==='Availability')?.value,'Online');
@@ -666,7 +703,9 @@ test('service refresh loads recent activity and activity descriptions stay reada
  await refreshService(state, request);
  assert.ok(calls.includes('/api/control/v1/audit-log'));
  assert.deepEqual(state.activity, activity);
- assert.equal(activityMessage(activity[0]), 'Close command · write acknowledged · Study blind');
+ assert.equal(activityMessage(activity[0]), 'Close command sent · movement not confirmed · Study blind');
+ assert.equal(activityMessage({kind:'command',action:'set_position',subject:'Hallway Blinds',status:'connection_failed'}), 'Position command not sent · could not connect · Hallway Blinds');
+ assert.equal(activityMessage({kind:'command',action:'close',subject:'Study blind',status:'write_failed'}), 'Close command delivery uncertain · check reported position · Study blind');
  assert.equal(activityMessage({kind:'enrollment_removed', subject:'Study blind'}), 'Removed Study blind');
 });
 
@@ -740,7 +779,7 @@ test('battery display shows estimated percentage and the age of the last reading
  const {batteryDisplay} = await import('../app.mjs');
  const observed = batteryDisplay({status:'observed', percent_estimate:76, voltage_mv:3980, observed_at:'2026-11-19T10:00:00.000Z'},Date.parse('2026-11-19T12:00:00.000Z'));
  assert.match(observed, />~76%<\/span>/);
- assert.match(observed, /Last reading/);
+ assert.match(observed, /Battery reading/);
  assert.match(observed, /2 h ago/);
  assert.match(observed, /data-icon="battery"/);
  assert.doesNotMatch(observed, /popover|aria-haspopup|cached/i);

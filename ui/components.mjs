@@ -138,8 +138,14 @@ export function renderBatteryReading({ battery, now = Date.now() }) {
     const percentage = battery?.percent_estimate;
     if (typeof percentage !== 'number' || !Number.isInteger(percentage) || percentage < 0 || percentage > 100)
         return '<span class="battery-reading subtle">Battery unavailable</span>';
-    const reading = battery?.observed_at ? `<span class="battery-reading__age">Last reading ${renderRelativeTime(battery.observed_at, now)}</span>` : '';
+    const reading = battery?.observed_at ? `<span class="battery-reading__age">Battery reading ${renderRelativeTime(battery.observed_at, now)}</span>` : '';
     return `<div class="battery-reading" aria-label="Estimated battery ${percentage}%"><span class="battery-reading__icon">${iconMarkup('battery')}</span><span class="battery-reading__value">~${percentage}%</span>${reading}</div>`;
+}
+export function renderChoiceField({ id, label, name, options, selectedValue, dataAttribute, required = false }) {
+    const safeId = escapeHtml(id);
+    const safeDataAttribute = dataAttribute && /^data-[a-z0-9-]+$/.test(dataAttribute) ? ` ${dataAttribute}` : '';
+    const optionMarkup = options.map(option => `<option value="${escapeHtml(option.value)}"${option.value === selectedValue ? ' selected' : ''}>${escapeHtml(option.label)}</option>`).join('');
+    return `<label class="field choice-field" for="${safeId}"><span>${escapeHtml(label)}</span><select id="${safeId}" name="${escapeHtml(name)}"${safeDataAttribute}${required ? ' required' : ''}>${optionMarkup}</select></label>`;
 }
 function renderThemeControl({ themePreference = 'auto' } = {}) {
     const isDark = themePreference === 'dark';
@@ -409,7 +415,7 @@ export function renderPositionControl({ deviceId, blindLabel, positionClosedPerc
         .join('');
     return `<div class="position-control" role="group" aria-label="Set position for ${escapeHtml(blindLabel)}"><div class="position-control__label"><label for="position-${id}">Set position</label><span><output data-position-output="${id}">${positionOpenPercent}%</output> open</span></div><div class="position-range"><span class="position-end position-end--closed">Closed</span><input id="position-${id}" type="range" min="0" max="100" step="1" value="${positionOpenPercent}" data-position-input="${id}" aria-label="Target position for ${escapeHtml(blindLabel)} in percent open"${disabled ? ' disabled' : ''}><span class="position-end position-end--open">Open</span></div><div class="position-presets" role="group" aria-label="Position presets for ${escapeHtml(blindLabel)}">${presets}</div></div>`;
 }
-export function renderTopbarActions({ blindCount = 0, panelMode = false, demoMode = false, serviceLabel = 'Connecting', serviceTone = '', themePreference = 'auto', serviceShortLabel, route = 'home', } = {}) {
+export function renderTopbarActions({ blindCount = 0, panelMode = false, mobileMode = false, demoMode = false, serviceLabel = 'Connecting', serviceTone = '', themePreference = 'auto', serviceShortLabel, route = 'home', } = {}) {
     const count = Number.isInteger(blindCount) && blindCount >= 0 ? blindCount : 0;
     const countLabel = `${count} ${count === 1 ? 'blind' : 'blinds'}`;
     const shortLabel = serviceShortLabel || (serviceTone === 'good' ? 'Somaris Ready' : serviceTone === 'bad' ? 'Offline' : 'Check');
@@ -418,7 +424,7 @@ export function renderTopbarActions({ blindCount = 0, panelMode = false, demoMod
     const themeControl = renderThemeControl({ themePreference });
     const refreshButton = renderButton({ label: 'Refresh', accessibleLabel: 'Refresh', action: 'refresh', icon: 'refresh', variant: 'topbar-action topbar-icon-button topbar-action--compact-label' });
     const serviceButton = !panelMode ? renderIconButton({ label: 'Settings', action: 'settings', icon: 'settings', variant: 'topbar-action topbar-icon-button' }) : '';
-    const demoReset = panelMode && demoMode ? renderIconButton({ label: 'Reset demo', action: 'demo-reset', icon: 'reset', variant: 'topbar-action topbar-icon-button' }) : '';
+    const demoReset = (panelMode || mobileMode) && demoMode ? renderIconButton({ label: 'Reset demo', action: 'demo-reset', icon: 'reset', variant: 'topbar-action topbar-icon-button' }) : '';
     return `${status}${panelCount}${serviceButton}${demoReset}${renderAddBlindButton()}${themeControl}${refreshButton}`;
 }
 export function renderNavigationItem({ href, label, icon, active = false, className = 'navigation-item', labelClass = '' }) {
@@ -465,7 +471,7 @@ export function renderHomeContent({ deviceListMarkup, demoHintMarkup = '', suppo
 export function renderDisclosure({ label, contentMarkup, variant = '' }) {
     const classes = ['disclosure', variant].filter(Boolean).map(escapeHtml).join(' ');
     const name = escapeHtml(label);
-    return `<details class="${classes}"><summary class="disclosure__trigger" aria-label="${name}" title="${name}" data-tooltip="${name}">${iconMarkup('chevron')}</summary><div class="disclosure__content">${contentMarkup}</div></details>`;
+    return `<details class="${classes}"><summary class="disclosure__trigger"><span class="disclosure__label">${name}</span>${iconMarkup('chevron')}</summary><div class="disclosure__content">${contentMarkup}</div></details>`;
 }
 export function renderBlindActions({ deviceId, blindLabel, panelMode = false, disabled = false, busy = false, movementDisabled = false, supportsPosition = false, positionClosedPercent = 100, currentClosedPercent, currentPositionFresh = false }) {
     const redundantAction = currentPositionFresh && currentClosedPercent === 0 ? 'open' : currentPositionFresh && currentClosedPercent === 100 ? 'close' : null;
@@ -497,7 +503,7 @@ export function renderBlindActions({ deviceId, blindLabel, panelMode = false, di
 export function renderBatchFeedback(batch) {
     return renderBatchFeedbackMarkup(batch, escapeHtml, renderButton);
 }
-export function renderBatchControls({ blindCount = 0, eligibleCount = 0, disabled = false, busy = false, panelMode = false, batch = null, confirmingClose = false } = {}) {
+export function renderBatchControls({ blindCount = 0, eligibleCount = 0, disabled = false, busy = false, panelMode = false, mobileMode = false, batch = null, confirmingClose = false } = {}) {
     if (blindCount < 1 && !batch)
         return '';
     const unavailable = disabled || busy || eligibleCount < 1;
@@ -506,7 +512,7 @@ export function renderBatchControls({ blindCount = 0, eligibleCount = 0, disable
         : eligibleCount > 1
             ? `Open or close all ${eligibleCount} available blinds in sequence.`
             : 'No enrolled blinds are currently ready to move.';
-    const panelVariant = panelMode ? ' all-blinds-controls--panel' : '';
+    const panelVariant = panelMode ? ' all-blinds-controls--panel' : mobileMode ? ' all-blinds-controls--mobile' : '';
     const closeAction = confirmingClose ? '' : renderButton({ label: 'Close all', accessibleLabel: 'Close all blinds', action: 'batch:close', icon: 'close', iconOnly: panelMode, title: panelMode ? 'Close all blinds' : '', variant: panelMode ? 'secondary panel-target' : 'secondary', disabled: unavailable });
     const confirmation = confirmingClose ? renderConfirmationPanel({
         title: 'Close all blinds?',
@@ -517,14 +523,14 @@ export function renderBatchControls({ blindCount = 0, eligibleCount = 0, disable
         disabled: unavailable,
     }) : '';
     const controls = blindCount > 0
-        ? `<section class="all-blinds-controls${panelVariant}" aria-label="All blinds controls"${busy ? ' aria-busy="true"' : ''}><div class="all-blinds-copy"><h2>All blinds</h2><p>${escapeHtml(description)}</p></div><div class="all-blinds-actions">${renderButton({ label: 'Open all', accessibleLabel: 'Open all blinds', action: 'batch:open', icon: 'open', iconOnly: panelMode, title: panelMode ? 'Open all blinds' : '', variant: panelMode ? 'panel-target' : '', disabled: unavailable })}${closeAction}</div>${confirmation}${renderBatchFeedback(batch)}</section>`
+        ? `<section class="all-blinds-controls${panelVariant}" aria-label="All blinds controls"${busy ? ' aria-busy="true"' : ''}><div class="all-blinds-copy${mobileMode ? ' visually-hidden' : ''}"><h2>All blinds</h2><p>${escapeHtml(description)}</p></div><div class="all-blinds-actions">${renderButton({ label: 'Open all', accessibleLabel: 'Open all blinds', action: 'batch:open', icon: 'open', iconOnly: panelMode, title: panelMode ? 'Open all blinds' : '', variant: panelMode ? 'panel-target' : '', disabled: unavailable })}${closeAction}</div>${confirmation}${renderBatchFeedback(batch)}</section>`
         : '';
     return `${controls}${blindCount < 1 ? renderBatchFeedback(batch) : ''}`;
 }
-export function renderBlindCard({ id, label, room, lastSeen, availabilityLabel, availabilityTone = '', availabilityStatus = 'unavailable', positionPercent, movementStatus, blindLines = 0, controlsMarkup, messageMarkup = '', footerMarkup = '', panelMode = false, supportsPosition = false, showPositionCue = false, showRoom = false, }) {
+export function renderBlindCard({ id, label, room, lastSeen, availabilityLabel, availabilityTone = '', availabilityStatus = 'unavailable', positionPercent, movementStatus, blindLines = 0, controlsMarkup, messageMarkup = '', footerMarkup = '', panelMode = false, mobileMode = false, supportsPosition = false, showPositionCue = false, showRoom = false, }) {
     const slats = '<i></i>'.repeat(Math.max(0, Math.min(11, blindLines)));
     const fill = `<span class="blind-art__fill" style="--blind-fill:${Math.max(0, Math.min(100, positionPercent ?? 0))}%">${slats}</span>`;
-    const cardVariant = panelMode ? ' card--panel' : '';
+    const cardVariant = [panelMode && 'card--panel', mobileMode && 'card--mobile-focus'].filter(Boolean).map(value => ` ${value}`).join('');
     const displayVariant = panelMode ? ' blind-display--panel' : '';
     const header = renderDeviceCardHeader({ id, label, availabilityLabel, availabilityTone, availabilityStatus, room, showRoom, lastSeen, panelMode });
     const status = renderBlindStatus({ positionPercent, movementStatus, panelMode });
