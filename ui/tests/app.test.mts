@@ -1,7 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {activityMessage, availability, batchEligibleCount, buildCommandRequestBody, closedPercentFromOpenPercent, commandAwareMovementStatus, commandMessage, displayPreferenceFrom, escapeHtml, gattReadinessLabel, gattTransportEvidenceLabel, handleCommandPollFailure, isThemePreference, motionFeedbackLabel, nextDisplayPreference, observationFor, openPercentFromClosedPercent, pageRouteFromHash, positionCommandMessage, refreshCommandTelemetry, refreshService, relativeAt, renderDashboardRoomHeading, resetDemo, resolveDisplayMode, shouldPauseRefresh, validateDisplayName, validateNewRoomName} from '../app.mjs';
+import {parseHTML} from 'linkedom';
+import {activityMessage, availability, batchEligibleCount, buildCommandRequestBody, closedPercentFromOpenPercent, commandAwareMovementStatus, commandMessage, displayPreferenceFrom, escapeHtml, gattReadinessLabel, gattTransportEvidenceLabel, handleCommandPollFailure, isThemePreference, motionFeedbackLabel, nextDisplayPreference, observationFor, openPercentFromClosedPercent, pageRouteFromHash, positionCommandMessage, refreshCommandTelemetry, refreshService, relativeAt, renderDashboardRoomHeading, resetDemo, resolveDisplayMode, shouldPauseRefresh, updateFieldError, validateDisplayName, validateNewRoomName} from '../app.mjs';
 import type {ActivityEntry, ApiError, ApiRequest, BatchState, CommandRecord, DashboardState, ManagedDevice, Notification, RefreshTarget} from '../types.mjs';
 
 type CommandTarget = RefreshTarget & {
@@ -93,6 +94,22 @@ test('new room validation prevents duplicate names while allowing trimmed new na
  assert.equal(validateNewRoomName(' Study ',['Study']),'A room with this name already exists.');
  assert.equal(validateNewRoomName(' new room ',['Study']),'');
  assert.equal(validateNewRoomName(' Unassigned ',[]),'Choose another name; Unassigned is reserved.');
+});
+
+test('field validation describes visible errors and preserves helper text',()=>{
+ const root=parseHTML('<label><input aria-describedby="room-hint" data-error="room-error" aria-invalid="false"><span id="room-error" hidden></span></label>').document;
+ const input=root.querySelector<HTMLInputElement>('input');
+ const error=root.querySelector<HTMLElement>('#room-error');
+ assert.ok(input&&error);
+ updateFieldError(input,error,'Enter a room name.');
+ assert.equal(input.getAttribute('aria-invalid'),'true');
+ assert.equal(input.getAttribute('aria-describedby'),'room-hint room-error');
+ assert.equal(error.hidden,false);
+ assert.equal(error.textContent,'Enter a room name.');
+ updateFieldError(input,error,'');
+ assert.equal(input.getAttribute('aria-invalid'),'false');
+ assert.equal(input.getAttribute('aria-describedby'),'room-hint');
+ assert.equal(error.hidden,true);
 });
 
 test('room names and counts are normalized, sorted, and deduplicated without case',async()=>{

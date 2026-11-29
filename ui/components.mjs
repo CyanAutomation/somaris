@@ -141,11 +141,13 @@ export function renderBatteryReading({ battery, now = Date.now() }) {
     const reading = battery?.observed_at ? `<span class="battery-reading__age">Battery reading ${renderRelativeTime(battery.observed_at, now)}</span>` : '';
     return `<div class="battery-reading" aria-label="Estimated battery ${percentage}%"><span class="battery-reading__icon">${iconMarkup('battery')}</span><span class="battery-reading__value">~${percentage}%</span>${reading}</div>`;
 }
-export function renderChoiceField({ id, label, name, options, selectedValue, dataAttribute, required = false }) {
+export function renderChoiceField({ id, label, name, options, selectedValue, dataAttribute, required = false, validation }) {
     const safeId = escapeHtml(id);
     const safeDataAttribute = dataAttribute && /^data-[a-z0-9-]+$/.test(dataAttribute) ? ` ${dataAttribute}` : '';
+    const validationAttributes = validation ? ` data-error="${escapeHtml(validation.errorId)}" aria-invalid="false"` : '';
+    const validationMarkup = validation ? renderFieldValidation(validation) : '';
     const optionMarkup = options.map(option => `<option value="${escapeHtml(option.value)}"${option.value === selectedValue ? ' selected' : ''}>${escapeHtml(option.label)}</option>`).join('');
-    return `<label class="field choice-field" for="${safeId}"><span>${escapeHtml(label)}</span><select id="${safeId}" name="${escapeHtml(name)}"${safeDataAttribute}${required ? ' required' : ''}>${optionMarkup}</select></label>`;
+    return `<label class="field choice-field" for="${safeId}"><span>${escapeHtml(label)}</span><select id="${safeId}" name="${escapeHtml(name)}"${safeDataAttribute}${required ? ' required' : ''}${validationAttributes}>${optionMarkup}</select>${validationMarkup}</label>`;
 }
 function renderThemeControl({ themePreference = 'auto' } = {}) {
     const isDark = themePreference === 'dark';
@@ -204,20 +206,28 @@ export function renderLinkButton({ label, href, variant = '', icon = null, acces
     const accessibility = accessibleLabel ? ` aria-label="${escapeHtml(accessibleLabel)}"` : '';
     return `<a class="${classes}" href="${escapeHtml(safeHref)}"${accessibility}>${iconMarkup(icon)}<span class="button-label">${escapeHtml(label)}</span></a>`;
 }
-function renderInputField({ name, label, id = `field-${name}`, autocomplete, required = false, minLength, maxLength, hint, type, }) {
+function renderInputField({ name, label, id = `field-${name}`, autocomplete, required = false, minLength, maxLength, hint, value, dataAttribute, validation, type, }) {
     const safeId = escapeHtml(id);
     const hintId = `${safeId}-hint`;
     const hintMarkup = hint ? `<span class="field-hint" id="${hintId}">${escapeHtml(hint)}</span>` : '';
     const describedBy = hint ? ` aria-describedby="${hintId}"` : '';
     const safeName = escapeHtml(name);
     const autoComplete = autocomplete ? ` autocomplete="${escapeHtml(autocomplete)}"` : '';
+    const safeDataAttribute = dataAttribute && /^data-[a-z0-9-]+$/.test(dataAttribute) ? ` ${dataAttribute}` : '';
+    const validationAttributes = validation ? ` data-error="${escapeHtml(validation.errorId)}" aria-invalid="false"` : '';
+    const validationMarkup = validation ? renderFieldValidation(validation) : '';
+    const valueAttribute = type === 'text' && value !== undefined ? ` value="${escapeHtml(value)}"` : '';
     const minAttribute = minLength === undefined ? '' : ` minlength="${minLength}" data-codepoint-min="${minLength}"`;
     // HTML maxlength counts UTF-16 code units; allow the largest valid representation,
     // then enforce the documented Unicode code-point limit in the shared form handler.
     const maxAttribute = maxLength === undefined
         ? ''
         : ` maxlength="${type === 'password' ? maxLength * 2 : maxLength}"${type === 'password' ? ` data-codepoint-max="${maxLength}"` : ''}`;
-    return `<label class="field" for="${safeId}"><span>${escapeHtml(label)}</span><input id="${safeId}" name="${safeName}" type="${type}"${autoComplete}${required ? ' required' : ''}${minAttribute}${maxAttribute}${describedBy}>${hintMarkup}</label>`;
+    return `<label class="field" for="${safeId}"><span>${escapeHtml(label)}</span><input id="${safeId}" name="${safeName}" type="${type}"${autoComplete}${required ? ' required' : ''}${minAttribute}${maxAttribute}${valueAttribute}${safeDataAttribute}${validationAttributes}${describedBy}>${hintMarkup}${validationMarkup}</label>`;
+}
+function renderFieldValidation({ errorId, dataAttribute }) {
+    const safeDataAttribute = dataAttribute && /^data-[a-z0-9-]+$/.test(dataAttribute) ? ` ${dataAttribute}` : '';
+    return `<span id="${escapeHtml(errorId)}" class="field-error"${safeDataAttribute} hidden role="alert"></span>`;
 }
 export function renderTextField(options) {
     return renderInputField({ ...options, type: 'text' });

@@ -408,6 +408,23 @@ test('shared text and password field primitives escape labels and expose code-po
   assert.equal(passwordField.querySelector('#field-new_passphrase-hint')?.textContent,'Symbols are optional.');
 });
 
+test('shared text fields render opt-in validation errors without announcing hidden errors', () => {
+  const root = parseMarkup(renderTextField({
+    id:'room-create-name',name:'room_name',label:'New room name',maxLength:40,
+    dataAttribute:'data-room-create-name',
+    validation:{errorId:'room-create-error',dataAttribute:'data-room-create-error'},
+  }));
+  const input = root.querySelector('input');
+  const error = root.querySelector('[data-room-create-error]');
+  assert.equal(input?.getAttribute('data-error'),'room-create-error');
+  assert.equal(input?.getAttribute('data-room-create-name'), '');
+  assert.equal(input?.getAttribute('aria-invalid'),'false');
+  assert.equal(input?.hasAttribute('aria-describedby'),false);
+  assert.equal(error?.id,'room-create-error');
+  assert.equal(error?.getAttribute('role'),'alert');
+  assert.equal(error?.hasAttribute('hidden'),true);
+});
+
 test('icon-only actions expose an accessible name and an actionable enabled state', () => {
   // Contract: UI-CONTROL-01 in docs/test-contracts.md.
   const root = parseMarkup(renderIconButton({label:'Refresh', action:'refresh', icon:'refresh'}));

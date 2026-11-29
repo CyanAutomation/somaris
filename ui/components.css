@@ -103,7 +103,7 @@
  font-size:14px;
  line-height:1.4;
  pointer-events:auto;
- animation:snackbar-rise 180ms ease-out both;
+ animation:snackbar-appear 180ms ease-out both;
 }
 .snackbar--info{border-color:var(--color-accent)66}
 .snackbar--info .snackbar-message{color:var(--token-accent-soft)}
@@ -127,7 +127,7 @@
 .snackbar-action:hover,.snackbar-dismiss:hover{background:var(--token-hover)}
 .snackbar-dismiss{grid-column:3;grid-row:1;width:44px;padding:0;color:var(--color-muted);font-size:24px;line-height:1}
 .snackbar-action:focus-visible,.snackbar-dismiss:focus-visible{outline:3px solid var(--token-focus);outline-offset:2px}
-@keyframes snackbar-rise{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:translateY(0)}}
+@keyframes snackbar-appear{from{opacity:0}to{opacity:1}}
 @media(max-width:600px){
  .header-clock{font-size:11px}
  .snackbar-region{width:100%}

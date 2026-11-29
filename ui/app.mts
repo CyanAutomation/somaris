@@ -1920,6 +1920,18 @@ function showRoomValueError(form:HTMLFormElement,message:string):void{
  if(error){error.textContent=message;error.hidden=!message;}
 }
 
+export function updateFieldError(input:HTMLElement|null,error:HTMLElement|null,message:string):void{
+ if(error){error.textContent=message;error.hidden=!message;}
+ if(!input)return;
+ input.setAttribute('aria-invalid',String(!!message));
+ const errorId=error?.id||input.getAttribute('data-error');
+ if(!errorId)return;
+ const describedBy=(input.getAttribute('aria-describedby')||'').split(/\s+/).filter(id=>id&&id!==errorId);
+ if(message)describedBy.push(errorId);
+ if(describedBy.length)input.setAttribute('aria-describedby',describedBy.join(' '));
+ else input.removeAttribute('aria-describedby');
+}
+
 async function submitRoomAssignmentForm(form:HTMLFormElement):Promise<void>{
  const encodedId=form.dataset.roomAssignment;
  if(!encodedId)return;
@@ -1945,10 +1957,8 @@ async function submitRoomCreateForm(form:HTMLFormElement):Promise<void>{
  const deviceId=deviceSelect?.value.trim()||'';
  const roomName=nameInput?.value.trim()||'';
  const roomError=validateNewRoomName(roomName,roomNamesFromDevices(state.managed));
- if(deviceError){deviceError.textContent=deviceId?'':'Choose a blind to assign.';deviceError.hidden=!!deviceId;}
- deviceSelect?.setAttribute('aria-invalid',String(!deviceId));
- if(nameError){nameError.textContent=roomError;nameError.hidden=!roomError;}
- nameInput?.setAttribute('aria-invalid',String(!!roomError));
+ updateFieldError(deviceSelect||null,deviceError,deviceId?'':'Choose a blind to assign.');
+ updateFieldError(nameInput||null,nameError,roomError);
  if(!deviceId){deviceSelect?.focus();return;}
  if(roomError){nameInput?.focus();return;}
  const button=form.querySelector<HTMLButtonElement>('button[type="submit"]');
@@ -1964,8 +1974,7 @@ async function submitRoomRenameForm(form:HTMLFormElement):Promise<void>{
  const name=input?.value.trim()||'';
  const validation=validateRoomName(name);
  const error=form.querySelector<HTMLElement>('[data-room-name-error]');
- input?.setAttribute('aria-invalid',String(!!validation));
- if(error){error.textContent=validation;error.hidden=!validation;}
+ updateFieldError(input||null,error,validation);
  if(validation){input?.focus();return;}
  const button=form.querySelector<HTMLButtonElement>('button[type="submit"]');
  if(button)button.disabled=true;
@@ -2287,12 +2296,18 @@ if(app){
    }
    return;
   }
+  const roomCreateNameInput=closestHtmlElement(event.target,'[data-room-create-name]');
+  if(roomCreateNameInput instanceof HTMLInputElement&&roomCreateNameInput.getAttribute('aria-invalid')==='true'){
+   const form=roomCreateNameInput.closest('form');
+   const error=form?.querySelector<HTMLElement>('[data-room-create-error]')||null;
+   updateFieldError(roomCreateNameInput,error,validateNewRoomName(roomCreateNameInput.value,roomNamesFromDevices(state.managed)));
+   return;
+  }
   const renamedRoomInput=closestHtmlElement(event.target,'[data-room-name-input]');
   if(renamedRoomInput instanceof HTMLInputElement&&renamedRoomInput.getAttribute('aria-invalid')==='true'){
    const validation=validateRoomName(renamedRoomInput.value);
    const error=renamedRoomInput.parentElement?.querySelector<HTMLElement>('[data-room-name-error]');
-   if(error){error.textContent=validation;error.hidden=!validation;}
-   renamedRoomInput.setAttribute('aria-invalid',String(!!validation));
+   updateFieldError(renamedRoomInput,error||null,validation);
    return;
   }
   const input=closestHtmlElement(event.target,'[data-position-input]');
@@ -2318,9 +2333,8 @@ if(app){
   }
   const roomCreateDevice=closestHtmlElement(event.target,'[data-room-create-device]');
   if(roomCreateDevice instanceof HTMLSelectElement){
-   roomCreateDevice.setAttribute('aria-invalid','false');
    const error=roomCreateDevice.closest('.room-create-device-field')?.querySelector<HTMLElement>('[data-room-create-device-error]');
-   if(error){error.textContent='';error.hidden=true;}
+   updateFieldError(roomCreateDevice,error||null,'');
    return;
   }
   const displayPreferenceControl=closestHtmlElement(event.target,'[data-display-preference]');

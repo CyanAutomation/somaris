@@ -50,9 +50,10 @@ test('room page reuses accessible rename forms and remove confirmations', () => 
 
 test('room management offers an explicit create-room flow by assigning a blind',()=>{
  const page=parseMarkup(renderRoomsPage({
-  rooms:[{name:'Study',blind_count:1}],
+  rooms:[{name:'Study',blind_count:1},{name:'Living Room',blind_count:2}],
   devices:[{id:'blind-1',label:'Hallway Blind',room:null}],
   creatingRoom:true,
+  mobileMode:true,
   editingRoomName:null,
   confirmingRoomRemoval:null,
  }));
@@ -64,6 +65,7 @@ test('room management offers an explicit create-room flow by assigning a blind',
  assert.equal(form.querySelector('[type="submit"]')?.textContent,'Create room');
  assert.equal(form.querySelector('[data-action="room-create-cancel"]')?.textContent,'Cancel');
  assert.equal(page.querySelector('[data-room-management="Study"]'),null);
+ assert.equal(page.querySelector('[data-mobile-room-picker]'),null);
 });
 
 test('single-room removal confirmation uses singular history copy',()=>{
