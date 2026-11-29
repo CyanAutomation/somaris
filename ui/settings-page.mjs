@@ -1,4 +1,4 @@
-import { movementStatusFromPositions, renderBackButton, renderBlindStatus, renderInfoGrid, renderPageHeader, renderPasswordField, renderTextField, renderButton, renderServiceHealthSummary, renderThemePreferenceControl, } from './components.mjs';
+import { movementStatusFromPositions, renderBackButton, renderBlindStatus, renderInfoGrid, renderPageHeader, renderPasswordField, renderTextField, renderButton, renderSectionNavigation, renderServiceHealthSummary, renderThemePreferenceControl, } from './components.mjs';
 import { escapeHtml } from './escape.mjs';
 export function renderSettingsPage({ themePreference, displayPreference, demoMode, diagnostics, simulators, managedCount, serviceError, serverSettings, serverSettingsError, adminAuth, adminAuthError, setupChecks, }) {
     const scanner = diagnostics?.scanner;
@@ -27,11 +27,21 @@ export function renderSettingsPage({ themePreference, displayPreference, demoMod
     const notUsedMarkup = demoMode ? renderInfoGrid(notUsed) : '';
     const simulatorMarkup = demoMode ? '' : renderSimulatorControls(simulators);
     const settingsMarkup = serverSettingsError
-        ? `<section class="panel settings-service-config"><h2>Service configuration</h2><p class="message warn" role="alert">${escapeHtml(serverSettingsError)}</p></section>`
+        ? `<section id="settings-service" class="panel settings-service-config"><h2>Service configuration</h2><p class="message warn" role="alert">${escapeHtml(serverSettingsError)}</p></section>`
         : serverSettings
             ? renderServiceSettings(serverSettings, demoMode, adminAuth, adminAuthError)
-            : '<section class="panel settings-service-config"><h2>Service configuration</h2><p class="subtle" role="status">Loading service settings…</p></section>';
-    return `${renderPageHeader({ title: 'Settings', backMarkup: renderBackButton() })}${renderThemePreferenceControl(themePreference, displayPreference)}${settingsMarkup}${renderSetupChecks(setupChecks)}<section class="settings-service"><h2>Service status</h2>${renderServiceHealthSummary({ summary: serviceSummary, fields, notUsedMarkup })}${simulatorMarkup}</section>`;
+            : '<section id="settings-service" class="panel settings-service-config"><h2>Service configuration</h2><p class="subtle" role="status">Loading service settings…</p></section>';
+    const sectionNavigation = renderSectionNavigation({
+        label: 'Settings sections',
+        className: 'settings-section-nav',
+        items: [
+            { href: '#settings-appearance', label: 'Appearance' },
+            { href: '#settings-service', label: 'Service settings' },
+            { href: '#settings-checks', label: 'Setup checks' },
+            { href: '#settings-health', label: 'Service status' },
+        ],
+    });
+    return `${renderPageHeader({ title: 'Settings', backMarkup: renderBackButton() })}${sectionNavigation}${renderThemePreferenceControl(themePreference, displayPreference)}${settingsMarkup}${renderSetupChecks(setupChecks, demoMode)}<section id="settings-health" class="settings-service"><h2>Service status</h2>${renderServiceHealthSummary({ summary: serviceSummary, fields, notUsedMarkup })}${simulatorMarkup}</section>`;
 }
 function renderServiceSettings(settings, demoMode, adminAuth, adminAuthError) {
     const rows = [
@@ -69,7 +79,7 @@ function renderServiceSettings(settings, demoMode, adminAuth, adminAuthError) {
         : `${authPanel}${saveForm}`;
     const pending = settings.pending_restart.length
         ? `<p class="message warn">Restart required for: ${escapeHtml(settings.pending_restart.join(', '))}.</p>` : '';
-    return `<section class="panel settings-service-config"><h2>Service</h2>${content}${pending}</section>`;
+    return `<section id="settings-service" class="panel settings-service-config"><h2>Service</h2>${content}${pending}</section>`;
 }
 function renderSettingControl(key, label, kind, value) {
     const id = `setting-${key}`;
@@ -112,11 +122,13 @@ function renderAdminAuth(demoMode, auth, error, authenticated) {
         return `<section class="settings-auth"><h3>Administrator sign in</h3><form data-admin-login>${renderPasswordField({ name: 'passphrase', label: 'Passphrase', autocomplete: 'current-password', required: true, maxLength: 256 })}${renderButton({ label: 'Sign in', type: 'submit' })}</form></section>`;
     return `<section class="settings-auth"><div class="settings-auth__header"><p class="subtle">Signed in as the Somaris administrator.</p>${renderButton({ label: 'Sign out', action: 'admin-logout', variant: 'secondary' })}</div><div class="settings-auth__change"><h3 id="admin-passphrase-heading">Change administrator passphrase</h3><p class="subtle">Use 10 to 256 characters. Symbols and character types are not required.</p><form data-admin-change-passphrase aria-labelledby="admin-passphrase-heading" novalidate>${renderPasswordField({ name: 'current_passphrase', label: 'Current passphrase', autocomplete: 'current-password', required: true, maxLength: 256 })}${renderPasswordField({ name: 'new_passphrase', label: 'New passphrase', autocomplete: 'new-password', required: true, minLength: 10, maxLength: 256 })}${renderPasswordField({ name: 'confirm_new_passphrase', label: 'Confirm new passphrase', autocomplete: 'new-password', required: true, minLength: 10, maxLength: 256, hint: 'Enter the new passphrase again.' })}${renderButton({ label: 'Change passphrase', type: 'submit' })}</form></div></section>`;
 }
-function renderSetupChecks(checks) {
+function renderSetupChecks(checks, demoMode = false) {
+    if (demoMode)
+        return '<section id="settings-checks" class="panel settings-setup-checks"><h2>Setup checks</h2><p class="subtle">Self-hosted deployment checks are not used in this demo.</p></section>';
     if (!checks)
-        return '<section class="panel settings-setup-checks"><h2>Setup checks</h2><p class="subtle" role="status">Checking Bluetooth and storage…</p></section>';
+        return '<section id="settings-checks" class="panel settings-setup-checks"><h2>Setup checks</h2><p class="subtle" role="status">Checking Bluetooth and storage…</p></section>';
     const rows = checks.checks.map(check => `<article class="setup-check setup-check--${escapeHtml(check.status)}"><div><strong>${escapeHtml(check.label)}</strong><p>${escapeHtml(check.message)}</p>${check.fix ? `<pre><code>${escapeHtml(check.fix)}</code></pre>` : ''}</div></article>`).join('');
-    return `<section class="panel settings-setup-checks"><h2>Setup checks</h2><p class="subtle">Checks explain common Compose, Bluetooth, and storage issues.</p><div class="setup-checks">${rows}</div></section>`;
+    return `<section id="settings-checks" class="panel settings-setup-checks"><h2>Setup checks</h2><p class="subtle">Checks explain common Compose, Bluetooth, and storage issues.</p><div class="setup-checks">${rows}</div></section>`;
 }
 function renderSimulatorControls(simulators) {
     if (!simulators?.length)

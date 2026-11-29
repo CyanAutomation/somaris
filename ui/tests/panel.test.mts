@@ -9,8 +9,9 @@ import {
   renderDeviceList,
   renderPanelNotice,
   renderTopbarActions,
+  renderMobileTabs,
   renderLinkButton,
-  renderRoomGroup,
+  renderRoomSection,
   renderRoomCollection,
 } from '../components.mjs';
 import {renderClock} from '../clock.mjs';
@@ -86,7 +87,7 @@ async function openMobile(width: number): Promise<Page> {
   });
   const toolbar = renderTopbarActions({blindCount:1});
   const clock = renderClock(new Date(2026, 10, 19, 17, 42));
-  await page.setContent(`<!doctype html><html lang="en" data-display-mode="mobile"><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>${styles}</style></head><body><div class="app-shell"><header class="topbar"><div class="topbar-brand"><a class="brand" href="#home"><span class="brand-mark"><i></i><i></i><i></i></span><span>somaris<span class="brand-dot">.</span></span></a></div><div id="header-clock-slot" class="topbar-clock">${clock}</div><div class="top-actions">${toolbar}</div></header><main id="app"><section class="demo-banner"><div>Demo</div><button class="button icon-button icon-action">↻</button></section><section class="hero"><div>Welcome</div><button class="button icon-button hero-dismiss icon-action">×</button></section><section class="device-list"><div class="grid">${card}</div></section></main></div></body></html>`);
+  await page.setContent(`<!doctype html><html lang="en" data-display-mode="mobile"><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>${styles}</style></head><body><div class="app-shell"><header class="topbar"><div class="topbar-brand"><a class="brand" href="#home"><span class="brand-mark"><i></i><i></i><i></i></span><span>somaris<span class="brand-dot">.</span></span></a></div><div id="header-clock-slot" class="topbar-clock">${clock}</div><div class="top-actions">${toolbar}</div></header><main id="app"><section class="demo-banner"><div>Demo</div><button class="button icon-button icon-action">↻</button></section><section class="hero"><div>Welcome</div><button class="button icon-button hero-dismiss icon-action">×</button></section><section class="device-list"><div class="grid">${card}</div></section>${renderMobileTabs('home')}</main></div></body></html>`);
   return page;
 }
 
@@ -119,40 +120,40 @@ test('panel view lays out blind cards in two columns at 480px with usable contro
   }
 });
 
-test('room boundaries do not break the shared blind grid into separate rows', async () => {
+test('desktop room sections keep each heading with its own blind grid', async () => {
   // Contract: UI-ROOM-01 in docs/test-contracts.md.
   const card = (id:string,label:string) => renderBlindCard({
     id,label,availabilityLabel:'Online',availabilityStatus:'ready',positionPercent:50,
     movementStatus:'at_target',controlsMarkup:renderBlindActions({deviceId:id,blindLabel:label}),
   });
-  const roomLabels = renderRoomGroup({room:'Bedroom'})+renderRoomGroup({room:'Living Room'});
   const collection = renderRoomCollection({
-    groupsMarkup:roomLabels,
-    cardsMarkup:card('bedroom','Bedroom blind')+card('left','Left blind')+card('right','Right blind'),
+    groupsMarkup:renderRoomSection({room:'Bedroom',cardsMarkup:card('bedroom','Bedroom blind')})
+      +renderRoomSection({room:'Living Room',cardsMarkup:card('left','Left blind')+card('right','Right blind')}),
   });
   const page = await browser.newPage({viewport:{width:1160,height:900}});
   try {
     await page.setContent(`<!doctype html><html><head><style>${styles}</style></head><body><div class="app-shell">${collection}</div></body></html>`);
     const layout = await page.evaluate(() => {
-      const grid = document.querySelector('.room-collection__grid')!;
-      const cards = [...grid.querySelectorAll('.card')].map(card => card.getBoundingClientRect());
+      const groups=[...document.querySelectorAll<HTMLElement>('.room-group')];
+      const grids=groups.map(group=>group.querySelector<HTMLElement>('.room-group__grid')!);
+      const cards=grids.map(grid=>[...grid.querySelectorAll<HTMLElement>('.card')].map(card=>card.getBoundingClientRect()));
+      const headings=groups.map(group=>group.querySelector<HTMLElement>('.room-heading')!.getBoundingClientRect());
       return {
-        cardCount:cards.length,
-        firstTop:cards[0]?.top,
-        secondTop:cards[1]?.top,
-        firstLeft:cards[0]?.left,
-        secondLeft:cards[1]?.left,
-        gridWidth:grid.getBoundingClientRect().width,
-        roomNames:[...document.querySelectorAll('.room-heading')].map(heading => heading.textContent),
-        allCardsUseOneGrid:[...document.querySelectorAll('.card')].every(card=>card.parentElement===grid),
+        roomCount:groups.length,
+        roomNames:groups.map(group=>group.dataset.roomGroup),
+        cardCounts:cards.map(roomCards=>roomCards.length),
+        headingBottoms:headings.map(heading=>heading.bottom),
+        firstCardTops:cards.map(roomCards=>roomCards[0]?.top),
+        secondRoomCardLefts:cards[1]?.map(card=>card.left),
+        gridWidths:grids.map(grid=>grid.getBoundingClientRect().width),
       };
     });
-    assert.deepEqual(layout.roomNames, ['Bedroom', 'Living Room']);
-    assert.equal(layout.cardCount,3);
-    assert.ok(layout.secondTop! < layout.firstTop! + 1);
-    assert.ok(layout.firstLeft! < layout.secondLeft!);
-    assert.ok(layout.gridWidth > 0);
-    assert.equal(layout.allCardsUseOneGrid,true);
+    assert.equal(layout.roomCount,2);
+    assert.deepEqual(layout.roomNames,['Bedroom','Living Room']);
+    assert.deepEqual(layout.cardCounts,[1,2]);
+    assert.ok(layout.firstCardTops.every((top,index)=>top!>=layout.headingBottoms[index]!));
+    assert.ok(layout.secondRoomCardLefts?.[1]!>layout.secondRoomCardLefts?.[0]!);
+    assert.ok(layout.gridWidths.every(width=>width>0));
   } finally {
     await page.close();
   }
@@ -457,6 +458,7 @@ test('mobile cards and topbar fit at 360px and 390px with direct-position preset
           cardWidth:document.querySelector('[data-device-card]')!.getBoundingClientRect().width,
           heroDismissWidth:document.querySelector('.hero-dismiss')!.getBoundingClientRect().width,
           demoResetWidth:document.querySelector('.demo-banner button')!.getBoundingClientRect().width,
+          tabs:[...document.querySelectorAll<HTMLElement>('.mobile-tab')].map(tab=>({label:tab.textContent?.trim(),height:tab.getBoundingClientRect().height})),
         };
       });
       assert.ok(layout.document <= layout.viewport);
@@ -468,6 +470,8 @@ test('mobile cards and topbar fit at 360px and 390px with direct-position preset
       assert.ok(layout.presetsWidth > layout.cardWidth / 2);
       assert.ok(layout.heroDismissWidth <= 56);
       assert.ok(layout.demoResetWidth <= 56);
+      assert.deepEqual(layout.tabs.map(tab=>tab.label),['Blinds','Activity','Rooms','Settings']);
+      assert.ok(layout.tabs.every(tab=>tab.height>=44),`${width}px mobile navigation targets should be at least 44px high`);
     } finally {
       await page.close();
     }

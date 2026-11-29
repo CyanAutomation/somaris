@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {activityMessage, availability, batchEligibleCount, buildCommandRequestBody, closedPercentFromOpenPercent, commandAwareMovementStatus, commandMessage, displayPreferenceFrom, escapeHtml, gattReadinessLabel, gattTransportEvidenceLabel, handleCommandPollFailure, isThemePreference, motionFeedbackLabel, nextDisplayPreference, observationFor, openPercentFromClosedPercent, positionCommandMessage, refreshCommandTelemetry, refreshService, relativeAt, renderDashboardRoomHeading, resetDemo, resolveDisplayMode, shouldPauseRefresh, validateDisplayName} from '../app.mjs';
+import {activityMessage, availability, batchEligibleCount, buildCommandRequestBody, closedPercentFromOpenPercent, commandAwareMovementStatus, commandMessage, displayPreferenceFrom, escapeHtml, gattReadinessLabel, gattTransportEvidenceLabel, handleCommandPollFailure, isThemePreference, motionFeedbackLabel, nextDisplayPreference, observationFor, openPercentFromClosedPercent, pageRouteFromHash, positionCommandMessage, refreshCommandTelemetry, refreshService, relativeAt, renderDashboardRoomHeading, resetDemo, resolveDisplayMode, shouldPauseRefresh, validateDisplayName} from '../app.mjs';
 import type {ActivityEntry, ApiError, ApiRequest, BatchState, CommandRecord, DashboardState, ManagedDevice, Notification, RefreshTarget} from '../types.mjs';
 
 type CommandTarget = RefreshTarget & {
@@ -24,6 +24,14 @@ test('automatic display mode distinguishes square panels from phones and desktop
  assert.equal(resolveDisplayMode('auto', 390, 844), 'mobile');
  assert.equal(resolveDisplayMode('auto', 1440, 900), 'desktop');
  assert.equal(resolveDisplayMode('auto', 800, 560), 'desktop');
+});
+
+test('hash navigation resolves Rooms and Activity screens and Settings section anchors',()=>{
+ assert.equal(pageRouteFromHash('#rooms'),'rooms');
+ assert.equal(pageRouteFromHash('#activity'),'activity');
+ assert.equal(pageRouteFromHash('#settings-checks'),'settings');
+ assert.equal(pageRouteFromHash('#details/blind-1'),'details/blind-1');
+ assert.equal(pageRouteFromHash(''),'home');
 });
 
 test('service worker reloads only after a user-requested waiting worker activation',async()=>{
@@ -222,6 +230,7 @@ test('batch progress stays contextual while a terminal batch result becomes a sn
  assert.equal(notifications.length,1);
  assert.equal(notifications[0].tone,'success');
  assert.match(notifications[0].message,/3 of 3/);
+ assert.match(notifications[0].message,/Movement may still be underway/);
 });
 
 test('batch result notifications preserve failure details and surface rejected batches', async () => {
@@ -439,10 +448,10 @@ test('command messages distinguish acknowledgement and uncertain outcomes',()=>{
  assert.match(commandMessage({status:'deferred'})[0],/cooldown/i);
 });
 
-test('Stop commands expose queued and stopping states without overruling acknowledged telemetry',()=>{
+test('acknowledged stop commands immediately clear stale movement status',()=>{
  assert.equal(commandAwareMovementStatus('opening',{action:'stop',status:'queued'}),'stop_queued');
  assert.equal(commandAwareMovementStatus('opening',{action:'stop',status:'connecting'}),'stopping');
- assert.equal(commandAwareMovementStatus('opening',{action:'stop',status:'write_acknowledged'}),'opening');
+ assert.equal(commandAwareMovementStatus('opening',{action:'stop',status:'write_acknowledged'}),'stopped');
  assert.equal(commandAwareMovementStatus('opening',{action:'open',status:'connecting'}),'opening');
  assert.match(commandMessage({action:'stop',status:'queued'})[0],/stop queued/i);
  assert.match(commandMessage({action:'stop',status:'connecting'})[0],/sending stop command/i);

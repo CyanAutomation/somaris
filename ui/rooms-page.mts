@@ -16,7 +16,7 @@ export function renderRoomsPage({rooms, editingRoomName, confirmingRoomRemoval}:
   confirmingRoomRemoval: string | null;
 }): string {
   const header = renderPageHeader({
-    title:'Manage rooms',
+    title:'Rooms',
     description:'Rename rooms, see how many blinds each contains, or remove a room. Its blinds will remain enrolled.',
     backMarkup:renderBackButton(),
   });

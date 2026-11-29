@@ -37,10 +37,10 @@ function runningBatchFeedback(action: BatchAction | undefined, data: BatchFeedba
   const total = data.target_count || 0;
   const failedCount = data.failed_count || 0;
   const pending = data.pending_count || 0;
-  const movement = action === 'close' ? 'Closing' : 'Opening';
+  const movement = action === 'close' ? 'Close' : 'Open';
   const failed = failedCount ? `${failedCount} failed, ` : '';
   return {
-    text:`${movement} blinds: commands acknowledged for ${acknowledged} of ${total} ready blinds; ${failed}${pending} pending.`,
+    text:`${movement} commands acknowledged for ${acknowledged} of ${total} ready blinds; ${failed}${pending} pending. Movement may continue until position feedback confirms each blind's state.`,
     tone:'',
   };
 }
