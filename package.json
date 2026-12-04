@@ -11,7 +11,7 @@
     "check:ui": "npm run typecheck && npm run build:ui && npm run test:ui"
   },
   "devDependencies": {
-    "@types/node": "^26.0.0",
+    "@types/node": "^26.6.11",
     "linkedom": "^0.18.15",
     "playwright": "^1.65.1",
     "typescript": "^7.0.2"
