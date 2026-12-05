@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
+use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -262,9 +262,8 @@ fn validate_passphrase(passphrase: &str) -> Result<(), AuthFailure> {
 }
 
 fn hash_passphrase(passphrase: &str) -> Result<String, argon2::password_hash::Error> {
-    let salt = SaltString::generate(&mut rand_core::OsRng);
     Argon2::default()
-        .hash_password(passphrase.as_bytes(), &salt)
+        .hash_password(passphrase.as_bytes())
         .map(|hash| hash.to_string())
 }
 
