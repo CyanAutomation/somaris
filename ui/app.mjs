@@ -13,7 +13,7 @@ export function nextDisplayPreference(preference) {
     const index = displayPreferenceCycle.indexOf(preference);
     return displayPreferenceCycle[(index + 1 + displayPreferenceCycle.length) % displayPreferenceCycle.length] ?? 'auto';
 }
-export function resolveDisplayMode(preference, width, height) {
+export function resolveDisplayMode(preference, width, height, touchPrimary = false) {
     if (displayModes.has(preference) && preference !== 'auto')
         return preference;
     const viewportWidth = Number.isFinite(width) ? Math.max(0, width) : 0;
@@ -21,7 +21,9 @@ export function resolveDisplayMode(preference, width, height) {
     const aspectRatio = viewportHeight ? viewportWidth / viewportHeight : 0;
     if (viewportWidth > 0 && viewportHeight > 0 && Math.max(viewportWidth, viewportHeight) <= 1100 && aspectRatio >= 0.82 && aspectRatio <= 1.22)
         return 'panel';
-    return viewportWidth <= 600 ? 'mobile' : 'desktop';
+    const phoneLandscape = touchPrimary && viewportWidth > viewportHeight
+        && viewportWidth <= 1000 && viewportHeight > 0 && viewportHeight <= 600;
+    return viewportWidth <= 600 || phoneLandscape ? 'mobile' : 'desktop';
 }
 export function displayPreferenceFrom(search, saved) {
     const requested = new URLSearchParams(search || '').get('view');
@@ -952,6 +954,7 @@ function render() {
         loadServerSettings();
     const revision = ++pageRenderRevision;
     const scrollY = window.scrollY;
+    const mobileScrollTop = app.querySelector('.device-list--mobile')?.scrollTop ?? 0;
     const activeElement = document.activeElement;
     const focusedPositionGraphic = activeElement instanceof HTMLElement ? activeElement.dataset.positionGraphic : null;
     const focusedPositionInput = activeElement instanceof HTMLElement ? activeElement.dataset.positionInput : null;
@@ -974,6 +977,9 @@ function render() {
                 trigger?.setAttribute('aria-expanded', String(popover.matches(':popover-open')));
             });
         updateTopbar();
+        const mobileScroll = app.querySelector('.device-list--mobile');
+        if (mobileScroll)
+            mobileScroll.scrollTop = mobileScrollTop;
         restoreAppFocus(app, focusedAction);
         if (focusedPositionGraphic)
             app.querySelector(`[data-position-graphic="${CSS.escape(focusedPositionGraphic)}"]`)?.focus({ preventScroll: true });
@@ -2330,7 +2336,8 @@ if (app) {
             mountClock(clockSlot);
         const applyDisplayMode = () => {
             const previous = document.documentElement.dataset.displayMode;
-            document.documentElement.dataset.displayMode = resolveDisplayMode(displayPreference, window.innerWidth, window.innerHeight);
+            const touchPrimary = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+            document.documentElement.dataset.displayMode = resolveDisplayMode(displayPreference, window.innerWidth, window.innerHeight, touchPrimary);
             return previous !== document.documentElement.dataset.displayMode;
         };
         applyDisplayMode();

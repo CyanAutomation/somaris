@@ -84,13 +84,15 @@ export function nextDisplayPreference(preference: string): DisplayPreference {
   const index = displayPreferenceCycle.indexOf(preference as DisplayPreference);
   return displayPreferenceCycle[(index + 1 + displayPreferenceCycle.length) % displayPreferenceCycle.length] ?? 'auto';
 }
-export function resolveDisplayMode(preference: string, width: number, height: number): DisplayPreference {
+export function resolveDisplayMode(preference: string, width: number, height: number, touchPrimary = false): DisplayPreference {
   if (displayModes.has(preference as DisplayPreference) && preference !== 'auto') return preference as DisplayPreference;
   const viewportWidth = Number.isFinite(width) ? Math.max(0, width) : 0;
   const viewportHeight = Number.isFinite(height) ? Math.max(0, height) : 0;
   const aspectRatio = viewportHeight ? viewportWidth / viewportHeight : 0;
   if (viewportWidth > 0 && viewportHeight > 0 && Math.max(viewportWidth, viewportHeight) <= 1100 && aspectRatio >= 0.82 && aspectRatio <= 1.22) return 'panel';
-  return viewportWidth <= 600 ? 'mobile' : 'desktop';
+  const phoneLandscape = touchPrimary && viewportWidth > viewportHeight
+    && viewportWidth <= 1000 && viewportHeight > 0 && viewportHeight <= 600;
+  return viewportWidth <= 600 || phoneLandscape ? 'mobile' : 'desktop';
 }
 export function displayPreferenceFrom(search: string | null | undefined, saved: string | null | undefined): DisplayPreference {
   const requested = new URLSearchParams(search || '').get('view');
@@ -980,6 +982,7 @@ function render(): void {
  if((route==='settings'||route==='service')&&!serverSettings&&!serverSettingsError)loadServerSettings();
  const revision=++pageRenderRevision;
  const scrollY=window.scrollY;
+ const mobileScrollTop=app.querySelector<HTMLElement>('.device-list--mobile')?.scrollTop ?? 0;
  const activeElement=document.activeElement;
  const focusedPositionGraphic=activeElement instanceof HTMLElement?activeElement.dataset.positionGraphic:null;
  const focusedPositionInput=activeElement instanceof HTMLElement?activeElement.dataset.positionInput:null;
@@ -999,6 +1002,8 @@ function render(): void {
    trigger?.setAttribute('aria-expanded',String(popover.matches(':popover-open')));
   });
   updateTopbar();
+  const mobileScroll=app.querySelector<HTMLElement>('.device-list--mobile');
+  if(mobileScroll)mobileScroll.scrollTop=mobileScrollTop;
   restoreAppFocus(app,focusedAction);
   if(focusedPositionGraphic)app.querySelector<HTMLElement>(`[data-position-graphic="${CSS.escape(focusedPositionGraphic)}"]`)?.focus({preventScroll:true});
   else if(focusedPositionInput)app.querySelector<HTMLInputElement>(`[data-position-input="${CSS.escape(focusedPositionInput)}"]`)?.focus({preventScroll:true});
@@ -2157,7 +2162,8 @@ if(app){
  if(clockSlot)mountClock(clockSlot);
  const applyDisplayMode = () => {
   const previous = document.documentElement.dataset.displayMode;
-  document.documentElement.dataset.displayMode = resolveDisplayMode(displayPreference, window.innerWidth, window.innerHeight);
+  const touchPrimary = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+  document.documentElement.dataset.displayMode = resolveDisplayMode(displayPreference, window.innerWidth, window.innerHeight, touchPrimary);
   return previous !== document.documentElement.dataset.displayMode;
  };
  applyDisplayMode();
