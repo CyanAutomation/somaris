@@ -722,7 +722,7 @@
       "post": {
         "operationId": "enrollManagedDevice",
         "summary": "Enroll a freshly observed SOMA blind or a configured driver-backed blind",
-        "description": "For SOMA and simulator enrollment, send observed_device_id and label. For a LAN integration, send label, driver_id, and driver_config instead. The built-in shelly_cover driver accepts {\"base_url\":\"http://192.168.1.20\",\"component_id\":0}. The shelly_rgbw_pm_light driver accepts the same fields for a Shelly Plus RGBW PM in light profile, with component_id 0-3. base_url must be an IP-literal HTTP(S) origin listed in SOMARIS_LAN_DRIVER_ALLOWED_ORIGINS. The default allowlist is empty, DNS names are rejected, HTTPS certificate verification is enabled, and redirects are not followed. Enrollment probes Cover.GetStatus or Light.GetStatus before saving, allows at most 32 LAN integrations and four concurrent enrollment probes, and rejects duplicate devices. Enrollment configuration must not include credentials. Integrated state is polled with bounded HTTP requests; command acknowledgements do not confirm movement. The service API has no authentication, so keep it on loopback or a trusted network.",
+        "description": "For SOMA and simulator enrollment, send observed_device_id and label. For a LAN integration, send label, driver_id, and driver_config instead. The built-in shelly_cover driver accepts {\"base_url\":\"http://192.168.1.20\",\"component_id\":0}. The shelly_rgbw_pm_light driver accepts the same fields for a Shelly Plus RGBW PM in light profile, with component_id 0-3. base_url must be a bare HTTP(S) IP literal in a private IPv4 range (10/8, 172.16/12, or 192.168/16) or IPv6 unique-local range (fc00::/7); no per-device environment configuration is required. Public, loopback, link-local, and DNS destinations are rejected. Out-of-range IP literals return 422 destination_not_allowed; HTTPS certificate validation remains enabled, and redirects are not followed. Enrollment probes Cover.GetStatus or Light.GetStatus before saving, allows at most 32 LAN integrations and four concurrent enrollment probes, and rejects duplicate devices. Enrollment configuration must not include credentials. Integrated state is polled with bounded HTTP requests; command acknowledgements do not confirm movement. The service API has no authentication, so keep it on loopback or a trusted network.",
         "requestBody": {
           "required": true,
           "content": {
@@ -3075,7 +3075,7 @@
               "base_url": {
                 "type": "string",
                 "format": "uri",
-                "description": "IP-literal HTTP(S) origin that must exactly match an origin in SOMARIS_LAN_DRIVER_ALLOWED_ORIGINS."
+                "description": "Bare HTTP(S) origin using a private IPv4 or IPv6 unique-local IP literal."
               },
               "component_id": {
                 "type": "integer",

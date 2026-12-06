@@ -17,7 +17,7 @@ use reqwest::{Client, StatusCode, redirect::Policy};
 use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::broadcast;
-use url::Url;
+use url::{Host, Url};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -172,29 +172,26 @@ pub struct ShellyRgbwPmLightDriver {
     lan: ShellyLanClient,
 }
 
-/// Shared, allowlisted Shelly RPC transport for LAN-backed drivers.
+/// Shared, destination-validated Shelly RPC transport for LAN-backed drivers.
 #[derive(Clone)]
 struct ShellyLanClient {
     client: Client,
-    allowed_origins: HashMap<String, Url>,
+    destination_policy: ShellyDestinationPolicy,
+}
+
+#[derive(Clone)]
+enum ShellyDestinationPolicy {
+    PrivateLan,
+    ExactOrigins(HashMap<String, Url>),
 }
 
 impl ShellyLanClient {
     fn new() -> Self {
-        let configured_origins =
-            std::env::var("SOMARIS_LAN_DRIVER_ALLOWED_ORIGINS").unwrap_or_default();
-        let allowed_origins = match parse_shelly_allowed_origins(&configured_origins) {
-            Ok(origins) => origins,
-            Err(error) => {
-                tracing::warn!(%error, "Invalid LAN driver allowlist; Shelly enrollment is disabled");
-                HashMap::new()
-            }
-        };
-        Self::with_canonical_allowed_origins(allowed_origins)
+        Self::with_destination_policy(ShellyDestinationPolicy::PrivateLan)
     }
 
-    /// Build a Shelly provider restricted to the explicitly configured HTTP
-    /// origins. Each origin must use an IP literal and contain no path or auth.
+    /// Build a Shelly provider restricted to an explicit set of HTTP origins.
+    /// The built-in drivers use private-LAN validation instead.
     fn with_allowed_origins<I, S>(origins: I) -> Result<Self, String>
     where
         I: IntoIterator<Item = S>,
@@ -206,10 +203,12 @@ impl ShellyLanClient {
             .collect::<Vec<_>>()
             .join(",");
         let allowed_origins = parse_shelly_allowed_origins(&configured)?;
-        Ok(Self::with_canonical_allowed_origins(allowed_origins))
+        Ok(Self::with_destination_policy(
+            ShellyDestinationPolicy::ExactOrigins(allowed_origins),
+        ))
     }
 
-    fn with_canonical_allowed_origins(allowed_origins: HashMap<String, Url>) -> Self {
+    fn with_destination_policy(destination_policy: ShellyDestinationPolicy) -> Self {
         // Reqwest's default HTTPS certificate validation remains enabled.
         let client = Client::builder()
             .timeout(Duration::from_secs(5))
@@ -218,7 +217,7 @@ impl ShellyLanClient {
             .expect("static Shelly HTTP client configuration should be valid");
         Self {
             client,
-            allowed_origins,
+            destination_policy,
         }
     }
 
@@ -251,16 +250,29 @@ impl ShellyLanClient {
         let origin = canonical_shelly_origin(&url).map_err(|_| {
             DriverFailure::new(DriverFailureKind::InvalidResponse, "invalid_driver_config")
         })?;
-        let Some(allowed_origin) = self.allowed_origins.get(&origin) else {
-            return Err(DriverFailure::new(
-                DriverFailureKind::InvalidResponse,
-                "destination_not_allowed",
-            ));
+        let destination = match &self.destination_policy {
+            ShellyDestinationPolicy::PrivateLan => {
+                let host_ip = shelly_ip_addr(&url).ok_or_else(invalid_config)?;
+                if !is_private_lan_ip(host_ip) {
+                    return Err(DriverFailure::new(
+                        DriverFailureKind::InvalidResponse,
+                        "destination_not_allowed",
+                    ));
+                }
+                url
+            }
+            ShellyDestinationPolicy::ExactOrigins(allowed_origins) => {
+                allowed_origins.get(&origin).cloned().ok_or_else(|| {
+                    DriverFailure::new(
+                        DriverFailureKind::InvalidResponse,
+                        "destination_not_allowed",
+                    )
+                })?
+            }
         };
-        // Use the trusted URL parsed from service configuration for the request.
-        // The caller's URL only selects an allowlisted origin and never reaches
-        // the HTTP client.
-        Ok((component_id, allowed_origin.clone()))
+        // The URL has been checked as a bare IP origin and is sent directly;
+        // redirects are disabled so the device cannot redirect the client.
+        Ok((component_id, destination))
     }
 
     async fn rpc(
@@ -614,12 +626,8 @@ fn parse_shelly_allowed_origins(value: &str) -> Result<HashMap<String, Url>, Str
 }
 
 fn canonical_shelly_origin(url: &Url) -> Result<String, String> {
-    let host_is_ip = url
-        .host_str()
-        .and_then(|host| host.parse::<IpAddr>().ok())
-        .is_some();
     if !matches!(url.scheme(), "http" | "https")
-        || !host_is_ip
+        || shelly_ip_addr(url).is_none()
         || !url.username().is_empty()
         || url.password().is_some()
         || !matches!(url.path(), "" | "/")
@@ -629,6 +637,30 @@ fn canonical_shelly_origin(url: &Url) -> Result<String, String> {
         return Err("LAN driver origins must be bare HTTP(S) IP origins".into());
     }
     Ok(url.origin().ascii_serialization())
+}
+
+fn shelly_ip_addr(url: &Url) -> Option<IpAddr> {
+    match url.host()? {
+        Host::Ipv4(ip) => Some(IpAddr::V4(ip)),
+        Host::Ipv6(ip) => Some(IpAddr::V6(ip)),
+        Host::Domain(_) => None,
+    }
+}
+
+fn is_private_lan_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            let [first, second, _, _] = ip.octets();
+            first == 10
+                || (first == 172 && (16..=31).contains(&second))
+                || (first == 192 && second == 168)
+        }
+        IpAddr::V6(ip) => {
+            // Unique-local IPv6 addresses occupy fc00::/7. Link-local and
+            // globally routable IPv6 destinations are intentionally excluded.
+            ip.segments()[0] & 0xfe00 == 0xfc00
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -671,7 +703,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shelly_driver_requires_an_exact_ip_origin_allowlist() {
+    fn explicit_shelly_origin_policy_restricts_exact_origins() {
         let driver = ShellyCoverDriver::with_allowed_origins(["http://192.168.1.20:8123"]).unwrap();
         assert!(
             driver
@@ -699,6 +731,51 @@ mod tests {
                 .is_err()
         );
         assert!(ShellyCoverDriver::with_allowed_origins(["http://localhost:8123"]).is_err());
+    }
+
+    #[test]
+    fn built_in_shelly_drivers_accept_private_lan_origins_without_an_allowlist() {
+        let cover = ShellyCoverDriver::new();
+        let rgbw = ShellyRgbwPmLightDriver::new();
+        for base_url in [
+            "http://192.168.1.21:8123",
+            "http://10.20.30.40",
+            "http://172.31.255.254",
+            "https://[fd12:3456:789a::20]",
+            "https://[fc00::1]",
+        ] {
+            let config = serde_json::json!({"base_url": base_url, "component_id": 0});
+            assert!(cover.validate_config(&config).is_ok(), "{base_url}");
+            assert!(rgbw.validate_config(&config).is_ok(), "{base_url}");
+        }
+    }
+
+    #[test]
+    fn built_in_shelly_drivers_reject_non_private_destinations() {
+        let driver = ShellyCoverDriver::new();
+        for base_url in [
+            "http://8.8.8.8",
+            "http://127.0.0.1",
+            "http://169.254.169.254",
+            "http://100.64.0.1",
+            "http://172.15.255.1",
+            "http://172.32.0.1",
+            "http://192.0.2.10",
+            "http://224.0.0.1",
+            "http://0.0.0.0",
+            "https://[::1]",
+            "https://[fe80::1]",
+            "https://[2001:4860:4860::8888]",
+            "https://[ff02::1]",
+        ] {
+            let failure = driver
+                .validate_config(&serde_json::json!({
+                    "base_url": base_url,
+                    "component_id": 0
+                }))
+                .unwrap_err();
+            assert_eq!(failure.code, "destination_not_allowed", "{base_url}");
+        }
     }
 
     #[test]

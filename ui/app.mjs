@@ -1237,9 +1237,11 @@ async function submitEnrollmentRequest(target, request, refreshData, body, label
         const failure = apiError(error);
         const message = failure.code === 'simulator_limit_reached'
             ? 'Could not add simulator: You can add up to two simulators. Remove one from your managed blinds before adding another.'
-            : failure.code === 'invalid_driver_config'
-                ? `Could not add blind: Check the component ID and confirm the Shelly IP origin is allowlisted by the Somaris service. ${failure.message.replace(/[.!?]+$/, "")}. Refresh and check the list before retrying.`
-                : `Could not add blind: ${failure.message.replace(/[.!?]+$/, "")}. Refresh and check the list before retrying.`;
+            : failure.code === 'destination_not_allowed'
+                ? `Could not add blind: Use a private LAN IP address for the Shelly device. ${failure.message.replace(/[.!?]+$/, "")}. Refresh and check the list before retrying.`
+                : failure.code === 'invalid_driver_config'
+                    ? `Could not add blind: Check the component ID and Shelly connection details. ${failure.message.replace(/[.!?]+$/, "")}. Refresh and check the list before retrying.`
+                    : `Could not add blind: ${failure.message.replace(/[.!?]+$/, "")}. Refresh and check the list before retrying.`;
         notifyTarget(target, { message, tone: 'error' });
         return false;
     }
