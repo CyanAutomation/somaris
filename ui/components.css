@@ -255,3 +255,9 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .settings-section-nav__link:focus-visible{outline:3px solid var(--token-focus);outline-offset:2px}
 #settings-appearance,#settings-service,#settings-checks,#settings-health{scroll-margin-top:20px}
 @media(max-width:600px){.mobile-tabs{grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}.mobile-tab{min-width:0}.settings-section-nav ul{width:max-content;min-width:100%}}
+.lan-enrollment{margin-top:24px}
+.lan-enrollment h2{margin:0 0 8px;font-size:18px}
+.lan-enrollment>p{margin:0 0 16px;max-width:760px;line-height:1.55}
+.lan-enrollment__form{display:grid;gap:10px;max-width:640px}
+.lan-enrollment__form .field{margin:0}
+.lan-enrollment__actions{margin-top:6px}

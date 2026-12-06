@@ -59,6 +59,23 @@ The HTML API reference is available at `/docs`; the machine-readable contract is
 
 Enrollment probes the configured endpoint and rejects duplicate devices. Shelly `Cover.Open`, `Cover.Close`, `Cover.Stop`, `Cover.GoToPosition`, and `Cover.GetStatus` map to the standard command and observation contract. Position values are converted to percent closed (0 is open, 100 is closed); position control is advertised only when the device reports that it is calibrated. Managed-device reads refresh integrated state with a five-second per-device cache and bounded concurrent polling. Commands use the existing queue, idempotency key, and status resource; an RPC success means device acceptance, while a timeout after sending is reported as an unknown outcome.
 
+The `shelly_rgbw_pm_light` driver supports the Shelly Plus RGBW PM in its `light` profile. Configure one of its four Light outputs (`component_id` 0–3) as the blind endpoint:
+
+```json
+{
+  "label": "Office Shade",
+  "driver_id": "shelly_rgbw_pm_light",
+  "driver_config": {
+    "base_url": "http://192.168.1.21",
+    "component_id": 0
+  }
+}
+```
+
+The **Add a blind** screen also supports manual LAN enrollment for both built-in Shelly drivers. Choose the Shelly profile, enter its IP origin and component ID, then give the blind a display name and optional room. The service probes the endpoint during enrollment; the IP origin must already be included in `SOMARIS_LAN_DRIVER_ALLOWED_ORIGINS`.
+
+Set the Shelly device to `light` profile before enrollment. The driver probes `Light.GetStatus`, controls the output with `Light.Set`, and uses `Light.DimStop` for Stop. Brightness is percent open: 0% or output off is closed, and 100% is open; Somaris reports the inverse percent-closed value. The driver uses the same allowlist, enrollment limits, polling cache, command queue, and failure handling as `shelly_cover`.
+
 Set `SOMARIS_LAN_DRIVER_ALLOWED_ORIGINS` to a comma-separated list of exact origins the service may contact, for example `http://192.168.1.20,https://192.168.1.21`. `base_url` must be an IP-literal HTTP(S) origin on that allowlist; hostnames, paths, credentials, redirects, and unlisted origins are rejected. An empty or invalid allowlist disables Shelly enrollment. HTTPS certificate verification remains enabled. The service allows up to 32 enrolled LAN devices and at most four concurrent enrollment probes.
 
 Provider implementations use the `BlindDriver` contract in `src/integration.rs` and are registered in `DriverRegistry::with_builtins`; they implement the normalized commands and return normalized observations without adding vendor-specific control endpoints. Provider configuration is persisted with the enrollment, so it must contain no credentials. Authentication and a credential store are not implemented yet; an authenticated Shelly device cannot be enrolled. The control API has no authentication, so keep driver configuration and control requests on loopback or a trusted network boundary.

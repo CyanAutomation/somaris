@@ -23,6 +23,7 @@ import {
   renderTopbarActions,
   DISPLAY_MODE_OPTIONS,
   renderHomeSupportingSections,
+  syncLanComponentField,
   renderBatchControls,
   renderPanelNotice,
   renderInfoGrid,
@@ -44,6 +45,7 @@ import {
 import {UI_PAGE_SIZE, windowPage, renderLoadMore} from './pagination.mjs';
 import {changeAdministratorPassphrase,passphraseConfirmationError,passphraseLengthError} from './admin-auth.mjs';
 import {createLazyModule} from './lazy-module.mjs';
+import {SHELLY_LAN_DRIVERS, parseShellyOrigin, validateShellyComponentId, type ShellyDriverConfig, type ShellyDriverId} from './lan-enrollment.mjs';
 import {SnackbarQueue} from './snackbar.mjs';
 import {mountClock} from './clock.mjs';
 import type {
@@ -1237,10 +1239,8 @@ export async function handleCommandPollFailure(
   return true;
 }
 
-export async function enrollBlind(target: RefreshTarget, request: ApiRequest, refreshData: () => Promise<unknown>, observedDeviceId: string, label: string, room?: string | null): Promise<boolean> {
+async function submitEnrollmentRequest(target:RefreshTarget,request:ApiRequest,refreshData:()=>Promise<unknown>,body:Record<string,unknown>,label:string):Promise<boolean>{
   try {
-    const body: Record<string, unknown>={observed_device_id:observedDeviceId,label};
-    if(room!==undefined)body.room=room;
     await request('/api/control/v1/devices', {
       method:'POST', headers:{'Content-Type':'application/json'},
       body:JSON.stringify(body),
@@ -1250,6 +1250,8 @@ export async function enrollBlind(target: RefreshTarget, request: ApiRequest, re
     const failure=apiError(error);
     const message = failure.code === 'simulator_limit_reached'
       ? 'Could not add simulator: You can add up to two simulators. Remove one from your managed blinds before adding another.'
+      : failure.code === 'invalid_driver_config'
+        ? `Could not add blind: Check the component ID and confirm the Shelly IP origin is allowlisted by the Somaris service. ${failure.message.replace(/[.!?]+$/, "")}. Refresh and check the list before retrying.`
       : `Could not add blind: ${failure.message.replace(/[.!?]+$/, "")}. Refresh and check the list before retrying.`;
     notifyTarget(target,{message,tone:'error'});
     return false;
@@ -1257,6 +1259,18 @@ export async function enrollBlind(target: RefreshTarget, request: ApiRequest, re
   try { await refreshData(); } catch(refreshError) { serviceFailure(target,refreshError); }
   notifyTarget(target,{message:`${label} added.`,tone:'success'});
   return true;
+}
+
+export async function enrollBlind(target: RefreshTarget, request: ApiRequest, refreshData: () => Promise<unknown>, observedDeviceId: string, label: string, room?: string | null): Promise<boolean> {
+  const body:Record<string,unknown>={observed_device_id:observedDeviceId,label};
+  if(room!==undefined)body.room=room;
+  return submitEnrollmentRequest(target,request,refreshData,body,label);
+}
+
+export async function enrollLanBlind(target:RefreshTarget,request:ApiRequest,refreshData:()=>Promise<unknown>,driverId:ShellyDriverId,driverConfig:ShellyDriverConfig,label:string,room?:string|null):Promise<boolean>{
+  const body:Record<string,unknown>={label,driver_id:driverId,driver_config:driverConfig};
+  if(room!==undefined)body.room=room;
+  return submitEnrollmentRequest(target,request,refreshData,body,label);
 }
 
 async function executeRoomMutation(
@@ -1907,6 +1921,47 @@ async function submitEnrollmentForm(form: HTMLFormElement): Promise<void> {
  render();
 }
 
+async function submitLanEnrollmentForm(form:HTMLFormElement):Promise<void>{
+ const driverValue=form.querySelector<HTMLSelectElement>('[data-lan-driver]')?.value||'';
+ const driver=SHELLY_LAN_DRIVERS.find(option=>option.id===driverValue);
+ const baseUrlInput=form.querySelector<HTMLInputElement>('[data-lan-base-url]');
+ const componentInput=form.querySelector<HTMLInputElement>('[data-lan-component-id]');
+ const labelInput=form.querySelector<HTMLInputElement>('[data-display-name]');
+ if(!driver||!baseUrlInput||!componentInput||!labelInput)return;
+
+ const values=new FormData(form);
+ const label=String(values.get('label')||'').trim();
+ const labelError=form.querySelector<HTMLElement>('[data-lan-label-error]');
+ const labelValidation=validateDisplayName(label);
+ updateFieldError(labelInput,labelError,labelValidation);
+ if(labelValidation){labelInput.focus();return;}
+
+ const parsedOrigin=parseShellyOrigin(baseUrlInput.value);
+ const baseUrlError=form.querySelector<HTMLElement>('[data-lan-base-url-error]');
+ updateFieldError(baseUrlInput,baseUrlError,parsedOrigin.error||'');
+ if(parsedOrigin.error||!parsedOrigin.origin){baseUrlInput.focus();return;}
+
+ const componentValidation=validateShellyComponentId(driver.id,componentInput.value);
+ const componentError=form.querySelector<HTMLElement>('[data-lan-component-id-error]');
+ updateFieldError(componentInput,componentError,componentValidation);
+ if(componentValidation){componentInput.focus();return;}
+
+ const roomValue=roomValueFromForm(form);
+ showRoomValueError(form,roomValue.error);
+ if(roomValue.error){
+  const input=form.querySelector<HTMLInputElement>('[data-room-custom-input]');
+  const select=form.querySelector<HTMLSelectElement>('[data-room-choice]');
+  (select?.value==='custom'?input:select)?.focus();
+  return;
+ }
+
+ const button=form.querySelector<HTMLButtonElement>('button[type="submit"]');
+ if(button){button.disabled=true;button.innerHTML=renderIcon('spinner');button.setAttribute('aria-label',`Adding ${label}`);button.title=`Adding ${label}`;}
+ const added=await enrollLanBlind(state,api,()=>refreshService(state,api),driver.id,{base_url:parsedOrigin.origin,component_id:Number(componentInput.value)},label,roomValue.room);
+ if(added)location.hash='home';
+ render();
+}
+
 function roomValueFromForm(form:HTMLFormElement):{room:string|null;error:string}{
  const data=new FormData(form);
  const choice=String(data.get('room_choice')||'unassigned');
@@ -2034,6 +2089,11 @@ async function handleFormSubmit(event: SubmitEvent): Promise<void> {
  if(form.matches('[data-room-rename]')){
   event.preventDefault();
   await submitRoomRenameForm(form);
+  return;
+ }
+ if(form.matches('[data-enroll-lan]')){
+  event.preventDefault();
+  await submitLanEnrollmentForm(form);
   return;
  }
  if(!form.matches('[data-enroll]'))return;
@@ -2325,6 +2385,12 @@ if(app){
   previewPosition(id,Number(range.value));
  });
  app.addEventListener('change',(event:Event)=>{
+  const lanDriver=closestHtmlElement(event.target,'[data-lan-driver]');
+  if(lanDriver instanceof HTMLSelectElement){
+   const form=lanDriver.closest<HTMLFormElement>('[data-enroll-lan]');
+   if(form)syncLanComponentField(form);
+   return;
+  }
   const mobileBlindPicker=closestHtmlElement(event.target,'[data-mobile-blind-picker]');
   if(mobileBlindPicker instanceof HTMLSelectElement){
    selectedMobileBlindId=mobileBlindPicker.value;

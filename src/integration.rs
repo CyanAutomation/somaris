@@ -137,6 +137,7 @@ impl DriverRegistry {
     pub fn with_builtins() -> Self {
         let mut registry = Self::default();
         registry.register(Arc::new(ShellyCoverDriver::new()));
+        registry.register(Arc::new(ShellyRgbwPmLightDriver::new()));
         registry
     }
 
@@ -156,20 +157,30 @@ impl DriverRegistry {
 }
 
 const SHELLY_COVER_DRIVER_ID: &str = "shelly_cover";
+const SHELLY_RGBW_PM_LIGHT_DRIVER_ID: &str = "shelly_rgbw_pm_light";
+/// The `light` profile exposes four outputs with component IDs 0 through 3.
+const SHELLY_RGBW_PM_LIGHT_COMPONENT_COUNT: u32 = 4;
 
 #[derive(Clone)]
 pub struct ShellyCoverDriver {
+    lan: ShellyLanClient,
+}
+
+#[derive(Clone)]
+/// Maps one Shelly Plus RGBW PM Light output's brightness to blind openness.
+pub struct ShellyRgbwPmLightDriver {
+    lan: ShellyLanClient,
+}
+
+/// Shared, allowlisted Shelly RPC transport for LAN-backed drivers.
+#[derive(Clone)]
+struct ShellyLanClient {
     client: Client,
     allowed_origins: HashMap<String, Url>,
 }
 
-struct ShellyCoverConfig {
-    base_url: String,
-    component_id: u32,
-}
-
-impl ShellyCoverDriver {
-    pub fn new() -> Self {
+impl ShellyLanClient {
+    fn new() -> Self {
         let configured_origins =
             std::env::var("SOMARIS_LAN_DRIVER_ALLOWED_ORIGINS").unwrap_or_default();
         let allowed_origins = match parse_shelly_allowed_origins(&configured_origins) {
@@ -184,7 +195,7 @@ impl ShellyCoverDriver {
 
     /// Build a Shelly provider restricted to the explicitly configured HTTP
     /// origins. Each origin must use an IP literal and contain no path or auth.
-    pub fn with_allowed_origins<I, S>(origins: I) -> Result<Self, String>
+    fn with_allowed_origins<I, S>(origins: I) -> Result<Self, String>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
@@ -211,7 +222,11 @@ impl ShellyCoverDriver {
         }
     }
 
-    fn parse_config(&self, config: &Value) -> Result<(ShellyCoverConfig, Url), DriverFailure> {
+    fn parse_config(
+        &self,
+        config: &Value,
+        component_count: Option<u32>,
+    ) -> Result<(u32, Url), DriverFailure> {
         let invalid_config =
             || DriverFailure::new(DriverFailureKind::InvalidResponse, "invalid_driver_config");
         let fields = config.as_object().ok_or_else(invalid_config)?;
@@ -227,11 +242,10 @@ impl ShellyCoverDriver {
             .and_then(Value::as_u64)
             .and_then(|id| u32::try_from(id).ok())
             .ok_or_else(invalid_config)?;
-        let config = ShellyCoverConfig {
-            base_url: base_url.to_owned(),
-            component_id,
-        };
-        let url = Url::parse(&config.base_url).map_err(|_| {
+        if component_count.is_some_and(|count| component_id >= count) {
+            return Err(invalid_config());
+        }
+        let url = Url::parse(base_url).map_err(|_| {
             DriverFailure::new(DriverFailureKind::InvalidResponse, "invalid_driver_config")
         })?;
         let origin = canonical_shelly_origin(&url).map_err(|_| {
@@ -246,7 +260,7 @@ impl ShellyCoverDriver {
         // Use the trusted URL parsed from service configuration for the request.
         // The caller's URL only selects an allowlisted origin and never reaches
         // the HTTP client.
-        Ok((config, allowed_origin.clone()))
+        Ok((component_id, allowed_origin.clone()))
     }
 
     async fn rpc(
@@ -306,63 +320,153 @@ impl ShellyCoverDriver {
         let result = value.get("result").cloned().unwrap_or(value);
         Ok(result)
     }
+}
 
-    fn component_params(config: &ShellyCoverConfig) -> Value {
-        serde_json::json!({"id": config.component_id})
+fn component_params(component_id: u32) -> Value {
+    serde_json::json!({"id": component_id})
+}
+
+fn validate_component_status_id(status: &Value, component_id: u32) -> Result<(), DriverFailure> {
+    if status
+        .get("id")
+        .and_then(Value::as_u64)
+        .is_some_and(|id| id != u64::from(component_id))
+    {
+        Err(DriverFailure::new(
+            DriverFailureKind::InvalidResponse,
+            "rpc_component_mismatch",
+        ))
+    } else {
+        Ok(())
     }
+}
 
-    fn parse_observation(
-        config: &ShellyCoverConfig,
-        status: &Value,
-    ) -> Result<BlindObservation, DriverFailure> {
-        if status
-            .get("id")
-            .and_then(Value::as_u64)
-            .is_some_and(|id| id != u64::from(config.component_id))
-        {
+fn parse_percent(value: &Value, error_code: &'static str) -> Result<u8, DriverFailure> {
+    value
+        .as_f64()
+        .filter(|value| value.is_finite() && (0.0..=100.0).contains(value))
+        .map(|value| value.round() as u8)
+        .ok_or_else(|| DriverFailure::new(DriverFailureKind::InvalidResponse, error_code))
+}
+
+fn parse_cover_observation(
+    component_id: u32,
+    status: &Value,
+) -> Result<BlindObservation, DriverFailure> {
+    validate_component_status_id(status, component_id)?;
+    let position = |key: &str| -> Result<Option<u8>, DriverFailure> {
+        match status.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(value) => Ok(Some(100 - parse_percent(value, "rpc_invalid_position")?)),
+        }
+    };
+    let motion = match status.get("state").and_then(Value::as_str) {
+        Some("opening") => BlindMotion::Opening,
+        Some("closing") => BlindMotion::Closing,
+        Some("open" | "closed") => BlindMotion::AtTarget,
+        Some("stopped") => BlindMotion::Stopped,
+        Some("calibrating") | None => BlindMotion::Unknown,
+        Some(_) => {
             return Err(DriverFailure::new(
                 DriverFailureKind::InvalidResponse,
-                "rpc_component_mismatch",
+                "rpc_invalid_state",
             ));
         }
-        let position = |key: &str| -> Result<Option<u8>, DriverFailure> {
-            match status.get(key) {
-                None | Some(Value::Null) => Ok(None),
-                Some(value) => {
-                    let percent = value
-                        .as_f64()
-                        .filter(|value| value.is_finite() && (0.0..=100.0).contains(value))
-                        .ok_or_else(|| {
-                            DriverFailure::new(
-                                DriverFailureKind::InvalidResponse,
-                                "rpc_invalid_position",
-                            )
-                        })?;
-                    Ok(Some((100.0 - percent).round() as u8))
-                }
-            }
-        };
-        let motion = match status.get("state").and_then(Value::as_str) {
-            Some("opening") => BlindMotion::Opening,
-            Some("closing") => BlindMotion::Closing,
-            Some("open" | "closed") => BlindMotion::AtTarget,
-            Some("stopped") => BlindMotion::Stopped,
-            Some("calibrating") | None => BlindMotion::Unknown,
-            Some(_) => {
-                return Err(DriverFailure::new(
-                    DriverFailureKind::InvalidResponse,
-                    "rpc_invalid_state",
-                ));
-            }
-        };
-        Ok(BlindObservation {
-            current_closed_percent: position("current_pos")?,
-            target_closed_percent: position("target_pos")?,
-            motion,
-            position_control: status
-                .get("pos_control")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
+    };
+    Ok(BlindObservation {
+        current_closed_percent: position("current_pos")?,
+        target_closed_percent: position("target_pos")?,
+        motion,
+        position_control: status
+            .get("pos_control")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    })
+}
+
+fn light_open_percent(status: &Value, error_code: &'static str) -> Result<u8, DriverFailure> {
+    let output = status
+        .get("output")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| DriverFailure::new(DriverFailureKind::InvalidResponse, error_code))?;
+    if !output {
+        // Shelly can report the previous brightness while the output is off.
+        return Ok(0);
+    }
+    parse_percent(
+        status
+            .get("brightness")
+            .ok_or_else(|| DriverFailure::new(DriverFailureKind::InvalidResponse, error_code))?,
+        error_code,
+    )
+}
+
+fn parse_light_observation(
+    component_id: u32,
+    status: &Value,
+) -> Result<BlindObservation, DriverFailure> {
+    validate_component_status_id(status, component_id)?;
+    let current_open = light_open_percent(status, "rpc_invalid_brightness")?;
+    let target_open = match status.get("transition") {
+        None | Some(Value::Null) => current_open,
+        Some(transition) => {
+            let target = transition.get("target").ok_or_else(|| {
+                DriverFailure::new(DriverFailureKind::InvalidResponse, "rpc_invalid_transition")
+            })?;
+            light_open_percent(target, "rpc_invalid_transition")?
+        }
+    };
+    let current_closed = 100 - current_open;
+    let target_closed = 100 - target_open;
+    let motion = match target_open.cmp(&current_open) {
+        std::cmp::Ordering::Greater => BlindMotion::Opening,
+        std::cmp::Ordering::Less => BlindMotion::Closing,
+        std::cmp::Ordering::Equal => BlindMotion::AtTarget,
+    };
+    Ok(BlindObservation {
+        current_closed_percent: Some(current_closed),
+        target_closed_percent: Some(target_closed),
+        motion,
+        position_control: true,
+    })
+}
+
+impl ShellyCoverDriver {
+    pub fn new() -> Self {
+        Self {
+            lan: ShellyLanClient::new(),
+        }
+    }
+
+    /// Build a Shelly provider restricted to the explicitly configured HTTP
+    /// origins. Each origin must use an IP literal and contain no path or auth.
+    pub fn with_allowed_origins<I, S>(origins: I) -> Result<Self, String>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        Ok(Self {
+            lan: ShellyLanClient::with_allowed_origins(origins)?,
+        })
+    }
+}
+
+impl ShellyRgbwPmLightDriver {
+    pub fn new() -> Self {
+        Self {
+            lan: ShellyLanClient::new(),
+        }
+    }
+
+    /// Build a Shelly provider restricted to the explicitly configured HTTP
+    /// origins. Each origin must use an IP literal and contain no path or auth.
+    pub fn with_allowed_origins<I, S>(origins: I) -> Result<Self, String>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        Ok(Self {
+            lan: ShellyLanClient::with_allowed_origins(origins)?,
         })
     }
 }
@@ -380,43 +484,115 @@ impl BlindDriver for ShellyCoverDriver {
     }
 
     fn validate_config(&self, config: &Value) -> Result<(), DriverFailure> {
-        self.parse_config(config).map(|_| ())
+        self.lan.parse_config(config, None).map(|_| ())
     }
 
     async fn observe(&self, config: &Value) -> Result<BlindObservation, DriverFailure> {
-        let (config, base_url) = self.parse_config(config)?;
+        let (component_id, base_url) = self.lan.parse_config(config, None)?;
         let status = self
+            .lan
             .rpc(
                 base_url,
                 "Cover.GetStatus",
-                Self::component_params(&config),
+                component_params(component_id),
                 false,
             )
             .await?;
-        Self::parse_observation(&config, &status)
+        parse_cover_observation(component_id, &status)
     }
 
     async fn execute(&self, config: &Value, command: BlindCommand) -> Result<(), DriverFailure> {
-        let (config, base_url) = self.parse_config(config)?;
+        let (component_id, base_url) = self.lan.parse_config(config, None)?;
         let (method, params) = match command {
-            BlindCommand::Open => ("Cover.Open", Self::component_params(&config)),
-            BlindCommand::Close => ("Cover.Close", Self::component_params(&config)),
-            BlindCommand::Stop => ("Cover.Stop", Self::component_params(&config)),
+            BlindCommand::Open => ("Cover.Open", component_params(component_id)),
+            BlindCommand::Close => ("Cover.Close", component_params(component_id)),
+            BlindCommand::Stop => ("Cover.Stop", component_params(component_id)),
             BlindCommand::SetPosition { closed_percent } if closed_percent <= 100 => (
                 "Cover.GoToPosition",
                 serde_json::json!({
-                    "id": config.component_id,
+                    "id": component_id,
                     "pos": 100 - closed_percent,
                 }),
             ),
             BlindCommand::SetPosition { .. } => {
                 return Err(DriverFailure::new(
-                    DriverFailureKind::InvalidResponse,
+                    DriverFailureKind::NotSent,
                     "invalid_position",
                 ));
             }
         };
-        self.rpc(base_url, method, params, true).await?;
+        self.lan.rpc(base_url, method, params, true).await?;
+        Ok(())
+    }
+}
+
+impl Default for ShellyRgbwPmLightDriver {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait]
+impl BlindDriver for ShellyRgbwPmLightDriver {
+    fn id(&self) -> &'static str {
+        SHELLY_RGBW_PM_LIGHT_DRIVER_ID
+    }
+
+    fn validate_config(&self, config: &Value) -> Result<(), DriverFailure> {
+        self.lan
+            .parse_config(config, Some(SHELLY_RGBW_PM_LIGHT_COMPONENT_COUNT))
+            .map(|_| ())
+    }
+
+    async fn observe(&self, config: &Value) -> Result<BlindObservation, DriverFailure> {
+        let (component_id, base_url) = self
+            .lan
+            .parse_config(config, Some(SHELLY_RGBW_PM_LIGHT_COMPONENT_COUNT))?;
+        let status = self
+            .lan
+            .rpc(
+                base_url,
+                "Light.GetStatus",
+                component_params(component_id),
+                false,
+            )
+            .await?;
+        parse_light_observation(component_id, &status)
+    }
+
+    async fn execute(&self, config: &Value, command: BlindCommand) -> Result<(), DriverFailure> {
+        let (component_id, base_url) = self
+            .lan
+            .parse_config(config, Some(SHELLY_RGBW_PM_LIGHT_COMPONENT_COUNT))?;
+        let (method, params) = match command {
+            BlindCommand::Open => (
+                "Light.Set",
+                serde_json::json!({"id": component_id, "on": true, "brightness": 100}),
+            ),
+            BlindCommand::Close => (
+                "Light.Set",
+                serde_json::json!({"id": component_id, "on": false, "brightness": 0}),
+            ),
+            BlindCommand::Stop => ("Light.DimStop", component_params(component_id)),
+            BlindCommand::SetPosition { closed_percent } if closed_percent <= 100 => {
+                let brightness = 100 - closed_percent;
+                (
+                    "Light.Set",
+                    serde_json::json!({
+                        "id": component_id,
+                        "on": brightness > 0,
+                        "brightness": brightness,
+                    }),
+                )
+            }
+            BlindCommand::SetPosition { .. } => {
+                return Err(DriverFailure::new(
+                    DriverFailureKind::NotSent,
+                    "invalid_position",
+                ));
+            }
+        };
+        self.lan.rpc(base_url, method, params, true).await?;
         Ok(())
     }
 }

@@ -34,6 +34,8 @@ import {
   renderConfirmationPanel,
   renderEmptyState,
   renderAddDeviceEmptyState,
+  renderLanEnrollmentForm,
+  syncLanComponentField,
   renderHomeContent,
   renderDisclosure,
   renderDeviceList,
@@ -120,6 +122,32 @@ test('shared empty states explain demo enrollment and reuse icon actions', () =>
   const normal = parseMarkup(renderAddDeviceEmptyState({demoMode:false, adapterAvailable:false}));
   assert.match(normal.textContent || '', /bluetooth adapter is unavailable/i);
   assert.equal(normal.querySelector('[data-action="refresh"]')?.getAttribute('aria-label'), 'Refresh devices');
+});
+
+test('reusable LAN enrollment form updates component bounds and guidance by driver',()=>{
+ const form=parseMarkup(renderLanEnrollmentForm({
+  drivers:[
+   {id:'shelly_cover',label:'Shelly 2 Cover profile',componentHint:'Use the Cover component ID.',maxComponentId:null},
+   {id:'shelly_rgbw_pm_light',label:'Shelly RGBW PM light profile',componentHint:'Use a Light output from 0 to 3.',maxComponentId:3},
+  ],
+  rooms:['Office'],
+ })).querySelector<HTMLFormElement>('[data-enroll-lan]')!;
+ const driver=form.querySelector<HTMLSelectElement>('[data-lan-driver]')!;
+ const component=form.querySelector<HTMLInputElement>('[data-lan-component-id]')!;
+ const hint=form.querySelector<HTMLElement>('[data-lan-component-hint]')!;
+
+ assert.equal(driver.getAttribute('name'),'driver_id');
+ assert.equal(form.querySelector<HTMLInputElement>('[data-lan-base-url]')?.getAttribute('required')!==null,true);
+ assert.equal(component.getAttribute('max'),null);
+ driver.options[1]!.selected=true;
+ syncLanComponentField(form as HTMLElement);
+ assert.equal(component.getAttribute('max'),'3');
+ assert.equal(hint.textContent,'Use a Light output from 0 to 3.');
+ driver.options[0]!.selected=true;
+ syncLanComponentField(form as HTMLElement);
+ assert.equal(component.getAttribute('max'),null);
+ assert.equal(hint.textContent,'Use the Cover component ID.');
+ assert.match(form.textContent||'',/Office/);
 });
 
 test('home composition puts the demo guidance before the blinds and omits the duplicated hero', () => {

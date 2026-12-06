@@ -722,7 +722,7 @@
       "post": {
         "operationId": "enrollManagedDevice",
         "summary": "Enroll a freshly observed SOMA blind or a configured driver-backed blind",
-        "description": "For SOMA and simulator enrollment, send observed_device_id and label. For a LAN integration, send label, driver_id, and driver_config instead. The built-in shelly_cover driver accepts {\"base_url\":\"http://192.168.1.20\",\"component_id\":0}; base_url must be an IP-literal HTTP(S) origin listed in SOMARIS_LAN_DRIVER_ALLOWED_ORIGINS. The default allowlist is empty, DNS names are rejected, HTTPS certificate verification is enabled, and redirects are not followed. Enrollment probes Cover.GetStatus before saving, allows at most 32 LAN integrations and four concurrent enrollment probes, and rejects duplicate devices. Enrollment configuration must not include credentials. Integrated state is polled with bounded HTTP requests; command acknowledgements do not confirm movement. The service API has no authentication, so keep it on loopback or a trusted network.",
+        "description": "For SOMA and simulator enrollment, send observed_device_id and label. For a LAN integration, send label, driver_id, and driver_config instead. The built-in shelly_cover driver accepts {\"base_url\":\"http://192.168.1.20\",\"component_id\":0}. The shelly_rgbw_pm_light driver accepts the same fields for a Shelly Plus RGBW PM in light profile, with component_id 0-3. base_url must be an IP-literal HTTP(S) origin listed in SOMARIS_LAN_DRIVER_ALLOWED_ORIGINS. The default allowlist is empty, DNS names are rejected, HTTPS certificate verification is enabled, and redirects are not followed. Enrollment probes Cover.GetStatus or Light.GetStatus before saving, allows at most 32 LAN integrations and four concurrent enrollment probes, and rejects duplicate devices. Enrollment configuration must not include credentials. Integrated state is polled with bounded HTTP requests; command acknowledgements do not confirm movement. The service API has no authentication, so keep it on loopback or a trusted network.",
         "requestBody": {
           "required": true,
           "content": {
@@ -3070,7 +3070,7 @@
           },
           "driver_config": {
             "type": "object",
-            "description": "Non-secret provider-specific connection settings. For shelly_cover: base_url (HTTP or HTTPS origin) and component_id (integer).",
+            "description": "Non-secret provider-specific connection settings. For shelly_cover: base_url (HTTP or HTTPS origin) and component_id (integer). For shelly_rgbw_pm_light: the same fields, with component_id from 0 to 3 and the device configured to light profile.",
             "properties": {
               "base_url": {
                 "type": "string",
