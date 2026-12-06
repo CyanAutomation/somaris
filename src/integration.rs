@@ -516,7 +516,7 @@ impl BlindDriver for ShellyCoverDriver {
             ),
             BlindCommand::SetPosition { .. } => {
                 return Err(DriverFailure::new(
-                    DriverFailureKind::InvalidResponse,
+                    DriverFailureKind::NotSent,
                     "invalid_position",
                 ));
             }
@@ -587,7 +587,7 @@ impl BlindDriver for ShellyRgbwPmLightDriver {
             }
             BlindCommand::SetPosition { .. } => {
                 return Err(DriverFailure::new(
-                    DriverFailureKind::InvalidResponse,
+                    DriverFailureKind::NotSent,
                     "invalid_position",
                 ));
             }

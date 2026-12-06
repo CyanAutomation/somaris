@@ -377,17 +377,16 @@ async fn shelly_rgbw_pm_light_maps_blind_commands_to_light_rpc() {
     ] {
         driver.execute(&config, command).await.unwrap();
     }
-    assert!(
-        driver
-            .execute(
-                &config,
-                BlindCommand::SetPosition {
-                    closed_percent: 101
-                }
-            )
-            .await
-            .is_err()
-    );
+    let failure = driver
+        .execute(
+            &config,
+            BlindCommand::SetPosition {
+                closed_percent: 101,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(failure.kind, DriverFailureKind::NotSent);
 
     let requests = requests.lock().unwrap();
     let writes: Vec<_> = requests
@@ -423,6 +422,25 @@ async fn shelly_rgbw_pm_light_maps_blind_commands_to_light_rpc() {
     );
     assert_eq!(writes[5]["method"], "Light.DimStop");
     assert_eq!(writes[5]["params"], json!({"id": 2}));
+    server.abort();
+}
+
+#[tokio::test]
+async fn shelly_cover_position_out_of_range_is_not_sent() {
+    let (base_url, requests, server) = mock_shelly().await;
+    let driver = ShellyCoverDriver::with_allowed_origins([base_url.as_str()]).unwrap();
+    let failure = driver
+        .execute(
+            &json!({"base_url": base_url, "component_id": 1}),
+            BlindCommand::SetPosition {
+                closed_percent: 101,
+            },
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(failure.kind, DriverFailureKind::NotSent);
+    assert!(requests.lock().unwrap().is_empty());
     server.abort();
 }
 
