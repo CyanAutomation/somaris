@@ -793,15 +793,14 @@ test('LAN enrollment posts the reusable Shelly driver configuration and room',as
  assert.match(notices[0]?.message||'',/Office shade.*added/i);
 });
 
-test('LAN enrollment explains when the service rejects the Shelly configuration',async()=>{
+test('LAN enrollment explains when the service rejects a non-private Shelly address',async()=>{
  const {enrollLanBlind}=await import('../app.mjs');
  const notices:Notification[]=[];
  const state:RefreshTarget={notify:item=>notices.push(item)};
- const request:ApiRequest=async()=>{throw Object.assign(new Error('The driver configuration is invalid.'),{code:'invalid_driver_config'});};
+ const request:ApiRequest=async()=>{throw Object.assign(new Error('The configured destination is not permitted by this driver\'s network policy.'),{code:'destination_not_allowed'});};
 
  assert.equal(await enrollLanBlind(state,request,async()=>{},'shelly_cover',{base_url:'http://192.168.1.20',component_id:0},'Study shade'),false);
- assert.match(notices[0]?.message||'',/component ID/);
- assert.match(notices[0]?.message||'',/allowlisted/);
+ assert.match(notices[0]?.message||'',/private LAN IP/);
 });
 
 test('room assignment uses the room API, refreshes managed state, and keeps errors visible',async()=>{

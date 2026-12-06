@@ -5645,7 +5645,14 @@ async fn enroll_integrated_device(
             "The requested blind driver is not registered.",
         );
     };
-    if driver.validate_config(&driver_config).is_err() {
+    if let Err(failure) = driver.validate_config(&driver_config) {
+        if failure.code == "destination_not_allowed" {
+            return error_response(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "destination_not_allowed",
+                "The configured destination is not permitted by this driver's network policy.",
+            );
+        }
         return error_response(
             StatusCode::UNPROCESSABLE_ENTITY,
             "invalid_driver_config",

@@ -585,9 +585,9 @@ async fn set_position_dispatches_through_shelly_rpc_with_inverted_position() {
 }
 
 #[tokio::test]
-async fn shelly_rejects_unallowlisted_origins_before_making_rpc_requests() {
+async fn shelly_rejects_non_private_origins_before_making_rpc_requests() {
     let (base_url, requests, server) = mock_shelly().await;
-    let driver = ShellyCoverDriver::with_allowed_origins(std::iter::empty::<&str>()).unwrap();
+    let driver = ShellyCoverDriver::new();
     let app = router(AppState::new().with_blind_driver(Arc::new(driver)));
     let (status, body) = request(
         &app,
@@ -606,6 +606,7 @@ async fn shelly_rejects_unallowlisted_origins_before_making_rpc_requests() {
     .await;
 
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body:?}");
+    assert_eq!(body.unwrap()["error"]["code"], "destination_not_allowed");
     assert!(requests.lock().unwrap().is_empty());
     server.abort();
 }

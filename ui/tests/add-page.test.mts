@@ -19,7 +19,8 @@ test('add page offers manual LAN enrollment for both built-in Shelly drivers',()
  assert.match(page,/Shelly Plus RGBW PM/);
  assert.match(page,/name="base_url"/);
  assert.match(page,/name="component_id"/);
- assert.match(page,/SOMARIS_LAN_DRIVER_ALLOWED_ORIGINS/);
+ assert.match(page,/private LAN IP/);
+ assert.doesNotMatch(page,/SOMARIS_LAN_DRIVER_ALLOWED_ORIGINS/);
  assert.match(page,/Living Room/);
 });
 
