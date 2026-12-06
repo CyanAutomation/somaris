@@ -72,6 +72,8 @@ The `shelly_rgbw_pm_light` driver supports the Shelly Plus RGBW PM in its `light
 }
 ```
 
+The **Add a blind** screen also supports manual LAN enrollment for both built-in Shelly drivers. Choose the Shelly profile, enter its IP origin and component ID, then give the blind a display name and optional room. The service probes the endpoint during enrollment; the IP origin must already be included in `SOMARIS_LAN_DRIVER_ALLOWED_ORIGINS`.
+
 Set the Shelly device to `light` profile before enrollment. The driver probes `Light.GetStatus`, controls the output with `Light.Set`, and uses `Light.DimStop` for Stop. Brightness is percent open: 0% or output off is closed, and 100% is open; Somaris reports the inverse percent-closed value. The driver uses the same allowlist, enrollment limits, polling cache, command queue, and failure handling as `shelly_cover`.
 
 Set `SOMARIS_LAN_DRIVER_ALLOWED_ORIGINS` to a comma-separated list of exact origins the service may contact, for example `http://192.168.1.20,https://192.168.1.21`. `base_url` must be an IP-literal HTTP(S) origin on that allowlist; hostnames, paths, credentials, redirects, and unlisted origins are rejected. An empty or invalid allowlist disables Shelly enrollment. HTTPS certificate verification remains enabled. The service allows up to 32 enrolled LAN devices and at most four concurrent enrollment probes.

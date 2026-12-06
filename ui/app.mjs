@@ -1,7 +1,8 @@
-import { escapeHtml, renderBlindActions, renderBlindCard, renderBlindStatus, renderIcon, renderButton, renderIconButton, renderLinkButton, renderDismissButton, renderDemoBanner, renderRoomGroup, renderRoomSection, renderRoomCollection, renderRoomPicker, roomFromChoice, renderServiceSummary, renderIconLinkButton, renderDestructiveButton, renderConfirmationPanel, renderDeviceList, renderChoiceField, renderTopbarActions, DISPLAY_MODE_OPTIONS, renderHomeSupportingSections, renderBatchControls, renderPanelNotice, renderInfoGrid, renderBatteryReading, renderRelativeTime, relativeTimeLabel, renderActivitySection, renderBackButton, renderMotorSpeedControl, renderCalibrationControls, renderEmptyState, renderHomeContent, renderPageHeader, renderDisclosure, renderMobileTabs, renderSnackbar, renderSnackbarRegion, } from './components.mjs';
+import { escapeHtml, renderBlindActions, renderBlindCard, renderBlindStatus, renderIcon, renderButton, renderIconButton, renderLinkButton, renderDismissButton, renderDemoBanner, renderRoomGroup, renderRoomSection, renderRoomCollection, renderRoomPicker, roomFromChoice, renderServiceSummary, renderIconLinkButton, renderDestructiveButton, renderConfirmationPanel, renderDeviceList, renderChoiceField, renderTopbarActions, DISPLAY_MODE_OPTIONS, renderHomeSupportingSections, syncLanComponentField, renderBatchControls, renderPanelNotice, renderInfoGrid, renderBatteryReading, renderRelativeTime, relativeTimeLabel, renderActivitySection, renderBackButton, renderMotorSpeedControl, renderCalibrationControls, renderEmptyState, renderHomeContent, renderPageHeader, renderDisclosure, renderMobileTabs, renderSnackbar, renderSnackbarRegion, } from './components.mjs';
 import { UI_PAGE_SIZE, windowPage, renderLoadMore } from './pagination.mjs';
 import { changeAdministratorPassphrase, passphraseConfirmationError, passphraseLengthError } from './admin-auth.mjs';
 import { createLazyModule } from './lazy-module.mjs';
+import { SHELLY_LAN_DRIVERS, parseShellyOrigin, validateShellyComponentId } from './lan-enrollment.mjs';
 import { SnackbarQueue } from './snackbar.mjs';
 import { mountClock } from './clock.mjs';
 export { escapeHtml };
@@ -1219,11 +1220,8 @@ export async function handleCommandPollFailure(target, id, token, error, refresh
     onChange();
     return true;
 }
-export async function enrollBlind(target, request, refreshData, observedDeviceId, label, room) {
+async function submitEnrollmentRequest(target, request, refreshData, body, label) {
     try {
-        const body = { observed_device_id: observedDeviceId, label };
-        if (room !== undefined)
-            body.room = room;
         await request('/api/control/v1/devices', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(body),
@@ -1239,7 +1237,9 @@ export async function enrollBlind(target, request, refreshData, observedDeviceId
         const failure = apiError(error);
         const message = failure.code === 'simulator_limit_reached'
             ? 'Could not add simulator: You can add up to two simulators. Remove one from your managed blinds before adding another.'
-            : `Could not add blind: ${failure.message.replace(/[.!?]+$/, "")}. Refresh and check the list before retrying.`;
+            : failure.code === 'invalid_driver_config'
+                ? `Could not add blind: Check the component ID and confirm the Shelly IP origin is allowlisted by the Somaris service. ${failure.message.replace(/[.!?]+$/, "")}. Refresh and check the list before retrying.`
+                : `Could not add blind: ${failure.message.replace(/[.!?]+$/, "")}. Refresh and check the list before retrying.`;
         notifyTarget(target, { message, tone: 'error' });
         return false;
     }
@@ -1251,6 +1251,18 @@ export async function enrollBlind(target, request, refreshData, observedDeviceId
     }
     notifyTarget(target, { message: `${label} added.`, tone: 'success' });
     return true;
+}
+export async function enrollBlind(target, request, refreshData, observedDeviceId, label, room) {
+    const body = { observed_device_id: observedDeviceId, label };
+    if (room !== undefined)
+        body.room = room;
+    return submitEnrollmentRequest(target, request, refreshData, body, label);
+}
+export async function enrollLanBlind(target, request, refreshData, driverId, driverConfig, label, room) {
+    const body = { label, driver_id: driverId, driver_config: driverConfig };
+    if (room !== undefined)
+        body.room = room;
+    return submitEnrollmentRequest(target, request, refreshData, body, label);
 }
 async function executeRoomMutation(target, request, refreshData, path, method, body, successMessage) {
     try {
@@ -2019,6 +2031,57 @@ async function submitEnrollmentForm(form) {
         location.hash = 'home';
     render();
 }
+async function submitLanEnrollmentForm(form) {
+    const driverValue = form.querySelector('[data-lan-driver]')?.value || '';
+    const driver = SHELLY_LAN_DRIVERS.find(option => option.id === driverValue);
+    const baseUrlInput = form.querySelector('[data-lan-base-url]');
+    const componentInput = form.querySelector('[data-lan-component-id]');
+    const labelInput = form.querySelector('[data-display-name]');
+    if (!driver || !baseUrlInput || !componentInput || !labelInput)
+        return;
+    const values = new FormData(form);
+    const label = String(values.get('label') || '').trim();
+    const labelError = form.querySelector('[data-lan-label-error]');
+    const labelValidation = validateDisplayName(label);
+    updateFieldError(labelInput, labelError, labelValidation);
+    if (labelValidation) {
+        labelInput.focus();
+        return;
+    }
+    const parsedOrigin = parseShellyOrigin(baseUrlInput.value);
+    const baseUrlError = form.querySelector('[data-lan-base-url-error]');
+    updateFieldError(baseUrlInput, baseUrlError, parsedOrigin.error || '');
+    if (parsedOrigin.error || !parsedOrigin.origin) {
+        baseUrlInput.focus();
+        return;
+    }
+    const componentValidation = validateShellyComponentId(driver.id, componentInput.value);
+    const componentError = form.querySelector('[data-lan-component-id-error]');
+    updateFieldError(componentInput, componentError, componentValidation);
+    if (componentValidation) {
+        componentInput.focus();
+        return;
+    }
+    const roomValue = roomValueFromForm(form);
+    showRoomValueError(form, roomValue.error);
+    if (roomValue.error) {
+        const input = form.querySelector('[data-room-custom-input]');
+        const select = form.querySelector('[data-room-choice]');
+        (select?.value === 'custom' ? input : select)?.focus();
+        return;
+    }
+    const button = form.querySelector('button[type="submit"]');
+    if (button) {
+        button.disabled = true;
+        button.innerHTML = renderIcon('spinner');
+        button.setAttribute('aria-label', `Adding ${label}`);
+        button.title = `Adding ${label}`;
+    }
+    const added = await enrollLanBlind(state, api, () => refreshService(state, api), driver.id, { base_url: parsedOrigin.origin, component_id: Number(componentInput.value) }, label, roomValue.room);
+    if (added)
+        location.hash = 'home';
+    render();
+}
 function roomValueFromForm(form) {
     const data = new FormData(form);
     const choice = String(data.get('room_choice') || 'unassigned');
@@ -2171,6 +2234,11 @@ async function handleFormSubmit(event) {
     if (form.matches('[data-room-rename]')) {
         event.preventDefault();
         await submitRoomRenameForm(form);
+        return;
+    }
+    if (form.matches('[data-enroll-lan]')) {
+        event.preventDefault();
+        await submitLanEnrollmentForm(form);
         return;
     }
     if (!form.matches('[data-enroll]'))
@@ -2562,6 +2630,13 @@ if (app) {
             previewPosition(id, Number(range.value));
         });
         app.addEventListener('change', (event) => {
+            const lanDriver = closestHtmlElement(event.target, '[data-lan-driver]');
+            if (lanDriver instanceof HTMLSelectElement) {
+                const form = lanDriver.closest('[data-enroll-lan]');
+                if (form)
+                    syncLanComponentField(form);
+                return;
+            }
             const mobileBlindPicker = closestHtmlElement(event.target, '[data-mobile-blind-picker]');
             if (mobileBlindPicker instanceof HTMLSelectElement) {
                 selectedMobileBlindId = mobileBlindPicker.value;

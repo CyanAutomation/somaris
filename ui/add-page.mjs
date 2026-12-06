@@ -1,10 +1,11 @@
-import { renderAddDeviceEmptyState, renderBackButton, renderButton, renderPageHeader, renderRoomPicker } from './components.mjs';
+import { renderAddDeviceEmptyState, renderBackButton, renderButton, renderLanEnrollmentForm, renderPageHeader, renderRoomPicker } from './components.mjs';
 import { escapeHtml } from './escape.mjs';
+import { SHELLY_LAN_DRIVERS } from './lan-enrollment.mjs';
 import { windowPage, renderLoadMore } from './pagination.mjs';
 export function renderAddDevicePage({ observations, managed, rooms, demoMode, adapterAvailable, visibleCount, now = Date.now(), }) {
     const intro = demoMode
         ? 'This demo lists simulated blinds only; Bluetooth discovery is unavailable here.'
-        : 'Choose a recently discovered blind to make it available for control.';
+        : 'Add a nearby Bluetooth blind or connect a supported Shelly controller over your LAN.';
     const enrolled = new Set(managed.map(device => `${device.enrollment.logical_id}\u0000${!!device.enrollment.is_simulated}`));
     const available = observations.filter(observation => !enrolled.has(`${observation.logical_id}\u0000${!!observation.is_simulated}`));
     const page = windowPage(available, visibleCount);
@@ -23,7 +24,8 @@ export function renderAddDevicePage({ observations, managed, rooms, demoMode, ad
         : demoMode
             ? renderAddDeviceEmptyState({ demoMode: true, adapterAvailable: false })
             : `<div class="section-heading"><h2>Nearby devices</h2><span class="count">0 found</span></div>${renderAddDeviceEmptyState({ demoMode: false, adapterAvailable })}`;
-    return `${renderPageHeader({ title: 'Add a blind', description: intro, backMarkup: renderBackButton() })}${nearby}`;
+    const lanEnrollment = demoMode ? '' : renderLanEnrollmentForm({ drivers: SHELLY_LAN_DRIVERS, rooms });
+    return `${renderPageHeader({ title: 'Add a blind', description: intro, backMarkup: renderBackButton() })}${nearby}${lanEnrollment}`;
 }
 function relativeAt(date, now) {
     if (!date)

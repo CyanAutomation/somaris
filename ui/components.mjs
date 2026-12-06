@@ -402,6 +402,29 @@ export function renderRoomPicker({ id, rooms, selectedRoom = null }) {
     const customId = `${id}-custom`;
     return `<div class="room-picker"><label class="field" for="${escapeHtml(id)}">Room<select id="${escapeHtml(id)}" name="room_choice" data-room-choice aria-label="Room" aria-describedby="${escapeHtml(id)}-error"><option value="unassigned"${selectedValue === 'unassigned' ? ' selected' : ''}>Unassigned</option>${optionMarkup}<option value="custom">Create a room…</option></select></label><div class="room-picker__custom-field" data-room-custom-field hidden><label class="field" for="${escapeHtml(customId)}">New room name<input id="${escapeHtml(customId)}" name="room_custom" maxlength="40" autocomplete="off" placeholder="e.g. Living Room" data-room-custom-input aria-invalid="false" aria-describedby="${escapeHtml(customId)}-error"></label><span id="${escapeHtml(customId)}-error" class="field-error" data-room-error hidden role="alert"></span></div><span id="${escapeHtml(id)}-error" class="field-error" data-room-choice-error hidden role="alert"></span></div>`;
 }
+export function renderLanEnrollmentForm({ drivers, rooms }) {
+    const firstDriver = drivers[0];
+    if (!firstDriver)
+        return '';
+    const driverOptions = drivers.map((driver, index) => `<option value="${escapeHtml(driver.id)}" data-component-hint="${escapeHtml(driver.componentHint)}" data-component-max="${driver.maxComponentId ?? ''}"${index === 0 ? ' selected' : ''}>${escapeHtml(driver.label)}</option>`).join('');
+    const componentMax = firstDriver.maxComponentId === null ? '' : ` max="${firstDriver.maxComponentId}"`;
+    return `<section class="panel lan-enrollment"><h2>Add a Shelly blind</h2><p class="message">Shelly controllers do not appear in Bluetooth discovery. Add one by its LAN address. Its IP origin must be included in the Somaris service’s <code>SOMARIS_LAN_DRIVER_ALLOWED_ORIGINS</code> setting.</p><form class="lan-enrollment__form" data-enroll-lan novalidate><label class="field" for="lan-driver-id"><span>Shelly model</span><select id="lan-driver-id" name="driver_id" data-lan-driver required>${driverOptions}</select></label><label class="field" for="lan-base-url"><span>Device IP origin</span><input id="lan-base-url" type="url" name="base_url" inputmode="url" autocomplete="url" required placeholder="http://192.168.1.20" data-lan-base-url aria-invalid="false" aria-describedby="lan-base-url-hint lan-base-url-error"><span id="lan-base-url-hint" class="field-hint">Enter a bare HTTP(S) IP address that is allowlisted by the Somaris service.</span><span id="lan-base-url-error" class="field-error" data-lan-base-url-error hidden role="alert"></span></label><label class="field" for="lan-component-id"><span>Component ID</span><input id="lan-component-id" type="number" name="component_id" min="0"${componentMax} step="1" value="0" required data-lan-component-id aria-invalid="false" aria-describedby="lan-component-id-hint lan-component-id-error"><span id="lan-component-id-hint" class="field-hint" data-lan-component-hint>${escapeHtml(firstDriver.componentHint)}</span><span id="lan-component-id-error" class="field-error" data-lan-component-id-error hidden role="alert"></span></label><label class="field" for="lan-display-name"><span>Display name</span><input id="lan-display-name" type="text" name="label" maxlength="64" required data-display-name aria-invalid="false" aria-describedby="lan-display-name-error"><span id="lan-display-name-error" class="field-error" data-lan-label-error hidden role="alert"></span></label>${renderRoomPicker({ id: 'lan-room-choice', rooms })}<div class="lan-enrollment__actions">${renderButton({ label: 'Add Shelly blind', type: 'submit', icon: 'add', variant: 'secondary' })}</div></form></section>`;
+}
+export function syncLanComponentField(form) {
+    const driverSelect = form.querySelector('[data-lan-driver]');
+    const componentInput = form.querySelector('[data-lan-component-id]');
+    const hint = form.querySelector('[data-lan-component-hint]');
+    const selected = driverSelect ? Array.from(driverSelect.options).find(option => option.selected) : undefined;
+    if (!componentInput || !selected)
+        return;
+    const max = selected.dataset.componentMax;
+    if (max)
+        componentInput.setAttribute('max', max);
+    else
+        componentInput.removeAttribute('max');
+    if (hint)
+        hint.textContent = selected.dataset.componentHint || '';
+}
 export function renderPositionPreset({ deviceId, blindLabel, position, selectedPosition, disabled = false }) {
     const label = `Move ${blindLabel} to ${position}% open`;
     const encodedId = encodeURIComponent(deviceId);

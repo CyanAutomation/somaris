@@ -64,7 +64,8 @@ test('service worker reloads only after a user-requested waiting worker activati
 
 test('static app changes advance the offline shell cache version',()=>{
  const worker=readFileSync(new URL('../sw.js',import.meta.url),'utf8');
- assert.match(worker,/const CACHE_NAME = 'somaris-shell-v5'/);
+ assert.match(worker,/const CACHE_NAME = 'somaris-shell-v6'/);
+ assert.match(worker,/\/ui\/lan-enrollment\.mjs/);
 });
 
 test('availability and relative timestamps use plain language',()=>{
@@ -768,6 +769,39 @@ test('enrollment errors notify in context and successful enrollment reports comp
  assert.match(notices[0].message,/Device is no longer fresh/);
  assert.equal(notices[1].tone,'success');
  assert.match(notices[1].message,/Hallway.*added/i);
+});
+
+test('LAN enrollment posts the reusable Shelly driver configuration and room',async()=>{
+ const {enrollLanBlind}=await import('../app.mjs');
+ const notices:Notification[]=[];
+ const state:RefreshTarget={notify:item=>notices.push(item)};
+ const calls:Array<[string,RequestInit|undefined]>=[];
+ let refreshed=0;
+ const request:ApiRequest=async(path,options)=>{calls.push([path,options]);return {};};
+ const config={base_url:'http://192.168.1.20',component_id:2};
+
+ assert.equal(await enrollLanBlind(state,request,async()=>{refreshed++;},'shelly_rgbw_pm_light',config,'Office shade','Office'),true);
+ assert.equal(calls[0]?.[0],'/api/control/v1/devices');
+ assert.equal(calls[0]?.[1]?.method,'POST');
+ assert.deepEqual(requestBody(calls[0]?.[1]),{
+  label:'Office shade',
+  driver_id:'shelly_rgbw_pm_light',
+  driver_config:config,
+  room:'Office',
+ });
+ assert.equal(refreshed,1);
+ assert.match(notices[0]?.message||'',/Office shade.*added/i);
+});
+
+test('LAN enrollment explains when the service rejects the Shelly configuration',async()=>{
+ const {enrollLanBlind}=await import('../app.mjs');
+ const notices:Notification[]=[];
+ const state:RefreshTarget={notify:item=>notices.push(item)};
+ const request:ApiRequest=async()=>{throw Object.assign(new Error('The driver configuration is invalid.'),{code:'invalid_driver_config'});};
+
+ assert.equal(await enrollLanBlind(state,request,async()=>{},'shelly_cover',{base_url:'http://192.168.1.20',component_id:0},'Study shade'),false);
+ assert.match(notices[0]?.message||'',/component ID/);
+ assert.match(notices[0]?.message||'',/allowlisted/);
 });
 
 test('room assignment uses the room API, refreshes managed state, and keeps errors visible',async()=>{
