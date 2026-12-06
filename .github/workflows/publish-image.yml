@@ -94,8 +94,8 @@ jobs:
       - name: Audit npm dependencies
         run: npm audit --audit-level=high
 
-      - name: Install Chromium for panel layout tests
-        run: npx playwright install --with-deps chromium
+      - name: Install Chromium and WebKit for dashboard layout tests
+        run: npx playwright install --with-deps chromium webkit
 
       - name: Type-check and test UI
         run: npm run check:ui
