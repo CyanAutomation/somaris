@@ -91,6 +91,7 @@ for (const [width,height] of [[375,667],[320,568],[375,500]]) {
   test(`WebKit: ${width}×${height} phone can reach presets and Details without losing its tabs`, async () => {
     const page = await openDashboard(ios,'iPhone SE',width,height);
     try {
+      assert.equal(await page.locator('html').getAttribute('data-display-mode'),'mobile', 'short phones should use the mobile layout');
       await assertFitsHorizontally(page);
       const homeTab=page.getByRole('link',{name:'Blinds',exact:true});
       const card = page.locator('[data-device-card]').first();
@@ -100,7 +101,8 @@ for (const [width,height] of [[375,667],[320,568],[375,500]]) {
         await control.evaluate(element=>{
           // Never scroll an overflow:hidden container programmatically: a
           // person would not be able to perform that scroll on a phone.
-          const area=element.closest('.device-list--mobile') as HTMLElement;
+          const area=element.closest<HTMLElement>('.device-list--mobile');
+          if(!area)return;
           const rect=element.getBoundingClientRect();
           const bounds=area.getBoundingClientRect();
           if(rect.bottom>bounds.bottom&&['auto','scroll'].includes(getComputedStyle(area).overflowY)) {
