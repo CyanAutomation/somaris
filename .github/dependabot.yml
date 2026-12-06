@@ -4,6 +4,21 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    groups:
+      codeql-routine:
+        applies-to: version-updates
+        patterns:
+          - "github/codeql-action"
+          - "github/codeql-action/*"
+        update-types: [minor, patch]
+      actions-routine:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "github/codeql-action"
+          - "github/codeql-action/*"
+        update-types: [minor, patch]
   - package-ecosystem: cargo
     directory: /
     schedule:
@@ -12,6 +27,15 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    groups:
+      npm-dev-routine:
+        applies-to: version-updates
+        dependency-type: development
+        update-types: [minor, patch]
+      npm-prod-routine:
+        applies-to: version-updates
+        dependency-type: production
+        update-types: [minor, patch]
   - package-ecosystem: docker
     directory: /
     schedule:
