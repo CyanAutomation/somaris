@@ -431,13 +431,13 @@ test('managed device cards preserve targets, status details, and panel safety st
  }];
  const regular=renderManagedDeviceCard(device,dashboard,false,now);
  assert.match(regular,/Study shade/);
- assert.match(regular,/Drag the blind to set position/);
+ assert.match(regular,/Drag to set position/);
  assert.match(regular,/blind-state__label">Closing/);
  assert.match(regular,/data-position-preset="blind-1:50"/);
  assert.match(regular,/data-icon="battery"/);
  assert.match(regular,/>~80%<\/span>/);
  assert.doesNotMatch(regular,/Last heard from/);
- assert.doesNotMatch(renderManagedDeviceCard(secondDevice,dashboard,false,now),/Drag the blind to set position/);
+ assert.doesNotMatch(renderManagedDeviceCard(secondDevice,dashboard,false,now),/Drag to set position/);
 
  dashboard.commands['blind-1']={status:'connecting'};
  const connecting=renderManagedDeviceCard(device,dashboard,false,now);

@@ -10,6 +10,7 @@ import {
   renderBlindCard,
   renderCalibrationControls,
   renderBlindStatus,
+  renderPositionReadout,
   renderPanelNotice,
   renderMotorSpeedControl,
   renderBadge,
@@ -104,6 +105,13 @@ test('blind status renders the state and percentage-open progress', () => {
   assert.match(renderBlindStatus({positionPercent:50,movementStatus:'stopping'}), /Stopping/);
 });
 
+test('position readout pairs the last reported and target percentages during movement',()=>{
+ const root=parseMarkup(renderPositionReadout({currentClosedPercent:25,targetClosedPercent:60}));
+ assert.deepEqual([...root.querySelectorAll('.position-readout__value')].map(value=>value.textContent),['75% open','40% open']);
+ assert.deepEqual([...root.querySelectorAll('.position-readout__label')].map(value=>value.textContent),['Last reported','Target']);
+ assert.equal(renderPositionReadout({currentClosedPercent:50,targetClosedPercent:50}),'');
+});
+
 test('shared empty states explain demo enrollment and reuse icon actions', () => {
   const empty = parseMarkup(renderEmptyState({
     title:'No blinds yet', description:'Add a nearby blind.', icon:'home',
@@ -177,12 +185,17 @@ test('icon-only blind actions have named controls, visible glyphs and disabled s
 
 test('movement cooldown disables Open and Close while leaving Stop available', () => {
   const controls = renderBlindActions({
-    deviceId:'blind-1', blindLabel:'Bedroom Left', movementDisabled:true,
+    deviceId:'blind-1', blindLabel:'Bedroom Left', movementDisabled:true,disabledReason:'Movement is paused while Bluetooth cools down.',
   });
   assert.match(controls, /data-action="command:open:blind-1"[^>]*disabled/);
   assert.match(controls, /data-action="command:close:blind-1"[^>]*disabled/);
   assert.match(controls, /data-action="command:stop:blind-1"[^>]*>/);
   assert.doesNotMatch(controls, /data-action="command:stop:blind-1"[^>]*disabled/);
+  const root=parseMarkup(controls);
+  const open=root.querySelector('[data-action="command:open:blind-1"]');
+  const reasonId=open?.getAttribute('aria-describedby');
+  assert.ok(reasonId);
+  assert.match(root.querySelector(`#${reasonId}`)?.textContent||'',/paused while bluetooth cools down/i);
 });
 
 test('fully open or closed blinds mute the redundant action and emphasize the next action', () => {
@@ -271,7 +284,7 @@ test('direct blind graphic is a keyboard accessible percent-open slider with a d
   assert.match(regular, /class="blind-art[^\"]*"[^>]*role="slider"/);
   assert.match(regular, /aria-valuemin="0" aria-valuemax="100" aria-valuenow="58"/);
   assert.match(regular, /aria-label="Blind position for Hallway, percent open"/);
-  assert.match(regular, /Drag the blind to set position/);
+  assert.match(regular, /Drag to set position/);
 
   const panel = renderBlindCard({
     id:'blind-1', label:'Hallway', availabilityLabel:'Online', availabilityStatus:'ready',
@@ -664,12 +677,15 @@ test('all-blinds batch controls are reusable, accessible, and disabled while una
   }
 });
 
-test('closing all blinds asks for confirmation before sending commands',()=>{
-  const controls=parseMarkup(renderBatchControls({blindCount:3,eligibleCount:2,confirmingClose:true}));
-  assert.equal(controls.querySelector('[data-action="batch:close"]'),null);
-  assert.equal(controls.querySelector('[data-action="batch-close-confirm"]')?.textContent?.trim(),'Close all');
-  assert.equal(controls.querySelector('[data-action="batch-close-cancel"]')?.textContent?.trim(),'Cancel');
-  assert.match(controls.querySelector('.confirmation-copy p')?.textContent||'',/all 2 ready blinds/i);
+test('whole-home Open and Close both require confirmation before sending commands',()=>{
+  for(const [action,label,actionId] of [['open','Open all','batch-open-confirm'],['close','Close all','batch-close-confirm']] as const){
+   const controls=parseMarkup(renderBatchControls({blindCount:3,eligibleCount:2,confirmingAction:action}));
+   assert.equal(controls.querySelector(`[data-action="batch:${action}"]`),null);
+   assert.equal(controls.querySelector(`[data-action="${actionId}"]`)?.textContent?.trim(),label);
+   assert.equal(controls.querySelector('[data-action="batch-action-cancel"]')?.textContent?.trim(),'Cancel');
+   assert.match(controls.querySelector('.confirmation-copy p')?.textContent||'',/all 2 ready blinds/i);
+   assert.equal(controls.querySelector(`[data-action="${actionId}"]`)?.classList.contains(action==='open'?'primary':'danger'),true);
+  }
 });
 
 test('batch feedback distinguishes progress, acknowledgements, failures, and skipped blinds', () => {
@@ -794,6 +810,7 @@ test('settings page reuses the icon-only back control and retains service diagno
  assert.equal(page.querySelector('[data-display-preference] option[selected]')?.getAttribute('value'),'panel');
  assert.equal(page.querySelector('[data-setting="simulator_enabled"] .setting-value')?.textContent,'On');
  assert.match(page.querySelector('[data-setting="simulator_enabled"]')?.textContent||'',/SOMARIS_SIMULATOR/);
+ assert.match(page.querySelector('#settings-service')?.textContent||'',/self-hosted service settings are unavailable in the hosted demo/i);
  assert.match(page.querySelector('.settings-advanced')?.textContent||'',/Adapter concurrency/);
   assert.equal(page.querySelector('.settings-section-nav')?.getAttribute('aria-label'),'Settings sections');
   assert.deepEqual([...page.querySelectorAll('.settings-section-nav a')].map(link=>link.getAttribute('href')),
@@ -909,18 +926,22 @@ test('shared control tokens replace invalid slider CSS and panel size patches',(
 test('topbar reuses named icon controls for settings, theme, reset, and refresh', () => {
   const panel = renderTopbarActions({blindCount:3, panelMode:true, demoMode:true});
   assert.match(panel, /class="topbar-device-count">3 blinds<\/span>/);
-  assert.match(panel, /data-action="add"[^>]*aria-label="Add a blind"/);
-  assert.match(panel, /data-icon="add"/);
+  assert.doesNotMatch(panel,/data-action="add"/);
+  assert.match(panel,/Demo/);
   assert.doesNotMatch(panel, /layout-mode-toggle|layout-cycle/);
   assert.match(panel, /id="theme-toggle"/);
   assert.doesNotMatch(panel, /id="layout-menu"|id="theme-menu"|More themes/);
   assert.match(panel, /data-action="refresh"[^>]*aria-label="Refresh"/);
   assert.match(panel, /data-icon="refresh"/);
-  assert.match(panel, />Add a blind<\/span>/);
+  assert.doesNotMatch(panel,/>Add a blind<\/span>/);
   assert.match(panel, />Refresh<\/span>/);
   assert.match(panel, /data-action="demo-reset"[^>]*aria-label="Reset demo"/);
   const regular=renderTopbarActions({panelMode:false});
   assert.match(regular, /data-action="settings"[^>]*aria-label="Settings"/);
+  const mobile=renderTopbarActions({mobileMode:true});
+  assert.doesNotMatch(mobile,/data-action="settings"/);
+  assert.match(mobile,/data-action="add"/);
+  assert.doesNotMatch(renderTopbarActions({mobileMode:true,demoMode:true}),/data-action="add"/);
 
   const regularWithManyBlinds=renderTopbarActions({blindCount:3,panelMode:false});
   assert.doesNotMatch(regularWithManyBlinds, /topbar-device-count/);
@@ -937,6 +958,28 @@ test('panel topbar keeps an accessible icon-only demo reset button when the bann
   assert.equal(reset.textContent,'');
   assert.equal(reset.querySelector('svg')?.getAttribute('data-icon'),'reset');
   assert.equal(reset.getAttribute('title'),'Reset demo');
+});
+
+test('compact cards identify demo and hardware sources',()=>{
+ for(const [isSimulated,label] of [[true,'Demo'],[false,'Hardware']] as const){
+  const root=parseMarkup(renderBlindCard({
+   id:'blind-1',label:'Hallway',isSimulated,availabilityLabel:'Online',positionPercent:50,movementStatus:'at_target',panelMode:true,
+   controlsMarkup:renderBlindActions({deviceId:'blind-1',blindLabel:'Hallway',panelMode:true}),
+  }));
+  assert.equal(root.querySelector('.card-source')?.textContent,label);
+ }
+});
+
+test('desktop overview keeps movement actions visible and expands the full position slider',()=>{
+ const card=parseMarkup(renderBlindCard({
+  id:'blind-1',label:'Hallway',availabilityLabel:'Online',positionPercent:50,targetPositionPercent:30,movementStatus:'closing',supportsPosition:true,desktopOverview:true,
+  controlsMarkup:renderBlindActions({deviceId:'blind-1',blindLabel:'Hallway',supportsPosition:true,positionClosedPercent:30,positionDisclosure:true}),
+ }));
+ assert.ok(card.querySelector('[data-action="command:open:blind-1"]'));
+ assert.ok(card.querySelector('[data-action="command:stop:blind-1"]'));
+ assert.ok(card.querySelector('[data-action="command:close:blind-1"]'));
+ assert.equal(card.querySelector('.position-disclosure input[type="range"]')?.closest('details')?.querySelector('summary')?.textContent?.includes('Set position'),true);
+ assert.deepEqual([...card.querySelectorAll('.position-readout__value')].map(value=>value.textContent),['50% open','70% open']);
 });
 
 test('room-aware cards show their room label inside their own room section', () => {

@@ -27,10 +27,10 @@ export function renderSettingsPage({ themePreference, displayPreference, demoMod
     const notUsedMarkup = demoMode ? renderInfoGrid(notUsed) : '';
     const simulatorMarkup = demoMode ? '' : renderSimulatorControls(simulators);
     const settingsMarkup = serverSettingsError
-        ? `<section id="settings-service" class="panel settings-service-config"><h2>Service configuration</h2><p class="message warn" role="alert">${escapeHtml(serverSettingsError)}</p></section>`
+        ? `<section id="settings-service" class="panel settings-service-config"><h2>${demoMode ? 'Self-hosted service settings' : 'Service configuration'}</h2>${demoMode ? '<p class="notice">Unavailable in the hosted demo. These service settings require a self-hosted Somaris service.</p>' : ''}<p class="message warn" role="alert">${escapeHtml(serverSettingsError)}</p></section>`
         : serverSettings
             ? renderServiceSettings(serverSettings, demoMode, adminAuth, adminAuthError)
-            : '<section id="settings-service" class="panel settings-service-config"><h2>Service configuration</h2><p class="subtle" role="status">Loading service settings…</p></section>';
+            : `<section id="settings-service" class="panel settings-service-config"><h2>${demoMode ? 'Self-hosted service settings' : 'Service configuration'}</h2>${demoMode ? '<p class="notice">Unavailable in the hosted demo. These settings are available with a self-hosted Somaris service.</p>' : ''}<p class="subtle" role="status">Loading service settings…</p></section>`;
     const sectionNavigation = renderSectionNavigation({
         label: 'Settings sections',
         className: 'settings-section-nav',
@@ -75,11 +75,11 @@ function renderServiceSettings(settings, demoMode, adminAuth, adminAuthError) {
     const authPanel = renderAdminAuth(demoMode, adminAuth, adminAuthError, authenticated);
     const saveForm = `<form data-service-settings><div class="settings-rows">${rows.slice(0, 5).map(renderRow).join('')}</div><h3>Advanced</h3><div class="settings-rows settings-advanced">${rows.slice(5).map(renderRow).join('')}</div><div class="settings-actions"><button class="button" type="submit"${!authenticated || demoMode ? ' disabled' : ''}>Save service settings</button>${authenticated && !demoMode ? '<button class="button secondary" type="button" data-action="settings-reset">Reset service settings</button><button class="button secondary" type="button" data-action="service-restart">Restart service</button>' : ''}</div></form>`;
     const content = demoMode
-        ? `<p class="notice">Service settings are read-only in demo mode.</p><div class="settings-rows">${rows.slice(0, 5).map(renderRow).join('')}</div><h3>Advanced</h3><div class="settings-rows settings-advanced">${rows.slice(5).map(renderRow).join('')}</div>`
+        ? `<p class="notice">Self-hosted service settings are unavailable in the hosted demo. Values below are reference only and cannot be changed here.</p><div class="settings-rows">${rows.slice(0, 5).map(renderRow).join('')}</div><h3>Advanced</h3><div class="settings-rows settings-advanced">${rows.slice(5).map(renderRow).join('')}</div>`
         : `${authPanel}${saveForm}`;
     const pending = settings.pending_restart.length
         ? `<p class="message warn">Restart required for: ${escapeHtml(settings.pending_restart.join(', '))}.</p>` : '';
-    return `<section id="settings-service" class="panel settings-service-config"><h2>Service</h2>${content}${pending}</section>`;
+    return `<section id="settings-service" class="panel settings-service-config"><h2>${demoMode ? 'Self-hosted service settings' : 'Service'}</h2>${content}${pending}</section>`;
 }
 function renderSettingControl(key, label, kind, value) {
     const id = `setting-${key}`;

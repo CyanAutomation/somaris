@@ -98,7 +98,7 @@ async function openMobile(width: number): Promise<Page> {
   const devices = renderDeviceList({count:2,mobileMode:true,groupsMarkup:focusView});
   const toolbar = renderTopbarActions({blindCount:2,mobileMode:true,demoMode:true});
   const clock = renderClock(new Date(2026, 10, 19, 17, 42));
-  await page.setContent(`<!doctype html><html lang="en" data-display-mode="mobile" data-mobile-screen="focus"><head><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><style>${styles}</style></head><body><div class="app-shell"><header class="topbar"><div class="topbar-brand"><a class="brand" href="#home"><span class="brand-mark"><i></i><i></i><i></i></span><span>somaris<span class="brand-dot">.</span></span></a></div><div id="header-clock-slot" class="topbar-clock">${clock}</div><div class="top-actions">${toolbar}</div></header><div id="snackbar-root">${renderSnackbarRegion([{message:'Command sent. Waiting for position feedback…',tone:'info'}])}</div><main id="app">${devices}${renderMobileTabs('home')}</main></div></body></html>`);
+  await page.setContent(`<!doctype html><html lang="en" data-display-mode="mobile" data-mobile-screen="focus"><head><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><style>${styles}</style></head><body><div class="app-shell"><header class="topbar"><div class="topbar-brand"><a class="brand" href="#home"><span class="brand-mark"><i></i><i></i><i></i></span><span>somaris<span class="brand-dot">.</span></span></a></div><div id="header-clock-slot" class="topbar-clock">${clock}</div><div class="top-actions">${toolbar}</div></header><div id="snackbar-root">${renderSnackbarRegion([{message:'Command acknowledged. Waiting for position feedback…',tone:'info'}])}</div><main id="app">${devices}${renderMobileTabs('home')}</main></div></body></html>`);
   return page;
 }
 
@@ -305,9 +305,10 @@ test('square desk panel keeps all blind cards and controls visible at 480px', as
     assert.ok(layout.cards.every(card => card.top >= layout.appTop && card.bottom <= layout.appBottom));
     assert.ok(layout.controls.every(control => control.top >= layout.appTop && control.bottom <= layout.appBottom));
     assert.ok(layout.controls.every(control => control.width >= 44 && control.height >= 44));
-    assert.equal(layout.topbarControls.length, 4);
+    assert.equal(layout.topbarControls.length, 3);
     assert.equal(layout.demoBannerHeight, 0);
     assert.equal(layout.demoResetLabel,'Reset demo');
+    assert.match(await page.locator('.top-actions').innerText(),/Demo/);
     assert.ok(layout.topbarControls.every(control => control.left >= layout.topbarLeft && control.right <= layout.topbarRight));
     assert.ok(layout.topbarControls.every(control => control.top >= layout.topbarTop && control.bottom <= layout.topbarBottom));
     assert.ok(layout.topbarControls.every(control => control.width >= 44 && control.height >= 44));
