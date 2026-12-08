@@ -186,6 +186,6 @@ test('compact demo controls distinguish simulated blinds and omit unavailable Ad
   assert.deepEqual(await page.locator('.card-source').allTextContents(),['Demo','Demo','Demo','Demo']);
   assert.equal(await page.getByRole('button',{name:'Add a blind',exact:true}).count(),0);
   assert.equal(await page.getByRole('button',{name:'Reset demo',exact:true}).count(),1);
-  assert.match(await page.locator('.top-actions').innerText(),/Demo/);
+  assert.match(await page.locator('#top-actions').innerText(),/Demo/);
  }finally{await page.close();}
 });
