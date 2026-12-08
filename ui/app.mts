@@ -221,7 +221,7 @@ let themePreference = storedPreference('somaris-theme','auto');
 let hintDismissed = storedFlag('somaris-demo-hint-dismissed');
 let positionCueDismissed = storedFlag('somaris-position-cue-dismissed');
 let activityCollapsedByUser: boolean | null = null;
-let confirmingBatchClose = false;
+let confirmingBatchAction: BatchAction|null = null;
 let editingRoomName: string | null = null;
 let confirmingRoomRemoval: string | null = null;
 let creatingRoom=false;
@@ -233,6 +233,7 @@ let positionInteractionId: string | null = null;
 const lastPositionCommit = new Map<string,{value:number;at:number}>();
 let positionUndo: {id:string; previous:number; commandToken:symbol; expires:number} | null = null;
 const positionFeedback=new Map<string,{key:string;targetClosedPercent:number;openPercent:number;label:string;acceptedAt:number}>();
+const pendingCommandFocus=new Map<string,string>();
 let batchUndo: {id:string; previous:Map<string,number>; expires:number} | null = null;
 let lastRenderedRoute = typeof location === 'undefined' ? 'home' : pageRouteFromHash(location.hash);
 const routeScrollPositions = new Map<string,number>();
@@ -326,11 +327,12 @@ renderSnackbars = (items: SnackbarItem[]): void => {
   if(!visibleIds.has(item.dataset.snackbarId ?? ''))item.remove();
  }
  for(const item of items){
-  if(region.querySelector(`[data-snackbar-id="${CSS.escape(item.id)}"]`))continue;
   const template=document.createElement('template');
   template.innerHTML=renderSnackbar(item);
   const snackbar=template.content.firstElementChild;
-  if(snackbar)region.append(snackbar);
+  if(!snackbar)continue;
+  const current=region.querySelector<HTMLElement>(`[data-snackbar-id="${CSS.escape(item.id)}"]`);
+  if(current)current.replaceWith(snackbar);else region.append(snackbar);
  }
  if(focusedId && focusedControl){
   const itemSelector=`[data-snackbar-id="${CSS.escape(focusedId)}"] [data-snackbar-control="${CSS.escape(focusedControl)}"]`;
@@ -669,6 +671,16 @@ export function renderManagedDeviceCard(
  const disabled=!!dashboard.serviceError||globalThis.navigator?.onLine===false||device.availability!=='ready';
  const availabilityDetail=cardAvailabilityDetail(device);
  const calibrationDetail=cardCalibrationDetail(device);
+ const desktopOverview=!panelMode&&!mobileMode&&showRoom;
+ const command=dashboard.commands[e.id];
+ let disabledReason='';
+ if(disabled)disabledReason=dashboard.serviceError||globalThis.navigator?.onLine===false
+  ? 'Somaris is disconnected. Reconnect before sending commands.'
+  : availabilityDetail;
+ else if(dashboard.reconciliationRequired.has(e.id)||['outcome_unknown','write_failed'].includes(command?.status||''))disabledReason='The command outcome is uncertain. Movement is locked until a newer position is reported.';
+ else if(dashboard.busy.has(e.id))disabledReason='A command is in progress. Stop remains available.';
+ else if(cooldownDetail||calibrationDetail)disabledReason=cooldownDetail||calibrationDetail;
+ else if(blindBatchIsLocked(dashboard.batch))disabledReason='Movement is paused while the whole-home command finishes.';
  const controlsMarkup=renderBlindActions({
   deviceId:e.id, blindLabel,
   panelMode,
@@ -678,17 +690,19 @@ export function renderManagedDeviceCard(
   positionClosedPercent:targetPercent,
   currentClosedPercent:p,
   currentPositionFresh:device.position_freshness==='fresh',
+  disabledReason,
+  positionDisclosure:desktopOverview,
  });
  let messageMarkup=cardMessageMarkup(panelMode,message,msgTone,availabilityDetail,cooldownDetail,calibrationDetail);
  const detailsButton=renderButton({label:'Details ›',accessibleLabel:`View details for ${blindLabel}`,action:`details:${e.id}`,variant:'details-link-button'});
  const footerMarkup=`${batteryDisplay(o?.battery,now)}${detailsButton}`;
-  const command=dashboard.commands[e.id];
   return renderBlindCard({
   id:e.id, label:blindLabel, isSimulated:e.is_simulated, room:e.room, lastSeen:device.availability==='ready'?'':relativeAt(device.last_seen_at,now),
   availabilityLabel:label, availabilityTone:tone,
   availabilityStatus:device.availability,
-  positionPercent:p, movementStatus:commandAwareMovementStatus(o?.movement_status ?? 'unavailable',command), blindLines:lines,
-  controlsMarkup, messageMarkup, footerMarkup, panelMode, mobileMode,
+  positionPercent:p,targetPositionPercent:device.position?.target_closed_percent ?? p,
+  movementStatus:commandAwareMovementStatus(o?.movement_status ?? 'unavailable',command), blindLines:lines,
+  controlsMarkup, messageMarkup, footerMarkup, panelMode, mobileMode,desktopOverview,
   supportsPosition:device.capabilities?.set_position===true,
   showPositionCue:!positionCueDismissed&&dashboard.managed.find(item=>item.capabilities?.set_position===true)?.enrollment.id===e.id,
   showRoom:showRoom&&!panelMode,
@@ -723,10 +737,11 @@ function home() {
   panelMode,
   mobileMode,
   batch:state.batch,
-  confirmingClose:confirmingBatchClose,
+  confirmingAction:confirmingBatchAction,
  });
  const loadingError=state.serviceError&&!state.managed.length?`<div class="panel error-state" role="alert"><span class="error-state__icon" role="img" aria-label="Connection problem">${renderIcon('warning')}</span><h3>Somaris is disconnected</h3><p>${esc(globalThis.navigator?.onLine===false?'You are offline. Reconnect and try again.':'Could not load your blinds. Check the connection and try again.')}</p>${renderIconButton({label:'Retry loading blinds',action:'refresh',icon:'refresh',variant:'secondary'})}</div>`:'';
- const page=windowPage(state.managed,visibleManagedCount);
+ const desktopOverview=!panelMode&&!mobileMode;
+ const page=desktopOverview?{items:state.managed,total:state.managed.length}:windowPage(state.managed,visibleManagedCount);
  const visibleIds=new Set(page.items.map(device=>device.enrollment.id));
  const mobileDevice=mobileMode
   ? state.managed.find(device=>device.enrollment.id===selectedMobileBlindId)||state.managed[0]||null
@@ -748,10 +763,12 @@ function home() {
   ? [...[...roomMap.values()].sort((left,right)=>left.room.localeCompare(right.room,undefined,{sensitivity:'base'})),...(unassigned.length?[{room:'Unassigned',devices:unassigned}]:[])]
   : [];
  const visibleRoomGroups=roomGroups.filter(group=>group.devices.some(device=>visibleIds.has(device.enrollment.id)));
- const roomGroupsMarkup=visibleRoomGroups.length?renderRoomCollection({groupsMarkup:visibleRoomGroups.map(group=>renderRoomSection({
-  room:group.room,
-  cardsMarkup:group.devices.filter(device=>visibleIds.has(device.enrollment.id)).map(device=>card(device,true)).join(''),
- })).join('')}):'';
+ const roomGroupsMarkup=desktopOverview&&state.managed.length
+  ? renderRoomCollection({groupsMarkup:`<div class="grid room-overview__grid">${state.managed.map(device=>card(device,true)).join('')}</div>`})
+  : visibleRoomGroups.length?renderRoomCollection({groupsMarkup:visibleRoomGroups.map(group=>renderRoomSection({
+   room:group.room,
+   cardsMarkup:group.devices.filter(device=>visibleIds.has(device.enrollment.id)).map(device=>card(device,true)).join(''),
+  })).join('')}):'';
  const mobilePicker=mobileMode&&state.managed.length>1?renderChoiceField({
   id:'mobile-blind-picker',label:'Choose a blind',name:'blind',selectedValue:mobileDevice?.enrollment.id||'',
   options:state.managed.map(device=>({
@@ -761,12 +778,12 @@ function home() {
   dataAttribute:'data-mobile-blind-picker',
  }):'';
  const groupsMarkup=mobileMode
-  ? `<div class="mobile-focus-view">${mobilePicker}${batchControls}${mobileDevice?`<div class="mobile-focus-device">${card(mobileDevice,true,true)}</div>`:`<div class="mobile-focus-empty">${loadingError||empty}</div>`}</div>`
+  ? `<div class="mobile-focus-view">${mobilePicker}${mobileDevice?`<div class="mobile-focus-device">${card(mobileDevice,true,true)}</div>`:`<div class="mobile-focus-empty">${loadingError||empty}</div>`}${batchControls}</div>`
   : roomGroupsMarkup;
  const listMarkup=renderDeviceList({
   count:state.managed.length, panelMode,mobileMode,
   cardsMarkup:panelMode?page.items.map(device=>card(device)).join(''):'', emptyMarkup:loadingError||empty, toolbarMarkup:mobileMode?'':batchControls,
-  paginationMarkup:mobileMode?'':renderLoadMore({shown:page.items.length,total:page.total,action:'more-managed',singular:'blind',plural:'blinds'}),
+  paginationMarkup:mobileMode||desktopOverview?'':renderLoadMore({shown:page.items.length,total:page.total,action:'more-managed',singular:'blind',plural:'blinds'}),
   headingActionsMarkup:state.managed.length&&!panelMode?renderLinkButton({label:'Manage rooms',href:'#rooms',variant:'secondary'}):'',
   groupsMarkup,
  });
@@ -1353,7 +1370,7 @@ export async function removeEnrolledBlind(target: RefreshTarget, request: ApiReq
 
 async function refresh(quiet = false): Promise<void> {
  const active=document.activeElement;
- if(quiet&&(shouldPauseRefresh({dragging:positionInteraction,focusedTag:active?.tagName||'',confirmationOpen:!!state.confirmingRemovalId||!!confirmingRoomRemoval||confirmingBatchClose,documentHidden:document.hidden})||active instanceof HTMLElement&&active.matches('button,a,summary,[role="slider"]')))return;
+ if(quiet&&(shouldPauseRefresh({dragging:positionInteraction,focusedTag:active?.tagName||'',confirmationOpen:!!state.confirmingRemovalId||!!confirmingRoomRemoval||!!confirmingBatchAction,documentHidden:document.hidden})||active instanceof HTMLElement&&active.matches('button,a,summary,[role="slider"]')))return;
  await refreshService(state,api);
  if(quiet&&document.hidden)return;
  updatePositionFeedback();
@@ -1487,7 +1504,9 @@ function patchCards(): void {
  if(!['home','activity'].includes(page())){render();return;}
  const panelMode=document.documentElement.dataset.displayMode==='panel';
  const oldCards=[...app.querySelectorAll<HTMLElement>('[data-device-card]')];
- const visibleDevices=windowPage(state.managed,visibleManagedCount).items;
+ const mobileMode=document.documentElement.dataset.displayMode==='mobile';
+ const desktopOverview=document.documentElement.dataset.displayMode==='desktop';
+ const visibleDevices=desktopOverview?state.managed:windowPage(state.managed,visibleManagedCount).items;
  const expectedIds=visibleDevices.map(device=>device.enrollment.id);
  const oldIds=new Set(oldCards.map(card=>card.dataset.deviceCard));
  if(oldCards.length!==expectedIds.length||expectedIds.some(id=>!oldIds.has(id))){render();return;}
@@ -1498,11 +1517,11 @@ function patchCards(): void {
   const current=app.querySelector<HTMLElement>(`[data-device-card="${CSS.escape(id)}"]`);
   if(!current)continue;
   const nextTemplate=document.createElement('template');
-  nextTemplate.innerHTML=renderManagedDeviceCard(device,state,panelMode);
+  nextTemplate.innerHTML=renderManagedDeviceCard(device,state,panelMode,Date.now(),desktopOverview,mobileMode);
   const next=nextTemplate.content.querySelector<HTMLElement>('[data-device-card]');
   if(!next)continue;
   if(current.dataset.room!==next.dataset.room){render();return;}
-  for(const selector of ['.status-indicator','.blind-state']){
+  for(const selector of ['.status-indicator','.blind-state','.position-readout']){
    const oldNode=current.querySelector(selector);
    const newNode=next.querySelector(selector);
    if(oldNode&&newNode)oldNode.replaceWith(newNode.cloneNode(true));
@@ -1525,12 +1544,27 @@ function patchCards(): void {
   const newControls=[...next.querySelectorAll<HTMLButtonElement>('.controls button')];
   for(const oldControl of oldControls){
    const replacement=newControls.find(button=>button.dataset.action===oldControl.dataset.action);
-   if(replacement)oldControl.disabled=replacement.disabled;
+   if(replacement){
+    oldControl.disabled=replacement.disabled;
+    const description=replacement.getAttribute('aria-describedby');
+    if(description)oldControl.setAttribute('aria-describedby',description);else oldControl.removeAttribute('aria-describedby');
+   }
   }
+  const oldReasons=new Map([...current.querySelectorAll<HTMLElement>('.control-reason')].map(reason=>[reason.id,reason]));
+  const newReasons=new Map([...next.querySelectorAll<HTMLElement>('.control-reason')].map(reason=>[reason.id,reason]));
+  for(const [id,reason] of oldReasons){
+   const replacement=newReasons.get(id);
+   if(replacement)reason.textContent=replacement.textContent;
+   else reason.remove();
+  }
+  const oldControlGroup=current.querySelector<HTMLElement>('.controls');
+  for(const [id,reason] of newReasons)if(!oldReasons.has(id))oldControlGroup?.append(reason.cloneNode(true));
   const oldRange=current.querySelector<HTMLInputElement>('[data-position-input]');
   const newRange=next.querySelector<HTMLInputElement>('[data-position-input]');
   if(oldRange&&newRange){
    oldRange.disabled=newRange.disabled;
+   const description=newRange.getAttribute('aria-describedby');
+   if(description)oldRange.setAttribute('aria-describedby',description);else oldRange.removeAttribute('aria-describedby');
    if(document.activeElement!==oldRange&&!positionInteraction)oldRange.value=newRange.value;
   }
   const oldOutput=current.querySelector<HTMLOutputElement>('[data-position-output]');
@@ -1547,8 +1581,8 @@ function notifyCommandResult(id: string, command: CommandRecord): void {
  const tone=command.status==='write_acknowledged'?'success':['connection_failed','expired'].includes(command.status)?'error':'warning';
  const feedback=positionFeedback.get(id);
  if(command.action==='set_position'&&feedback){
-  if(command.status==='write_acknowledged'){
-   snackbarQueue.updateByKey(feedback.key,{message:'Command sent. Waiting for position feedback…',tone:'info',duration:0});
+ if(command.status==='write_acknowledged'){
+   snackbarQueue.updateByKey(feedback.key,{message:'Command acknowledged. Waiting for position feedback…',tone:'info',duration:0});
   }else{
    snackbarQueue.updateByKey(feedback.key,{message:label?`${label}: ${message}`:message,tone, duration:10000,action:['outcome_unknown','write_failed'].includes(command.status)?{label:'Refresh position',action:'refresh'}:null});
    positionFeedback.delete(id);
@@ -1590,6 +1624,9 @@ async function sendCommand(id: string, action: import('./types.mjs').BlindAction
  if(!target?.enrollment.label){snackbarQueue.push({key:`command-target:${id}`,message:'Refresh the blind list before sending a command.',tone:'warning'});render();return;}
  const previousTarget=target.position?.target_closed_percent??target.position?.current_closed_percent;
  const requestStartedAt=Date.now();
+ const activeAction=document.activeElement instanceof HTMLElement?document.activeElement.dataset.action:null;
+ const activeCard=document.activeElement instanceof HTMLElement?document.activeElement.closest<HTMLElement>('[data-device-card]'):null;
+ if(activeAction&&activeCard?.dataset.deviceCard===id)pendingCommandFocus.set(id,activeAction);
  invalidateUndoFor(id);
  const token=Symbol();
  state.busy.add(id);
@@ -1618,25 +1655,58 @@ async function sendCommand(id: string, action: import('./types.mjs').BlindAction
   pollCommand(id,command.id,token);
  }catch(error){
   if(state.tokens[id]!==token)return;
-  state.commands[id]={status:'outcome_unknown'};
+  state.commands[id]={status:'outcome_unknown',accepted_at:new Date(requestStartedAt).toISOString()};
+  state.reconciliationRequired.add(id);
+  state.busy.add(id);
   positionUndo=null;
   snackbarQueue.push({key:`command-request:${id}`,message:`Command request failed: ${errorMessage(error)}. Its outcome may be unknown; check telemetry before trying again.`,tone:'warning',action:{label:'Refresh position',action:'refresh',icon:'refresh'}});
-  if(!state.reconciliationRequired.has(id))state.busy.delete(id);
   render();
+  void refreshCommandTelemetry(state,api,id).then(result=>{
+   if(state.tokens[id]!==token)return;
+   if(result.positionFresh){state.reconciliationRequired.delete(id);state.busy.delete(id);}
+   patchCards();
+   restorePendingCommandFocus(id);
+  }).catch(()=>{});
  }
 }
+function restorePendingCommandFocus(id:string):void {
+ const action=pendingCommandFocus.get(id);
+ if(!action||!app)return;
+ pendingCommandFocus.delete(id);
+ if(document.activeElement!==document.body&&document.activeElement!==app)return;
+ const card=[...app.querySelectorAll<HTMLElement>('[data-device-card]')].find(element=>element.dataset.deviceCard===id);
+ if(!card)return;
+ const preferred=[...card.querySelectorAll<HTMLButtonElement>('[data-action]')].find(element=>element.dataset.action===action);
+ if(preferred&&!preferred.disabled){preferred.focus({preventScroll:true});return;}
+ const stop=[...card.querySelectorAll<HTMLButtonElement>('[data-action]')].find(element=>element.dataset.action===`command:stop:${id}`);
+ stop?.focus({preventScroll:true});
+}
 async function pollCommand(id: string, commandId: string, token: symbol): Promise<void> {
+ let command:CommandRecord;
  try{
-  const command=await api<CommandRecord>(`/api/control/v1/commands/${encodeURIComponent(commandId)}`);
-  if(state.tokens[id]!==token)return;
-  state.commands[id]=command;
-  render();
-  if(!terminal.has(command.status)){setTimeout(()=>pollCommand(id,commandId,token),1500);return;}
-  if(['outcome_unknown','write_failed'].includes(command.status))state.reconciliationRequired.add(id);
-  if(!state.reconciliationRequired.has(id))state.busy.delete(id);
-  notifyCommandResult(id,command);
-  await refresh(true);
- }catch(error){await handleCommandPollFailure(state,id,token,error,()=>refreshCommandTelemetry(state,api,id),render);}
+  command=await api<CommandRecord>(`/api/control/v1/commands/${encodeURIComponent(commandId)}`);
+ }catch(error){
+  let updates=0;
+  await handleCommandPollFailure(state,id,token,error,()=>refreshCommandTelemetry(state,api,id),()=>{
+   render();
+   updates++;
+   if(updates>1)restorePendingCommandFocus(id);
+  });
+  return;
+ }
+ if(state.tokens[id]!==token)return;
+ state.commands[id]=command;
+ if(!terminal.has(command.status)){
+  patchCards();
+  setTimeout(()=>pollCommand(id,commandId,token),1500);
+  return;
+ }
+ if(['outcome_unknown','write_failed'].includes(command.status))state.reconciliationRequired.add(id);
+ if(!state.reconciliationRequired.has(id))state.busy.delete(id);
+ notifyCommandResult(id,command);
+ patchCards();
+ restorePendingCommandFocus(id);
+ void refresh(true).catch(()=>{});
 }
 function pollBlindBatch(batch: BatchState): void {
  setTimeout(async()=>{
@@ -1648,7 +1718,7 @@ function pollBlindBatch(batch: BatchState): void {
  },1500);
 }
 async function startBlindBatch(action: BatchAction): Promise<void> {
- confirmingBatchClose=false;
+ confirmingBatchAction=null;
  const previous=new Map<string,number>();
  for(const device of state.managed){
   const position=device.position?.target_closed_percent??device.position?.current_closed_percent;
@@ -1745,9 +1815,8 @@ function toggleTheme():void {
 
 function handleBatchClick(argument: string): boolean {
  if(argument==='check')void retryBlindBatchCheck();
- else if(argument==='open')void startBlindBatch(argument);
- else if(argument==='close'){
-  if(!state.busy.size&&!blindBatchIsLocked(state.batch)){confirmingBatchClose=true;render();}
+ else if(argument==='open'||argument==='close'){
+  if(!state.busy.size&&!blindBatchIsLocked(state.batch)){confirmingBatchAction=argument;render();}
  }
  return true;
 }
@@ -1803,11 +1872,15 @@ const clickActionHandlers: Record<string, ClickActionHandler> = {
  'theme-toggle':()=>{toggleTheme();return true;},
  command:(argument,id)=>dispatchBlindCommand(argument,id),
  batch:argument=>handleBatchClick(argument),
- 'batch-close-confirm':()=>{
-  if(confirmingBatchClose){confirmingBatchClose=false;render();void startBlindBatch('close');}
+ 'batch-open-confirm':()=>{
+  if(confirmingBatchAction==='open'){confirmingBatchAction=null;render();void startBlindBatch('open');}
   return true;
  },
- 'batch-close-cancel':()=>{confirmingBatchClose=false;render();return true;},
+ 'batch-close-confirm':()=>{
+  if(confirmingBatchAction==='close'){confirmingBatchAction=null;render();void startBlindBatch('close');}
+  return true;
+ },
+ 'batch-action-cancel':()=>{confirmingBatchAction=null;render();return true;},
  position:(_argument,id,deviceId)=>handlePositionClick(deviceId,id),
  'activity-toggle':()=>{const expanded=activityCollapsedByUser??document.documentElement.dataset.displayMode!=='mobile';activityCollapsedByUser=!expanded;render();return true;},
  'more-managed':()=>{visibleManagedCount+=UI_PAGE_SIZE;render();return true;},
@@ -2247,7 +2320,7 @@ if(app){
  window.addEventListener('hashchange',()=>{
   routeScrollPositions.set(lastRenderedRoute,window.scrollY);
   const next=page();
-  if(next!=='home')confirmingBatchClose=false;
+  if(next!=='home')confirmingBatchAction=null;
   if(initialized){
    render();
    if(next==='settings'&&location.hash.slice(1).startsWith('settings-')){

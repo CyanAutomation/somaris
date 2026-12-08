@@ -247,6 +247,28 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 }
 
 .room-group__grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,280px),1fr));gap:14px}
+.position-readout{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;width:100%;margin-top:8px}
+.position-readout__item{display:grid;gap:3px;min-width:0;padding:8px 10px;border-radius:12px;background:var(--color-raised)}
+.position-readout__label{color:var(--color-muted);font-size:11px;font-weight:700}
+.position-readout__value{font-size:14px;font-variant-numeric:tabular-nums}
+.control-reason{grid-column:1/-1;color:var(--color-muted);font-size:12px;line-height:1.4}
+.controls .position-disclosure{grid-column:1/-1;margin:2px 0 0;padding:4px 8px;border-radius:12px}
+.controls .position-disclosure .position-control{margin:0;padding-top:0;border-top:0}
+.room-overview__grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr));gap:12px}
+.card--overview{padding:14px 16px;border-radius:18px;gap:8px}
+.card--overview .device-card-header{align-items:center;gap:8px}
+.card--overview .device-card-header h3{margin:0;font-size:17px;line-height:1.2}
+.card--overview .blind-display{display:block;min-height:0;margin:6px 0}
+.card--overview .blind-state{gap:3px}
+.card--overview .blind-state__label{font-size:24px}
+.card--overview .blind-state__percent{font-size:12px}
+.card--overview .controls{gap:6px}
+.card--overview .controls>.button{min-height:44px;padding:8px 5px}
+.card--overview .position-disclosure{margin:0;padding:2px 6px}
+.card--overview .position-disclosure>.disclosure__trigger{min-height:40px;padding:0 6px}
+.card--overview .card-foot{margin-top:8px;padding-top:8px}
+.card-source{padding:4px 7px;font-size:10px}
+@media(max-width:600px){.position-readout{gap:5px}.position-readout__item{padding:6px 7px}.position-readout__value{font-size:12px}.control-reason{font-size:11px}}
 .mobile-tab[aria-current="page"]{background:var(--color-raised);color:var(--color-accent)}
 .settings-section-nav{margin:-8px 0 22px;overflow-x:auto;scrollbar-width:thin}
 .settings-section-nav ul{display:flex;gap:8px;list-style:none;margin:0;padding:0}

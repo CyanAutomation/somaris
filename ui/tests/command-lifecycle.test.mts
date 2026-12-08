@@ -1,0 +1,191 @@
+import {after,before,test} from 'node:test';
+import assert from 'node:assert/strict';
+import {chromium,type Browser,type Route} from 'playwright';
+import {openDashboard} from './dashboard-browser.mjs';
+
+const now=new Date().toISOString();
+let browser:Browser;
+
+before(async()=>{
+  browser=await chromium.launch({
+    ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH?{executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH}:{}),
+  });
+});
+
+after(async()=>{await browser?.close();});
+
+function commandServer(terminalStatus:'write_acknowledged'|'outcome_unknown'='write_acknowledged'){
+  let acknowledge=false;
+  let nextId=0;
+  let firstPollSeen=false;
+  const pollStatuses:string[]=[];
+  let resolveFirstPoll!:()=>void;
+  const firstPoll=new Promise<void>(resolve=>{resolveFirstPoll=resolve;});
+  let resolveTerminalPoll!:()=>void;
+  const terminalPoll=new Promise<void>(resolve=>{resolveTerminalPoll=resolve;});
+  const commands=new Map<string,{id:string;action:string;accepted_at:string}>();
+  const postedActions:string[]=[];
+  const postWaiters=new Map<number,()=>void>();
+
+  const waitForPosts=(count:number):Promise<void>=>new Promise(resolve=>{
+    if(commands.size>=count)resolve();
+    else postWaiters.set(count,resolve);
+  });
+
+  const handle=async(route:Route):Promise<boolean>=>{
+    const request=route.request();
+    const url=new URL(request.url());
+    if(request.method()==='POST'&&/^\/api\/control\/v1\/devices\/[^/]+\/commands$/.test(url.pathname)){
+      const body=request.postDataJSON() as {action:string};
+      postedActions.push(body.action);
+      const id=`command-${++nextId}`;
+      const command={id,action:body.action,accepted_at:now};
+      commands.set(id,command);
+      await route.fulfill({json:{data:{...command,status:'queued',write_state:'not_sent',retryable:false}}});
+      for(const [count,resolve] of postWaiters){if(commands.size>=count){postWaiters.delete(count);resolve();}}
+      return true;
+    }
+    const match=request.method()==='GET'&&/^\/api\/control\/v1\/commands\/([^/]+)$/.exec(url.pathname);
+    if(match){
+      const command=commands.get(decodeURIComponent(match[1]));
+      if(!command)return false;
+      const status=acknowledge?terminalStatus:'connecting';
+      pollStatuses.push(status);
+      const writeState=status==='outcome_unknown'?'possibly_sent':status==='write_acknowledged'?'acknowledged':'not_sent';
+      await route.fulfill({json:{data:{...command,status,write_state:writeState,retryable:false}}});
+      if(!firstPollSeen){firstPollSeen=true;resolveFirstPoll();}
+      if(acknowledge)resolveTerminalPoll();
+      return true;
+    }
+    return false;
+  };
+  return {handle,firstPoll,terminalPoll,waitForPosts,pollStatuses,postedActions,acknowledge:()=>{acknowledge=true;}};
+}
+
+test('acknowledged Stop unlocks controls without refresh or blur',async()=>{
+  const server=commandServer();
+  const page=await openDashboard(browser,'iPhone SE',375,667,server.handle);
+  try{
+    const card=page.locator('[data-device-card="main"]');
+    const stop=card.getByRole('button',{name:'Stop Living Room — Main Window',exact:true});
+    await stop.focus();
+    await stop.press('Enter');
+    await server.firstPoll;
+    await page.waitForFunction(()=>document.querySelector<HTMLButtonElement>('[data-action="command:open:main"]')?.disabled===true);
+    assert.equal(await stop.evaluate(element=>document.activeElement===element),true);
+
+    server.acknowledge();
+    await server.terminalPoll;
+    assert.deepEqual(server.pollStatuses,['connecting','write_acknowledged']);
+    await page.getByText(/Stop command acknowledged/i).waitFor({state:'visible'});
+    assert.equal(await stop.evaluate(element=>document.activeElement===element),true);
+    assert.equal(await card.getByRole('button',{name:'Open Living Room — Main Window',exact:true}).isEnabled(),true);
+    assert.equal(await card.getByRole('button',{name:'Close Living Room — Main Window',exact:true}).isEnabled(),true);
+
+    await stop.press('Enter');
+    await server.waitForPosts(2);
+  }finally{await page.close();}
+});
+
+test('acknowledged position unlocks the target control before telemetry changes',async()=>{
+  const server=commandServer();
+  const page=await openDashboard(browser,'iPhone SE',375,667,server.handle);
+  try{
+    const card=page.locator('[data-device-card="main"]');
+    const preset=card.getByRole('button',{name:'Move Living Room — Main Window to 50% open',exact:true});
+    await preset.focus();
+    await preset.press('Enter');
+    await server.firstPoll;
+    server.acknowledge();
+    await server.terminalPoll;
+    assert.deepEqual(server.pollStatuses,['connecting','write_acknowledged']);
+    assert.deepEqual(server.postedActions,['set_position']);
+    await page.locator('.snackbar').waitFor({state:'visible'});
+    assert.match((await page.locator('.snackbar').allInnerTexts()).join('\n'),/Command acknowledged.*waiting for position feedback/i);
+
+    assert.equal(await preset.evaluate(element=>document.activeElement===element),true);
+    assert.equal(await preset.isEnabled(),true);
+    assert.match(await card.innerText(),/25% open/);
+    assert.match(await page.locator('.snackbar').innerText(),/Command acknowledged.*waiting for position feedback/i);
+
+    await preset.press('Enter');
+    await server.waitForPosts(2);
+  }finally{await page.close();}
+});
+
+test('possibly-sent command keeps movement locked and Stop available',async()=>{
+  const server=commandServer('outcome_unknown');
+  const page=await openDashboard(browser,'iPhone SE',375,667,server.handle);
+  try{
+    const card=page.locator('[data-device-card="main"]');
+    const open=card.getByRole('button',{name:'Open Living Room — Main Window',exact:true});
+    await open.focus();
+    await open.press('Enter');
+    await server.firstPoll;
+    server.acknowledge();
+
+    await card.locator('.card-messages').getByText(/outcome is uncertain/i).waitFor({state:'visible'});
+    assert.equal(await open.isDisabled(),true);
+    assert.equal(await card.getByRole('button',{name:'Close Living Room — Main Window',exact:true}).isDisabled(),true);
+    assert.equal(await card.getByRole('button',{name:'Stop Living Room — Main Window',exact:true}).isEnabled(),true);
+    const reasonId=await open.getAttribute('aria-describedby');
+    assert.ok(reasonId);
+    assert.match(await card.locator(`#${reasonId}`).innerText(),/outcome is uncertain.*locked/i);
+  }finally{await page.close();}
+});
+
+test('phone puts the selected blind controls before whole-home actions',async()=>{
+ const page=await openDashboard(browser,'iPhone SE',375,667);
+ try{
+  const markup=await page.locator('.mobile-focus-view').innerText();
+  assert.ok(markup.indexOf('Open Living Room — Main Window')<markup.indexOf('Open all'));
+ }finally{await page.close();}
+});
+
+test('desktop overview shows every room control above the fold and expands positioning',async()=>{
+ const page=await openDashboard(browser,'Desktop Chrome',1440,900);
+ try{
+  assert.equal(await page.locator('html').getAttribute('data-display-mode'),'desktop');
+  assert.equal(await page.locator('[data-device-card]').count(),4);
+  for(const card of await page.locator('[data-device-card]').all()){
+   const box=await card.boundingBox();
+   assert.ok(box&&box.y+box.height<=900,'each room overview card should fit above the fold');
+   assert.equal(await card.locator('.controls [data-action^="command:open:"]').isVisible(),true);
+   assert.equal(await card.locator('.position-control input[type="range"]').count(),1);
+   assert.equal(await card.locator('.position-control input[type="range"]').isVisible(),false);
+  }
+  const first=page.locator('[data-device-card]').first();
+  await first.locator('details.position-disclosure summary').click();
+  assert.equal(await first.locator('.position-control input[type="range"]').isVisible(),true);
+ }finally{await page.close();}
+});
+
+test('whole-home Open and Close ask before batch requests are sent',async()=>{
+ const page=await openDashboard(browser,'Desktop Chrome',1440,900);
+ const requests:string[]=[];
+ page.on('request',request=>{
+  if(request.method()==='POST'&&new URL(request.url()).pathname==='/api/control/v1/batches')requests.push(request.url());
+ });
+ try{
+  for(const action of ['Open','Close'] as const){
+   await page.getByRole('button',{name:`${action} all blinds`,exact:true}).click();
+   const confirmation=page.getByRole('group',{name:`${action} all blinds?`,exact:true});
+   await confirmation.waitFor({state:'visible'});
+   await confirmation.getByRole('button',{name:'Cancel',exact:true}).click();
+   await confirmation.waitFor({state:'detached'});
+  }
+  assert.deepEqual(requests,[]);
+ }finally{await page.close();}
+});
+
+test('compact demo controls distinguish simulated blinds and omit unavailable Add',async()=>{
+ const page=await openDashboard(browser,'iPhone SE',480,480);
+ try{
+  assert.equal(await page.locator('html').getAttribute('data-display-mode'),'panel');
+  assert.equal(await page.locator('.card-source').count(),4);
+  assert.deepEqual(await page.locator('.card-source').allTextContents(),['Demo','Demo','Demo','Demo']);
+  assert.equal(await page.getByRole('button',{name:'Add a blind',exact:true}).count(),0);
+  assert.equal(await page.getByRole('button',{name:'Reset demo',exact:true}).count(),1);
+  assert.match(await page.locator('#top-actions').innerText(),/Demo/);
+ }finally{await page.close();}
+});

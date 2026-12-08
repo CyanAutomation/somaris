@@ -129,6 +129,7 @@ interface ButtonOptions {
   iconOnly?: boolean;
   accessibleLabel?: string;
   title?: string;
+  describedBy?: string;
 }
 
 interface TextFieldOptions {
@@ -179,6 +180,8 @@ interface BlindActionsOptions {
   positionClosedPercent?: number;
   currentClosedPercent?: number | null;
   currentPositionFresh?: boolean;
+  disabledReason?: string;
+  positionDisclosure?: boolean;
 }
 
 interface IconButtonOptions {
@@ -199,6 +202,8 @@ interface BlindCardOptions extends DeviceCardHeaderOptions, BlindStatusOptions {
   supportsPosition?: boolean;
   showPositionCue?: boolean;
   mobileMode?: boolean;
+  desktopOverview?: boolean;
+  targetPositionPercent?: number | null;
 }
 
 interface BatchControlsOptions {
@@ -208,7 +213,7 @@ interface BatchControlsOptions {
   busy?: boolean;
   panelMode?: boolean;
   batch?: BatchState | BatchResponse | null;
-  confirmingClose?: boolean;
+  confirmingAction?: 'open'|'close'|null;
   mobileMode?: boolean;
 }
 
@@ -243,6 +248,17 @@ export function blindState(positionPercent: number | null | undefined, movementS
   if (percentOpen === 100) return {label:'Open', percentOpen};
   if (percentOpen === 0) return {label:'Closed', percentOpen};
   return {label:'Partially open', percentOpen};
+}
+
+export function renderPositionReadout({currentClosedPercent,targetClosedPercent}: {currentClosedPercent:number|null|undefined;targetClosedPercent:number|null|undefined}):string {
+  if(!isPercent(currentClosedPercent)||!isPercent(targetClosedPercent)||currentClosedPercent===targetClosedPercent)return '';
+  const currentOpen=100-currentClosedPercent;
+  const targetOpen=100-targetClosedPercent;
+  return `<div class="position-readout" role="group" aria-label="Position feedback"><div class="position-readout__item"><span class="position-readout__label">Last reported</span><strong class="position-readout__value">${currentOpen}% open</strong></div><div class="position-readout__item"><span class="position-readout__label">Target</span><strong class="position-readout__value">${targetOpen}% open</strong></div></div>`;
+}
+
+export function renderControlReason({id,message}: {id:string;message:string}):string {
+  return `<span class="control-reason" id="${escapeHtml(id)}">${escapeHtml(message)}</span>`;
 }
 
 export function movementStatusFromPositions(currentPercent: number | null | undefined, targetPercent: number | null | undefined): MovementStatus {
@@ -354,13 +370,13 @@ function cardDisplayName(label:string, room?:string):string {
   return match?.[1]?.trim()||label;
 }
 
-export function renderDeviceCardHeader({id, label, availabilityLabel, availabilityTone = '', availabilityStatus = 'unavailable', room, showRoom = false, lastSeen = '', panelMode = false}: DeviceCardHeaderOptions): string {
+export function renderDeviceCardHeader({id, label, availabilityLabel, availabilityTone = '', availabilityStatus = 'unavailable', isSimulated=false, room, showRoom = false, lastSeen = '', panelMode = false}: DeviceCardHeaderOptions): string {
   const escapedId = escapeHtml(id);
   const escapedLabel = escapeHtml(label);
   const title=escapeHtml(cardDisplayName(label,room));
   const freshness=lastSeen ? panelMode ? renderFreshnessIndicator(lastSeen) : `<div class="subtle last-seen">${escapeHtml(lastSeen)}</div>` : '';
   const roomLabel=showRoom?`<span class="room-label">${escapeHtml(room||'Unassigned')}</span>`:'';
-  return `<div class="card-top device-card-header"><div class="device-card-heading">${roomLabel}<h3><button type="button" class="card-title" data-action="details:${escapedId}" aria-label="View details for ${escapedLabel}"><span>${title}</span><span class="card-title-chevron">${iconMarkup('chevron_right')}</span></button></h3>${!panelMode&&freshness ? freshness : ''}</div><div class="device-card-indicators">${panelMode&&freshness ? freshness : ''}${renderStatusIndicator({label:availabilityLabel, tone:availabilityTone, status:availabilityStatus})}</div></div>`;
+  return `<div class="card-top device-card-header"><div class="device-card-heading">${roomLabel}<h3><button type="button" class="card-title" data-action="details:${escapedId}" aria-label="View details for ${escapedLabel}"><span>${title}</span><span class="card-title-chevron">${iconMarkup('chevron_right')}</span></button></h3>${!panelMode&&freshness ? freshness : ''}</div><div class="device-card-indicators">${panelMode?`<span class="card-source badge${isSimulated?' warn':''}">${isSimulated?'Demo':'Hardware'}</span>`:''}${panelMode&&freshness ? freshness : ''}${renderStatusIndicator({label:availabilityLabel, tone:availabilityTone, status:availabilityStatus})}</div></div>`;
 }
 
 export function renderButton({
@@ -373,6 +389,7 @@ export function renderButton({
   iconOnly = false,
   accessibleLabel,
   title = '',
+  describedBy,
 }: ButtonOptions): string {
   const classes = ['button', variant, iconOnly ? 'icon-action' : ''].filter(Boolean).map(escapeHtml).join(' ');
   const a11yName=accessibleLabel||label;
@@ -387,7 +404,8 @@ export function renderButton({
   const iconContent = iconMarkup(icon);
   const labelContent = iconOnly ? '' : `<span class="button-label">${escapeHtml(label)}</span>`;
   const actionAttribute = action === undefined ? '' : ` data-action="${escapeHtml(action)}"`;
-  return `<button type="${escapeHtml(type)}" class="${classes}"${actionAttribute}${accessibility}${titleAttribute}${tooltipAttribute}${disabled ? ' disabled' : ''}>${iconContent}${labelContent}</button>`;
+  const descriptionAttribute=describedBy?` aria-describedby="${escapeHtml(describedBy)}"`:'';
+  return `<button type="${escapeHtml(type)}" class="${classes}"${actionAttribute}${accessibility}${descriptionAttribute}${titleAttribute}${tooltipAttribute}${disabled ? ' disabled' : ''}>${iconContent}${labelContent}</button>`;
 }
 
 export function renderLinkButton({label, href, variant = '', icon = null, accessibleLabel}: {
@@ -577,8 +595,12 @@ export function renderConfirmationPanel({
   confirmAction,
   cancelAction,
   disabled = false,
-}: {title: string; message: string; confirmLabel?: string; confirmAction: string; cancelAction: string; disabled?: boolean}): string {
-  return `<section class="confirmation-panel panel" role="group" aria-label="${escapeHtml(title)}"><div class="confirmation-copy"><h2>${escapeHtml(title)}</h2><p>${escapeHtml(message)}</p></div><div class="confirmation-actions">${renderButton({label:'Cancel', action:cancelAction, variant:'secondary', disabled})}${renderDestructiveButton({label:confirmLabel, action:confirmAction, disabled})}</div></section>`;
+  confirmVariant='danger',
+}: {title: string; message: string; confirmLabel?: string; confirmAction: string; cancelAction: string; disabled?: boolean; confirmVariant?:'primary'|'secondary'|'danger'}): string {
+  const confirmButton=confirmVariant==='danger'
+    ? renderDestructiveButton({label:confirmLabel,action:confirmAction,disabled})
+    : renderButton({label:confirmLabel,action:confirmAction,disabled,variant:confirmVariant});
+  return `<section class="confirmation-panel panel" role="group" aria-label="${escapeHtml(title)}"><div class="confirmation-copy"><h2>${escapeHtml(title)}</h2><p>${escapeHtml(message)}</p></div><div class="confirmation-actions">${renderButton({label:'Cancel', action:cancelAction, variant:'secondary', disabled})}${confirmButton}</div></section>`;
 }
 
 export function renderAddBlindButton({variant = ''}: {variant?: string} = {}): string {
@@ -664,12 +686,13 @@ export function syncLanComponentField(form:HTMLElement):void{
   if(hint)hint.textContent=selected.dataset.componentHint||'';
 }
 
-export function renderPositionPreset({deviceId, blindLabel, position, selectedPosition, disabled = false}: {
+export function renderPositionPreset({deviceId, blindLabel, position, selectedPosition, disabled = false, disabledReasonId}: {
   deviceId:string;
   blindLabel:string;
   position:0|25|50|75|100;
   selectedPosition:number;
   disabled?:boolean;
+  disabledReasonId?:string;
 }): string {
   const label=`Move ${blindLabel} to ${position}% open`;
   const encodedId=encodeURIComponent(deviceId);
@@ -680,24 +703,27 @@ export function renderPositionPreset({deviceId, blindLabel, position, selectedPo
     action:`position:${encodedId}:${position}`,
     variant:'position-preset',
     disabled,
+    describedBy:disabled?disabledReasonId:undefined,
   });
   return markup
     .replace('<button ',`<button aria-pressed="${position===selectedPosition}" `)
     .replace(' data-action=',` data-position-preset="${escapeHtml(encodedId)}:${position}" data-action=`);
 }
 
-export function renderPositionControl({deviceId, blindLabel, positionClosedPercent, disabled = false}: {
+export function renderPositionControl({deviceId, blindLabel, positionClosedPercent, disabled = false, disabledReasonId}: {
   deviceId:string;
   blindLabel:string;
   positionClosedPercent:number;
   disabled?:boolean;
+  disabledReasonId?:string;
 }): string {
   const id=escapeHtml(deviceId);
   const positionOpenPercent=100-positionClosedPercent;
   const presets=([0,25,50,75,100] as const)
-    .map(position=>renderPositionPreset({deviceId,blindLabel,position,selectedPosition:positionOpenPercent,disabled}))
+    .map(position=>renderPositionPreset({deviceId,blindLabel,position,selectedPosition:positionOpenPercent,disabled,disabledReasonId}))
     .join('');
-  return `<div class="position-control" role="group" aria-label="Set position for ${escapeHtml(blindLabel)}"><div class="position-control__label"><label for="position-${id}">Set position</label><span><output data-position-output="${id}">${positionOpenPercent}%</output> open</span></div><div class="position-range"><span class="position-end position-end--closed">Closed</span><input id="position-${id}" type="range" min="0" max="100" step="1" value="${positionOpenPercent}" data-position-input="${id}" aria-label="Target position for ${escapeHtml(blindLabel)} in percent open"${disabled ? ' disabled' : ''}><span class="position-end position-end--open">Open</span></div><div class="position-presets" role="group" aria-label="Position presets for ${escapeHtml(blindLabel)}">${presets}</div></div>`;
+  const describedBy=disabled&&disabledReasonId?` aria-describedby="${escapeHtml(disabledReasonId)}"`:'';
+  return `<div class="position-control" role="group" aria-label="Set position for ${escapeHtml(blindLabel)}"><div class="position-control__label"><label for="position-${id}">Set position</label><span><output data-position-output="${id}">${positionOpenPercent}%</output> open</span></div><div class="position-range"><span class="position-end position-end--closed">Closed</span><input id="position-${id}" type="range" min="0" max="100" step="1" value="${positionOpenPercent}" data-position-input="${id}" aria-label="Target position for ${escapeHtml(blindLabel)} in percent open"${describedBy}${disabled ? ' disabled' : ''}><span class="position-end position-end--open">Open</span></div><div class="position-presets" role="group" aria-label="Position presets for ${escapeHtml(blindLabel)}">${presets}</div></div>`;
 }
 
 export function renderTopbarActions({
@@ -718,9 +744,11 @@ export function renderTopbarActions({
   const panelCount = panelMode ? `<span class="topbar-device-count">${escapeHtml(countLabel)}</span>` : '';
   const themeControl=renderThemeControl({themePreference});
   const refreshButton = renderButton({label:'Refresh',accessibleLabel:'Refresh',action:'refresh',icon:'refresh',variant:'topbar-action topbar-icon-button topbar-action--compact-label'});
-  const serviceButton = !panelMode ? renderIconButton({label:'Settings',action:'settings',icon:'settings',variant:'topbar-action topbar-icon-button'}) : '';
+  const serviceButton = !panelMode&&!mobileMode ? renderIconButton({label:'Settings',action:'settings',icon:'settings',variant:'topbar-action topbar-icon-button'}) : '';
   const demoReset = (panelMode || mobileMode) && demoMode ? renderIconButton({label:'Reset demo',action:'demo-reset',icon:'reset',variant:'topbar-action topbar-icon-button'}) : '';
-  return `${status}${panelCount}${serviceButton}${demoReset}${renderAddBlindButton()}${themeControl}${refreshButton}`;
+  const demoBadge=panelMode&&demoMode?renderBadge({label:'Demo',tone:'warn'}):'';
+  const addAction=demoMode?'':renderAddBlindButton();
+  return `${status}${panelCount}${demoBadge}${serviceButton}${demoReset}${addAction}${themeControl}${refreshButton}`;
 }
 
 export function renderNavigationItem({href,label,icon,active=false,className='navigation-item',labelClass=''}:NavigationItemOptions):string {
@@ -789,7 +817,7 @@ export function renderDisclosure({label, contentMarkup, variant = ''}: {label: s
   return `<details class="${classes}"><summary class="disclosure__trigger"><span class="disclosure__label">${name}</span>${iconMarkup('chevron')}</summary><div class="disclosure__content">${contentMarkup}</div></details>`;
 }
 
-export function renderBlindActions({deviceId, blindLabel, panelMode = false, disabled = false, busy = false, movementDisabled = false, supportsPosition = false, positionClosedPercent = 100, currentClosedPercent, currentPositionFresh = false}: BlindActionsOptions): string {
+export function renderBlindActions({deviceId, blindLabel, panelMode = false, disabled = false, busy = false, movementDisabled = false, supportsPosition = false, positionClosedPercent = 100, currentClosedPercent, currentPositionFresh = false,disabledReason='',positionDisclosure=false}: BlindActionsOptions): string {
   const redundantAction=currentPositionFresh&&currentClosedPercent===0?'open':currentPositionFresh&&currentClosedPercent===100?'close':null;
   const primaryAction=busy||movementDisabled?'stop':currentPositionFresh&&currentClosedPercent===0?'close':'open';
   const actions = [
@@ -797,31 +825,52 @@ export function renderBlindActions({deviceId, blindLabel, panelMode = false, dis
     ['stop', 'Stop'],
     ['close', 'Close'],
   ] as const;
+  const idPart=deviceId.replace(/[^A-Za-z0-9_-]/g,'-');
+  const reasonFor=(action:'open'|'stop'|'close')=>{
+    if(disabled)return disabledReason||'Controls are unavailable while the blind or service is unavailable.';
+    if(action==='stop')return '';
+    if(busy)return disabledReason||'A command is still in progress.';
+    if(movementDisabled)return disabledReason||'Movement is paused until the current restriction clears.';
+    if(action===redundantAction)return `Already reported ${action==='open'?'open':'closed'}.`;
+    return '';
+  };
+  const reasons=new Map<string,string>();
   const disabledPosition=disabled||movementDisabled||busy;
-  const positionControls=supportsPosition && !panelMode
-    ? renderPositionControl({deviceId,blindLabel,positionClosedPercent,disabled:disabledPosition})
+  const positionReason=disabledPosition?(disabledReason||'Position control is unavailable until movement can resume.'):'';
+  const positionReasonId=positionReason?`control-reason-${idPart}-position`:undefined;
+  if(positionReason&&positionReasonId)reasons.set(positionReasonId,positionReason);
+  let positionControls=supportsPosition && !panelMode
+    ? renderPositionControl({deviceId,blindLabel,positionClosedPercent,disabled:disabledPosition,disabledReasonId:positionReasonId})
     : '';
-  return `<div class="controls" role="group" aria-label="${escapeHtml(blindLabel)} controls">${actions.map(([action, label]) => {
+  if(positionControls&&positionDisclosure)positionControls=renderDisclosure({label:'Set position',contentMarkup:positionControls,variant:'position-disclosure'});
+  const buttons=actions.map(([action, label]) => {
     const accessibleLabel = `${label} ${blindLabel}`;
     const variant=[action===primaryAction?'button--primary':'secondary',panelMode?'panel-target':''].filter(Boolean).join(' ');
+    const buttonDisabled=disabled || action===redundantAction || (movementDisabled && action !== 'stop') || (busy && action !== 'stop');
+    const reason=buttonDisabled?reasonFor(action):'';
+    const reasonId=reason?`control-reason-${idPart}-${action}`:undefined;
+    if(reason&&reasonId)reasons.set(reasonId,reason);
     return renderButton({
       label,
       accessibleLabel,
       action:`command:${action}:${deviceId}`,
       variant,
-      disabled:disabled || action===redundantAction || (movementDisabled && action !== 'stop') || (busy && action !== 'stop'),
+      disabled:buttonDisabled,
       icon:action,
       iconOnly:panelMode,
       title:panelMode ? accessibleLabel : '',
+      describedBy:reasonId,
     });
-  }).join('')}${positionControls}</div>`;
+  }).join('');
+  const reasonMarkup=[...reasons].map(([id,message])=>renderControlReason({id,message})).join('');
+  return `<div class="controls" role="group" aria-label="${escapeHtml(blindLabel)} controls">${buttons}${positionControls}${reasonMarkup}</div>`;
 }
 
 export function renderBatchFeedback(batch: BatchFeedbackView | null | undefined): string {
   return renderBatchFeedbackMarkup(batch,escapeHtml,renderButton);
 }
 
-export function renderBatchControls({blindCount = 0, eligibleCount = 0, disabled = false, busy = false, panelMode = false, mobileMode = false, batch = null, confirmingClose = false}: BatchControlsOptions = {}): string {
+export function renderBatchControls({blindCount = 0, eligibleCount = 0, disabled = false, busy = false, panelMode = false, mobileMode = false, batch = null,confirmingAction=null}: BatchControlsOptions = {}): string {
   if (blindCount < 1 && !batch) return '';
   const unavailable = disabled || busy || eligibleCount < 1;
   const description = eligibleCount === 1
@@ -830,17 +879,20 @@ export function renderBatchControls({blindCount = 0, eligibleCount = 0, disabled
       ? `Open or close all ${eligibleCount} available blinds in sequence.`
       : 'No enrolled blinds are currently ready to move.';
   const panelVariant = panelMode ? ' all-blinds-controls--panel' : mobileMode ? ' all-blinds-controls--mobile' : '';
-  const closeAction=confirmingClose?'':renderButton({label:'Close all', accessibleLabel:'Close all blinds', action:'batch:close', icon:'close', iconOnly:panelMode, title:panelMode ? 'Close all blinds' : '', variant:panelMode ? 'secondary panel-target' : 'secondary', disabled:unavailable});
-  const confirmation=confirmingClose?renderConfirmationPanel({
-    title:'Close all blinds?',
-    message:`This will send a close command to all ${eligibleCount} ready blinds. You can stop an individual blind while it moves.`,
-    confirmLabel:'Close all',
-    confirmAction:'batch-close-confirm',
-    cancelAction:'batch-close-cancel',
+  const confirmedAction=confirmingAction;
+  const actionButtons=confirmedAction?'':`${renderButton({label:'Open all', accessibleLabel:'Open all blinds', action:'batch:open', icon:'open', iconOnly:panelMode, title:panelMode ? 'Open all blinds' : '', variant:panelMode ? 'panel-target' : '', disabled:unavailable})}${renderButton({label:'Close all', accessibleLabel:'Close all blinds', action:'batch:close', icon:'close', iconOnly:panelMode, title:panelMode ? 'Close all blinds' : '', variant:panelMode ? 'secondary panel-target' : 'secondary', disabled:unavailable})}`;
+  const actionMarkup=confirmedAction?'':`<div class="all-blinds-actions">${actionButtons}</div>`;
+  const confirmation=confirmedAction?renderConfirmationPanel({
+    title:`${confirmedAction==='open'?'Open':'Close'} all blinds?`,
+    message:`This will send a ${confirmedAction} command to all ${eligibleCount} ready blinds. You can stop an individual blind while it moves.`,
+    confirmLabel:`${confirmedAction==='open'?'Open':'Close'} all`,
+    confirmAction:`batch-${confirmedAction}-confirm`,
+    cancelAction:'batch-action-cancel',
     disabled:unavailable,
+    confirmVariant:confirmedAction==='open'?'primary':'danger',
   }):'';
   const controls = blindCount > 0
-    ? `<section class="all-blinds-controls${panelVariant}" aria-label="All blinds controls"${busy ? ' aria-busy="true"' : ''}><div class="all-blinds-copy${mobileMode?' visually-hidden':''}"><h2>All blinds</h2><p>${escapeHtml(description)}</p></div><div class="all-blinds-actions">${renderButton({label:'Open all', accessibleLabel:'Open all blinds', action:'batch:open', icon:'open', iconOnly:panelMode, title:panelMode ? 'Open all blinds' : '', variant:panelMode ? 'panel-target' : '', disabled:unavailable})}${closeAction}</div>${confirmation}${renderBatchFeedback(batch)}</section>`
+    ? `<section class="all-blinds-controls${panelVariant}" aria-label="All blinds controls"${busy ? ' aria-busy="true"' : ''}><div class="all-blinds-copy${mobileMode?' visually-hidden':''}"><h2>All blinds</h2><p>${escapeHtml(description)}</p></div>${actionMarkup}${confirmation}${renderBatchFeedback(batch)}</section>`
     : '';
   return `${controls}${blindCount < 1 ? renderBatchFeedback(batch) : ''}`;
 }
@@ -848,6 +900,7 @@ export function renderBatchControls({blindCount = 0, eligibleCount = 0, disabled
 export function renderBlindCard({
   id,
   label,
+  isSimulated=false,
   room,
   lastSeen,
   availabilityLabel,
@@ -861,19 +914,23 @@ export function renderBlindCard({
   footerMarkup = '',
   panelMode = false,
   mobileMode = false,
+  desktopOverview=false,
+  targetPositionPercent,
   supportsPosition = false,
   showPositionCue = false,
   showRoom = false,
 }: BlindCardOptions): string {
   const slats = '<i></i>'.repeat(Math.max(0, Math.min(11, blindLines)));
   const fill=`<span class="blind-art__fill" style="--blind-fill:${Math.max(0,Math.min(100,positionPercent??0))}%">${slats}</span>`;
-  const cardVariant = [panelMode&&'card--panel',mobileMode&&'card--mobile-focus'].filter(Boolean).map(value=>` ${value}`).join('');
+  const cardVariant = [panelMode&&'card--panel',mobileMode&&'card--mobile-focus',desktopOverview&&'card--overview'].filter(Boolean).map(value=>` ${value}`).join('');
   const displayVariant = panelMode ? ' blind-display--panel' : '';
-  const header = renderDeviceCardHeader({id, label, availabilityLabel, availabilityTone, availabilityStatus, room, showRoom, lastSeen, panelMode});
+  const header = renderDeviceCardHeader({id, label, availabilityLabel, availabilityTone, availabilityStatus, isSimulated, room, showRoom, lastSeen, panelMode});
   const status = renderBlindStatus({positionPercent, movementStatus, panelMode});
+  const positionReadout=movementStatus==='opening'||movementStatus==='closing'?renderPositionReadout({currentClosedPercent:positionPercent,targetClosedPercent:targetPositionPercent}):'';
   const percentOpen=positionPercent===null||positionPercent===undefined?null:100-positionPercent;
-  const graphic = supportsPosition && !panelMode
-    ? `<div class="blind-art-wrap"><div class="blind-art blind-art--interactive" data-position-graphic="${escapeHtml(id)}" role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${escapeHtml(percentOpen ?? 0)}" aria-valuetext="${escapeHtml(percentOpen===null?'Position unavailable':`${percentOpen}% open`)}" aria-label="Blind position for ${escapeHtml(label)}, percent open" data-movement="${escapeHtml(movementStatus)}">${fill}</div>${showPositionCue?'<span class="position-cue">Drag the blind to set position</span>':''}</div>`
+  const graphic = supportsPosition && !panelMode && !desktopOverview
+    ? `<div class="blind-art-wrap"><div class="blind-art blind-art--interactive" data-position-graphic="${escapeHtml(id)}" role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${escapeHtml(percentOpen ?? 0)}" aria-valuetext="${escapeHtml(percentOpen===null?'Position unavailable':`${percentOpen}% open`)}" aria-label="Blind position for ${escapeHtml(label)}, percent open" data-movement="${escapeHtml(movementStatus)}">${fill}</div>${showPositionCue?'<span class="position-cue">Drag to set position</span>':''}</div>`
     : `<div class="blind-art" data-movement="${escapeHtml(movementStatus)}" aria-hidden="true">${fill}</div>`;
-  return `<article class="card${cardVariant}" data-device-card="${escapeHtml(id)}" data-room="${escapeHtml(room||'')}">${header}<div class="blind-display${displayVariant}">${status}${graphic}</div>${controlsMarkup}<div class="card-messages" data-card-messages="${escapeHtml(id)}">${messageMarkup}</div><div class="card-foot">${footerMarkup}</div></article>`;
+  const overviewGraphic=desktopOverview&&supportsPosition?'':graphic;
+  return `<article class="card${cardVariant}" data-device-card="${escapeHtml(id)}" data-room="${escapeHtml(room||'')}">${header}<div class="blind-display${displayVariant}">${status}${positionReadout}${overviewGraphic}</div>${controlsMarkup}<div class="card-messages" data-card-messages="${escapeHtml(id)}">${messageMarkup}</div><div class="card-foot">${footerMarkup}</div></article>`;
 }
