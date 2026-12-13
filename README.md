@@ -110,6 +110,8 @@ docker run --detach \
 
 The container listens on port `8080` and stores persistent service state in `/data`. Docker runs `somaris healthcheck`, which derives its local health URL from `SOMARIS_LISTEN` and checks `/api/v1/health`. This is a liveness check: Bluetooth can be degraded while the container is healthy. Use `/api/v1/ready` to monitor Bluetooth adapter availability. Docker's health status alone does not restart an unhealthy container.
 
+On Linux hosts where Somaris will use physical Bluetooth, complete the host-side checks in [Linux Bluetooth with Compose](#linux-bluetooth-with-compose) before starting the service. Demo mode does not use Bluetooth.
+
 For a local Compose setup, start the service without creating a `.env` file:
 
 ```sh
@@ -144,9 +146,17 @@ The setup code is logged at warning level. If it does not appear, check that you
 
 ### Linux Bluetooth with Compose
 
-Compose mounts the host's `/run/dbus` directory read-only into the container, allowing Somaris to use the host system bus and BlueZ. The directory must already exist on the Docker daemon host; Compose will not create it. Set `SOMARIS_DBUS_DIR` in `.env` if that directory is elsewhere. The host must have a powered Bluetooth adapter, a running system D-Bus and BlueZ, and policies allowing the container's host-visible UID to use BlueZ. Docker Desktop runs its daemon in a Linux VM, so a desktop computer's native Bluetooth adapter is not made available by this mount.
+Do these checks on the Docker daemon host before the first `docker compose up -d` when using physical Bluetooth. The image runs as UID `10001` (user `somaris`). With standard rootful Docker and no user namespace remapping, BlueZ and the system bus see that same UID. Some D-Bus policies require the host to resolve it to a local account.
 
-The image runs as UID `10001` and owns `/data` with that UID. On Agentlab, D-Bus rejected this UID until a matching host account existed. If the same issue occurs on a Linux host without user-namespace remapping, first check `getent passwd 10001` and `getent passwd somaris`. If both are unused, an administrator can create a locked, non-login account with no home directory (the host group name and nologin path can vary by distribution):
+Check whether the image UID and account name are already assigned, and whether the `nogroup` group exists:
+
+```sh
+getent passwd 10001
+getent passwd somaris
+getent group nogroup
+```
+
+If both `getent passwd` commands return no entry, and UID `10001` is not reserved for another purpose on the host, create a locked, non-login account for Somaris. This keeps the container running as a non-root user and preserves the image's `/data` ownership:
 
 ```sh
 sudo useradd --system --uid 10001 --gid nogroup --no-create-home \
@@ -154,9 +164,27 @@ sudo useradd --system --uid 10001 --gid nogroup --no-create-home \
 getent passwd 10001
 ```
 
-Do not create a duplicate or reuse an unrelated account if the name or UID is already assigned. With rootless Docker or user-namespace remapping, determine the actual host-visible UID and its access rules instead. Agentlab's existing BlueZ policy allowed scanning without a custom rule; other hosts may require different D-Bus, BlueZ, or security policy. Diagnose the specific denial before changing permissions. Avoid running the container as root or granting privileged mode merely to access BlueZ.
+If `nogroup` does not exist, use an existing unprivileged group for `--gid`. Do not create a duplicate or reuse an unrelated account if the name or UID is already assigned; confirm that the identity used by the container is allowed by the host's D-Bus and BlueZ policies instead. With rootless Docker or user namespace remapping, determine the actual host-visible UID and its access rules; do not assume it is `10001`. Agentlab's BlueZ policy rejected UID `10001` until a matching host account existed, while other hosts may have different D-Bus and BlueZ policies.
 
-The mount exposes the host system bus to the container, subject to host policy. Read-only protects the mounted filesystem from modification; it does **not** make D-Bus messages read-only. A process in the container can call any host bus services its identity is authorized to use. The simulator can remain enabled while physical devices are tested; simulated devices are identified separately in the API.
+Also confirm that the host system bus and BlueZ are running and that the adapter is visible, powered, and not blocked:
+
+```sh
+test -S /run/dbus/system_bus_socket
+systemctl is-active dbus bluetooth
+bluetoothctl list
+rfkill list bluetooth
+bluetoothctl show
+```
+
+If rfkill reports a Bluetooth soft block, clear it with `sudo rfkill unblock bluetooth` and check again.
+
+If `SOMARIS_DBUS_DIR` is set to a non-default directory, check that directory's `system_bus_socket` instead.
+
+Compose mounts the host's `/run/dbus` directory read-only into the container. The directory must already exist on the Docker daemon host; Compose will not create it. Set `SOMARIS_DBUS_DIR` in `.env` if the socket is in another directory. The read-only mount protects files; D-Bus messages are still subject to host policy and the container's host-visible identity. Docker Desktop runs its daemon in a Linux VM, so a desktop computer's native Bluetooth adapter is not made available by this mount.
+
+The Settings page's Setup checks can confirm that the socket path is visible inside the container, but cannot verify host-side UID resolution or D-Bus authorization. A visible socket alone is not proof that Somaris can use BlueZ. Avoid running the container as root or granting privileged mode merely to access BlueZ.
+
+The simulator can remain enabled while physical devices are tested; simulated devices are identified separately in the API.
 
 Check `docker compose logs somaris`, `/api/v1/health`, and `/api/v1/ready` when diagnosing startup. A healthy scanner shows adapter availability, not proof that a blind can connect or accept commands. Use the managed-device `gatt_readiness` summary and command attempt history to distinguish fresh advertisements from recent GATT outcomes. Verify discovery, enrollment, GATT reads, and a supervised movement and stop with a physical blind. A write acknowledgement confirms the GATT response only; compare position telemetry to verify movement. If a write's outcome is uncertain, check telemetry before retrying. If BlueZ or D-Bus restarts, check readiness and logs for recovery; recreate the container with `docker compose up -d --force-recreate` if it does not reconnect. Restarting the host system bus can affect other services.
 

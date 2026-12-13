@@ -29,6 +29,20 @@ use crate::controller::{
 
 use super::{BA71_CHARACTERISTIC_UUID, SOMA_MANUFACTURER_ID, parse_soma_payload};
 
+#[cfg(target_os = "linux")]
+const ADAPTER_MANAGER_HINT: &str = concat!(
+    "On the host, run systemctl is-active dbus bluetooth, bluetoothctl list, and ",
+    "rfkill list bluetooth; confirm /run/dbus/system_bus_socket is mounted. With ",
+    "rootful Docker and no user namespace remapping, check getent passwd 10001; if ",
+    "UID 10001 and the somaris name are unused, follow the README to create the locked ",
+    "host account. For rootless Docker or user namespace remapping, check the host-mapped UID.",
+);
+#[cfg(not(target_os = "linux"))]
+const ADAPTER_MANAGER_HINT: &str = concat!(
+    "Check that the platform Bluetooth service is running and that this process is ",
+    "allowed to access it.",
+);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BleObservation {
     /// Host adapter identifier used to look this peripheral up for GATT work.
@@ -684,13 +698,19 @@ impl BtleplugAdapter {
         let manager = match tokio::time::timeout(Duration::from_secs(10), Manager::new()).await {
             Ok(Ok(manager)) => manager,
             Ok(Err(error)) => {
-                tracing::warn!(operation = "create_manager", %error, "BLE adapter initialization failed");
+                tracing::warn!(
+                    operation = "create_manager",
+                    %error,
+                    hint = ADAPTER_MANAGER_HINT,
+                    "BLE adapter initialization failed"
+                );
                 return Err(BleFailure::before_write(BleFailureStage::Adapter, true));
             }
             Err(_) => {
                 tracing::warn!(
                     operation = "create_manager",
                     timeout_seconds = 10,
+                    hint = ADAPTER_MANAGER_HINT,
                     "BLE adapter initialization timed out"
                 );
                 return Err(BleFailure::before_write(BleFailureStage::Adapter, true));

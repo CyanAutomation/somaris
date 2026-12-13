@@ -127,7 +127,7 @@ function renderSetupChecks(checks, demoMode = false) {
         return '<section id="settings-checks" class="panel settings-setup-checks"><h2>Setup checks</h2><p class="subtle">Self-hosted deployment checks are not used in this demo.</p></section>';
     if (!checks)
         return '<section id="settings-checks" class="panel settings-setup-checks"><h2>Setup checks</h2><p class="subtle" role="status">Checking Bluetooth and storage…</p></section>';
-    const rows = checks.checks.map(check => `<article class="setup-check setup-check--${escapeHtml(check.status)}"><div><strong>${escapeHtml(check.label)}</strong><p>${escapeHtml(check.message)}</p>${check.fix ? `<pre><code>${escapeHtml(check.fix)}</code></pre>` : ''}</div></article>`).join('');
+    const rows = checks.checks.map(check => `<article class="setup-check setup-check--${escapeHtml(check.status)}"><div><strong>${escapeHtml(check.label)}</strong><p>${escapeHtml(check.message)}</p>${check.fix ? `<p><strong>Next steps</strong></p><pre><code>${escapeHtml(check.fix)}</code></pre>` : ''}</div></article>`).join('');
     return `<section id="settings-checks" class="panel settings-setup-checks"><h2>Setup checks</h2><p class="subtle">Checks explain common Compose, Bluetooth, and storage issues.</p><div class="setup-checks">${rows}</div></section>`;
 }
 function renderSimulatorControls(simulators) {
