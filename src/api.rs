@@ -6434,7 +6434,10 @@ async fn get_setup_checks(State(state): State<AppState>) -> Response {
             label: "D-Bus system socket",
             status: if dbus_present { "ok" } else { "attention" },
             message: if dbus_present {
-                format!("Found {}.", dbus_socket.display())
+                format!(
+                    "Found {}. This confirms the path exists, but host D-Bus may still deny Somaris.",
+                    dbus_socket.display()
+                )
             } else {
                 format!(
                     "{} is missing; Somaris cannot reach host BlueZ.",
@@ -6460,12 +6463,19 @@ async fn get_setup_checks(State(state): State<AppState>) -> Response {
             } else if adapter_available {
                 "A Bluetooth adapter is available.".into()
             } else if simulator_enabled {
-                "No BlueZ adapter is available; simulated blinds remain usable.".into()
+                "Somaris cannot access a BlueZ adapter; simulated blinds remain usable.".into()
             } else {
-                "No BlueZ adapter is available.".into()
+                "Somaris cannot access a BlueZ adapter.".into()
             },
             fix: (!state.demo_mode && state.ble_enabled && !adapter_available).then_some(
-                "On the host, check `bluetoothctl list` and `systemctl status bluetooth`; ensure the container mounts the host system bus at /run/dbus.",
+                concat!(
+                    "Host checks: systemctl is-active dbus bluetooth; bluetoothctl list; rfkill ",
+                    "list bluetooth.\nSocket: confirm /run/dbus/system_bus_socket is mounted.\n",
+                    "UID: rootful Docker without user namespace remapping uses host UID 10001; ",
+                    "check getent passwd 10001. If UID 10001 and the somaris name are unused, ",
+                    "add the locked host account described in the README.\nFor rootless Docker ",
+                    "or user namespace remapping, check the host-mapped UID.",
+                ),
             ),
         },
         SetupCheck {
