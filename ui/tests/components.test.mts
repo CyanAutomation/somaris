@@ -41,6 +41,7 @@ import {
   renderDisclosure,
   renderDeviceList,
   renderPageHeader,
+  renderEnrollmentConfirmation,
   renderRoomManagementCard,
   renderMobileTabs,
   renderBatchControls,
@@ -165,6 +166,20 @@ test('home composition puts the demo guidance before the blinds and omits the du
     supportingMarkup:'<section id="supporting"></section>',
   }));
   assert.deepEqual([...root.children].map(child => child.id), ['hint','devices','supporting']);
+});
+
+test('home keeps a dismissible enrollment summary ahead of blind controls',()=>{
+ const summary=renderEnrollmentConfirmation({
+  enrollmentId:'blind-1',label:'Bedroom Right',room:'Bedroom',positionOpenPercent:0,
+  positionObservedAt:'2026-12-13T20:19:55.000Z',now:Date.UTC(2026,11,13,20,20,0),
+ });
+ const root=parseMarkup(renderHomeContent({
+  enrollmentConfirmationMarkup:summary,
+  deviceListMarkup:'<section id="devices"></section>',
+ }));
+
+ assert.deepEqual([...root.children].map(child=>child.id||child.className),['panel enrollment-confirmation','devices']);
+ assert.equal(root.querySelector('[data-action="enrollment-confirmation-dismiss"]')?.textContent,'Dismiss');
 });
 
 test('icon-only blind actions have named controls, visible glyphs and disabled states', () => {
@@ -1038,7 +1053,7 @@ test('room picker offers Unassigned, existing names, and a custom room field', (
   ]);
   assert.equal(select.options[2]?.getAttribute('selected'), '');
   assert.equal(select.getAttribute('aria-label'), 'Room');
-  assert.equal(select.getAttribute('aria-describedby'), 'blind-room-error');
+  assert.deepEqual(select.getAttribute('aria-describedby')?.split(/\s+/), ['blind-room-hint','blind-room-error']);
   const custom = picker.querySelector<HTMLInputElement>('[name="room_custom"]');
   assert.equal(custom?.getAttribute('maxlength'), '40');
   assert.equal(custom?.getAttribute('aria-describedby'), 'blind-room-custom-error');
