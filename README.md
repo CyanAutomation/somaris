@@ -110,9 +110,9 @@ docker run --detach \
 
 The container listens on port `8080` and stores persistent service state in `/data`. Docker runs `somaris healthcheck`, which derives its local health URL from `SOMARIS_LISTEN` and checks `/api/v1/health`. This is a liveness check: Bluetooth can be degraded while the container is healthy. Use `/api/v1/ready` to monitor Bluetooth adapter availability. Docker's health status alone does not restart an unhealthy container.
 
-For a local Compose setup, start the service without creating a `.env` file:
-
 On Linux hosts where Somaris will use physical Bluetooth, complete the host-side checks in [Linux Bluetooth with Compose](#linux-bluetooth-with-compose) before starting the service. Demo mode does not use Bluetooth.
+
+For a local Compose setup, start the service without creating a `.env` file:
 
 ```sh
 docker compose up -d
