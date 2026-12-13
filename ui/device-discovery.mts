@@ -54,11 +54,11 @@ export function renderDeviceDiscoveryGroup({source,count,cardsMarkup}:{
   count:number;
   cardsMarkup:string;
 }):string {
-  if(count<=0)return '';
+  if(count<=0||!cardsMarkup)return '';
   const isSimulator=source==='simulator';
   const name=isSimulator?'Nearby simulators':'Nearby Bluetooth blinds';
   const id=isSimulator?'nearby-simulators':'nearby-bluetooth-blinds';
-  const cards=cardsMarkup||'<p class="device-discovery-group__more">More devices in this group are available below. Use Show more devices to view them.</p>';
+  const cards=cardsMarkup;
   return `<section class="discovery-group" data-discovery-group="${source}" aria-labelledby="${id}"><div class="section-heading discovery-group__heading"><h2 id="${id}">${name}</h2><span class="count" data-discovery-count>${count} found</span></div><div class="stack device-discovery-group__cards">${cards}</div></section>`;
 }
 
@@ -72,6 +72,7 @@ export function renderEnrollmentConfirmation({enrollmentId,label,room,positionOp
 }):string {
   const safeLabel=escapeHtml(label);
   const safeRoom=escapeHtml(room?.trim()||'Unassigned');
+  const safeTitleId=escapeHtml(`enrollment-confirmation-title-${encodeURIComponent(enrollmentId)}`);
   const status=`<p class="enrollment-confirmation__status" role="status"><strong>${safeLabel}</strong> added to <strong>${safeRoom}</strong>.</p>`;
   const hasPosition=typeof positionOpenPercent==='number'
     && Number.isInteger(positionOpenPercent)&&positionOpenPercent>=0&&positionOpenPercent<=100;
@@ -80,7 +81,7 @@ export function renderEnrollmentConfirmation({enrollmentId,label,room,positionOp
     ? `<p class="enrollment-confirmation__position">Last reported position: ${positionOpenPercent}% open · <time datetime="${escapeHtml(new Date(observed).toISOString())}" title="${escapeHtml(new Date(observed).toLocaleString())}">${escapeHtml(formatSeenAgo(now-observed).replace(/^Seen /,''))}</time></p>`
     : '<p class="enrollment-confirmation__position">No position has been reported yet.</p>';
   const detailsHref=`#details/${encodeURIComponent(enrollmentId)}`;
-  return `<section class="panel enrollment-confirmation" aria-labelledby="enrollment-confirmation-title"><div class="enrollment-confirmation__layout"><div class="enrollment-confirmation__copy"><h2 id="enrollment-confirmation-title">Blind added</h2>${status}${position}<p class="field-hint">Enrollment does not test movement.</p></div><div class="enrollment-confirmation__actions"><a class="button secondary" href="${escapeHtml(detailsHref)}">View details</a><button type="button" class="button secondary" data-action="enrollment-confirmation-dismiss">Dismiss</button></div></div></section>`;
+  return `<section class="panel enrollment-confirmation" aria-labelledby="${safeTitleId}"><div class="enrollment-confirmation__layout"><div class="enrollment-confirmation__copy"><h2 id="${safeTitleId}">Blind added</h2>${status}${position}<p class="field-hint">Enrollment does not test movement.</p></div><div class="enrollment-confirmation__actions"><a class="button secondary" href="${escapeHtml(detailsHref)}">View details</a><button type="button" class="button secondary" data-action="enrollment-confirmation-dismiss">Dismiss</button></div></div></section>`;
 }
 
 function formatSeenAgo(elapsedMs:number):string {

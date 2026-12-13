@@ -61,3 +61,16 @@ test('enrollment confirmation remains useful before the first position report',(
  assert.match(root.textContent||'',/No position has been reported yet/);
  assert.match(root.textContent||'',/Enrollment does not test movement/);
 });
+
+test('enrollment confirmation heading IDs are unique per enrollment',()=>{
+ const root=parse([
+  renderEnrollmentConfirmation({enrollmentId:'blind-1',label:'Bedroom blind',room:null,positionOpenPercent:null,positionObservedAt:null}),
+  renderEnrollmentConfirmation({enrollmentId:'blind/2',label:'Study blind',room:null,positionOpenPercent:null,positionObservedAt:null}),
+ ].join(''));
+ const sections=[...root.querySelectorAll<HTMLElement>('.enrollment-confirmation')];
+ const headingIds=sections.map(section=>section.querySelector('h2')?.id);
+
+ assert.deepEqual(headingIds,['enrollment-confirmation-title-blind-1','enrollment-confirmation-title-blind%2F2']);
+ assert.equal(new Set(headingIds).size,2);
+ assert.deepEqual(sections.map(section=>section.getAttribute('aria-labelledby')),headingIds);
+});

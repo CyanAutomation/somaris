@@ -25,8 +25,8 @@ export function renderAddDevicePage({
   const intro = demoMode
     ? 'This demo lists simulated blinds only; Bluetooth discovery is unavailable here.'
     : 'Add a nearby Bluetooth blind or connect a supported Shelly controller over your LAN.';
-  const enrolled = new Set(managed.map(device => `${device.enrollment.logical_id}\\u0000${!!device.enrollment.is_simulated}`));
-  const available = observations.filter(observation => !enrolled.has(`${observation.logical_id}\\u0000${!!observation.is_simulated}`));
+  const enrolled = new Set(managed.map(device => `${device.enrollment.logical_id}\u0000${!!device.enrollment.is_simulated}`));
+  const available = observations.filter(observation => !enrolled.has(`${observation.logical_id}\u0000${!!observation.is_simulated}`));
   const page = windowPage(available, visibleCount);
   const bluetooth=page.items.filter(observation=>!observation.is_simulated);
   const simulators=page.items.filter(observation=>observation.is_simulated);

@@ -24,6 +24,11 @@ async fn dashboard_and_assets_are_served_with_correct_content_types() {
         ),
         ("/ui/add-page.mjs", "text/javascript", "renderAddDevicePage"),
         (
+            "/ui/device-discovery.mjs",
+            "text/javascript",
+            "renderDeviceDiscoveryGroup",
+        ),
+        (
             "/ui/lan-enrollment.mjs",
             "text/javascript",
             "parseShellyOrigin",
@@ -96,6 +101,7 @@ async fn service_worker_is_allowed_to_control_the_root_scope_and_skips_api_respo
     assert!(worker.contains("url.pathname.startsWith('/api/')"));
     assert!(worker.contains("precache-manifest"));
     assert!(worker.contains("'/ui/add-page.mjs'"));
+    assert!(worker.contains("'/ui/device-discovery.mjs'"));
     assert!(worker.contains("'/ui/lan-enrollment.mjs'"));
     assert!(worker.contains("'/ui/admin-auth.mjs'"));
     assert!(worker.contains("'/ui/clock.mjs'"));

@@ -64,7 +64,7 @@ test('service worker reloads only after a user-requested waiting worker activati
 
 test('static app changes advance the offline shell cache version',()=>{
  const worker=readFileSync(new URL('../sw.js',import.meta.url),'utf8');
- assert.match(worker,/const CACHE_NAME = 'somaris-shell-v6'/);
+ assert.match(worker,/const CACHE_NAME = 'somaris-shell-v7'/);
  assert.match(worker,/\/ui\/lan-enrollment\.mjs/);
 });
 

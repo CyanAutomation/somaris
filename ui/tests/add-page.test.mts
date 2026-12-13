@@ -57,6 +57,21 @@ test('nearby devices are grouped by source with per-group counts',()=>{
  assert.equal(groups[1]?.querySelectorAll('[data-discovery-card]').length,1);
 });
 
+test('discovery groups without cards in the current page window are omitted',()=>{
+ const root=parsePage(renderAddDevicePage({
+  ...pageOptions,
+  visibleCount:1,
+  observations:[
+   {id:'hardware-1',logical_id:'somaris-abc123',advertised_name:'Bedroom blind',freshness:'fresh'},
+   {id:'simulator-1',logical_id:'simulator-1',advertised_name:'Somaris Simulator 1',is_simulated:true,freshness:'fresh'},
+  ],
+ }));
+
+ assert.ok(root.querySelector('[data-discovery-group="bluetooth"]'));
+ assert.equal(root.querySelector('[data-discovery-group="simulator"]')!==null,false);
+ assert.doesNotMatch(root.textContent||'',/More devices in this group are available below/);
+});
+
 test('device cards preserve the detected name, suggest a clean display name, and show useful identity details',()=>{
  const root=parsePage(renderAddDevicePage({
   ...pageOptions,
