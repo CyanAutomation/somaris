@@ -4,6 +4,7 @@ import { renderInfoGrid } from './page-components.mjs';
 export { escapeHtml };
 export { renderDeviceList, renderHomeSupportingSections, renderInfoGrid, renderPageHeader } from './page-components.mjs';
 export { renderSnackbar, renderSnackbarRegion } from './snackbar-components.mjs';
+export { renderDeviceDiscoveryGroup, renderDeviceSourceBadge, renderEnrollmentConfirmation, renderObservationFreshness, renderObservationIdentity, suggestDisplayName } from './device-discovery.mjs';
 const icons = {
     add: '<path d="M12 5v14M5 12h14"/>',
     activity: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
@@ -404,7 +405,7 @@ export function roomFromChoice(choice, customName = '') {
         return null;
     }
 }
-export function renderRoomPicker({ id, rooms, selectedRoom = null }) {
+export function renderRoomPicker({ id, rooms, selectedRoom = null, helperText = 'Optional. You can assign a room later from blind details.' }) {
     const optionMarkup = rooms.map(room => {
         const value = roomChoiceValue(room);
         const selected = selectedRoom?.toLowerCase() === room.toLowerCase() ? ' selected' : '';
@@ -414,7 +415,10 @@ export function renderRoomPicker({ id, rooms, selectedRoom = null }) {
         ? roomChoiceValue(selectedRoom)
         : 'unassigned';
     const customId = `${id}-custom`;
-    return `<div class="room-picker"><label class="field" for="${escapeHtml(id)}">Room<select id="${escapeHtml(id)}" name="room_choice" data-room-choice aria-label="Room" aria-describedby="${escapeHtml(id)}-error"><option value="unassigned"${selectedValue === 'unassigned' ? ' selected' : ''}>Unassigned</option>${optionMarkup}<option value="custom">Create a room…</option></select></label><div class="room-picker__custom-field" data-room-custom-field hidden><label class="field" for="${escapeHtml(customId)}">New room name<input id="${escapeHtml(customId)}" name="room_custom" maxlength="40" autocomplete="off" placeholder="e.g. Living Room" data-room-custom-input aria-invalid="false" aria-describedby="${escapeHtml(customId)}-error"></label><span id="${escapeHtml(customId)}-error" class="field-error" data-room-error hidden role="alert"></span></div><span id="${escapeHtml(id)}-error" class="field-error" data-room-choice-error hidden role="alert"></span></div>`;
+    const safeId = escapeHtml(id);
+    const hint = helperText ? `<span id="${safeId}-hint" class="field-hint room-picker__hint" data-room-hint>${escapeHtml(helperText)}</span>` : '';
+    const describedBy = [helperText ? `${safeId}-hint` : '', `${safeId}-error`].filter(Boolean).join(' ');
+    return `<div class="room-picker"><label class="field" for="${safeId}">Room<select id="${safeId}" name="room_choice" data-room-choice aria-label="Room" aria-describedby="${escapeHtml(describedBy)}"><option value="unassigned"${selectedValue === 'unassigned' ? ' selected' : ''}>Unassigned</option>${optionMarkup}<option value="custom">Create a room…</option></select></label>${hint}<div class="room-picker__custom-field" data-room-custom-field hidden><label class="field" for="${escapeHtml(customId)}">New room name<input id="${escapeHtml(customId)}" name="room_custom" maxlength="40" autocomplete="off" placeholder="e.g. Living Room" data-room-custom-input aria-invalid="false" aria-describedby="${escapeHtml(customId)}-error"></label><span id="${escapeHtml(customId)}-error" class="field-error" data-room-error hidden role="alert"></span></div><span id="${safeId}-error" class="field-error" data-room-choice-error hidden role="alert"></span></div>`;
 }
 export function renderLanEnrollmentForm({ drivers, rooms }) {
     const firstDriver = drivers[0];
@@ -422,7 +426,7 @@ export function renderLanEnrollmentForm({ drivers, rooms }) {
         return '';
     const driverOptions = drivers.map((driver, index) => `<option value="${escapeHtml(driver.id)}" data-component-hint="${escapeHtml(driver.componentHint)}" data-component-max="${driver.maxComponentId ?? ''}"${index === 0 ? ' selected' : ''}>${escapeHtml(driver.label)}</option>`).join('');
     const componentMax = firstDriver.maxComponentId === null ? '' : ` max="${firstDriver.maxComponentId}"`;
-    return `<section class="panel lan-enrollment"><h2>Add a Shelly blind</h2><p class="message">Shelly controllers do not appear in Bluetooth discovery. Add one by its LAN address. Use a private LAN IP; no per-device server configuration is needed.</p><form class="lan-enrollment__form" data-enroll-lan novalidate><label class="field" for="lan-driver-id"><span>Shelly model</span><select id="lan-driver-id" name="driver_id" data-lan-driver required>${driverOptions}</select></label><label class="field" for="lan-base-url"><span>Device IP origin</span><input id="lan-base-url" type="url" name="base_url" inputmode="url" autocomplete="url" required placeholder="http://192.168.1.20" data-lan-base-url aria-invalid="false" aria-describedby="lan-base-url-hint lan-base-url-error"><span id="lan-base-url-hint" class="field-hint">Enter a bare HTTP(S) private LAN IP address.</span><span id="lan-base-url-error" class="field-error" data-lan-base-url-error hidden role="alert"></span></label><label class="field" for="lan-component-id"><span>Component ID</span><input id="lan-component-id" type="number" name="component_id" min="0"${componentMax} step="1" value="0" required data-lan-component-id aria-invalid="false" aria-describedby="lan-component-id-hint lan-component-id-error"><span id="lan-component-id-hint" class="field-hint" data-lan-component-hint>${escapeHtml(firstDriver.componentHint)}</span><span id="lan-component-id-error" class="field-error" data-lan-component-id-error hidden role="alert"></span></label><label class="field" for="lan-display-name"><span>Display name</span><input id="lan-display-name" type="text" name="label" maxlength="64" required data-display-name aria-invalid="false" aria-describedby="lan-display-name-error"><span id="lan-display-name-error" class="field-error" data-lan-label-error hidden role="alert"></span></label>${renderRoomPicker({ id: 'lan-room-choice', rooms })}<div class="lan-enrollment__actions">${renderButton({ label: 'Add Shelly blind', type: 'submit', icon: 'add', variant: 'secondary' })}</div></form></section>`;
+    return `<section class="lan-enrollment"><h2 id="lan-enrollment-heading">Add a Shelly blind</h2><p class="message">Shelly controllers do not appear in Bluetooth discovery. Add one by its LAN address. Use a private LAN IP; no per-device server configuration is needed.</p><form class="lan-enrollment__form" data-enroll-lan aria-labelledby="lan-enrollment-heading" novalidate><label class="field" for="lan-driver-id"><span>Shelly model</span><select id="lan-driver-id" name="driver_id" data-lan-driver required>${driverOptions}</select></label><label class="field" for="lan-base-url"><span>Device IP origin</span><input id="lan-base-url" type="url" name="base_url" inputmode="url" autocomplete="url" required placeholder="http://192.168.1.20" data-lan-base-url aria-invalid="false" aria-describedby="lan-base-url-hint lan-base-url-error"><span id="lan-base-url-hint" class="field-hint">Enter a bare HTTP(S) private LAN IP address.</span><span id="lan-base-url-error" class="field-error" data-lan-base-url-error hidden role="alert"></span></label><label class="field" for="lan-component-id"><span>Component ID</span><input id="lan-component-id" type="number" name="component_id" min="0"${componentMax} step="1" value="0" required data-lan-component-id aria-invalid="false" aria-describedby="lan-component-id-hint lan-component-id-error"><span id="lan-component-id-hint" class="field-hint" data-lan-component-hint>${escapeHtml(firstDriver.componentHint)}</span><span id="lan-component-id-error" class="field-error" data-lan-component-id-error hidden role="alert"></span></label><label class="field" for="lan-display-name"><span>Display name</span><input id="lan-display-name" type="text" name="label" maxlength="64" required data-display-name aria-invalid="false" aria-describedby="lan-display-name-error"><span id="lan-display-name-error" class="field-error" data-lan-label-error hidden role="alert"></span></label>${renderRoomPicker({ id: 'lan-room-choice', rooms })}<div class="lan-enrollment__actions">${renderButton({ label: 'Add Shelly blind', type: 'submit', icon: 'add', variant: 'secondary' })}</div></form></section>`;
 }
 export function syncLanComponentField(form) {
     const driverSelect = form.querySelector('[data-lan-driver]');
@@ -516,8 +520,8 @@ export function renderAddDeviceEmptyState({ demoMode, adapterAvailable }) {
         actionMarkup: renderIconButton({ label: 'Refresh devices', action: 'refresh', icon: 'refresh', variant: 'secondary' }),
     });
 }
-export function renderHomeContent({ deviceListMarkup, demoHintMarkup = '', supportingMarkup = '' }) {
-    return `${demoHintMarkup}${deviceListMarkup}${supportingMarkup}`;
+export function renderHomeContent({ deviceListMarkup, demoHintMarkup = '', enrollmentConfirmationMarkup = '', supportingMarkup = '' }) {
+    return `${demoHintMarkup}${enrollmentConfirmationMarkup}${deviceListMarkup}${supportingMarkup}`;
 }
 export function renderDisclosure({ label, contentMarkup, variant = '' }) {
     const classes = ['disclosure', variant].filter(Boolean).map(escapeHtml).join(' ');

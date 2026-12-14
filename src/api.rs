@@ -2086,6 +2086,7 @@ pub fn router(state: AppState) -> Router {
         .route("/ui/app.mjs", get(ui_app))
         .route("/ui/admin-auth.mjs", get(ui_admin_auth))
         .route("/ui/add-page.mjs", get(ui_add_page))
+        .route("/ui/device-discovery.mjs", get(ui_device_discovery))
         .route("/ui/lan-enrollment.mjs", get(ui_lan_enrollment))
         .route("/ui/lazy-module.mjs", get(ui_lazy_module))
         .route("/ui/pagination.mjs", get(ui_pagination))
@@ -2302,6 +2303,13 @@ async fn ui_add_page() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
         include_str!("../ui/add-page.mjs"),
+    )
+}
+
+async fn ui_device_discovery() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        include_str!("../ui/device-discovery.mjs"),
     )
 }
 

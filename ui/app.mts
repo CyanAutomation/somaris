@@ -36,6 +36,7 @@ import {
   renderCalibrationControls,
   renderEmptyState,
   renderHomeContent,
+  renderEnrollmentConfirmation,
   renderPageHeader,
   renderDisclosure,
   renderMobileTabs,
@@ -207,6 +208,7 @@ const snackbarRoot = typeof document === 'undefined' ? null : document.querySele
 let renderSnackbars: (items: SnackbarItem[]) => void = () => {};
 const snackbarQueue = new SnackbarQueue({onChange:items => renderSnackbars(items)});
 const state: DashboardState = {demoMode:false, managed:[], observations:[], diagnostics:null, activity:[], commands:{}, batch:null, serviceError:null, confirmingRemovalId:null, pendingRemovalFocusId:null, removingEnrollmentId:null, busy:new Set(), reconciliationRequired:new Set(), tokens:{}, simulators:null, notify:item=>snackbarQueue.push(item), dismissNotification:key=>snackbarQueue.dismissByKey(key)};
+let recentEnrollmentConfirmation: {id:string;label:string;room:string|null}|null=null;
 let visibleManagedCount = UI_PAGE_SIZE;
 let visibleNearbyCount = UI_PAGE_SIZE;
 let demoSessionRecovery: Promise<void> | null = null;
@@ -795,7 +797,21 @@ function home() {
   activityMarkup:panelMode?'':activityPanel(),
   serviceMarkup:panelMode?'':serviceMarkup,
  });
- return renderHomeContent({deviceListMarkup:listMarkup,demoHintMarkup:demoHint,supportingMarkup:supportingSections});
+ return renderHomeContent({deviceListMarkup:listMarkup,demoHintMarkup:demoHint,enrollmentConfirmationMarkup:recentEnrollmentMarkup(),supportingMarkup:supportingSections});
+}
+function recentEnrollmentMarkup():string {
+ if(!recentEnrollmentConfirmation)return '';
+ const enrollment=recentEnrollmentConfirmation;
+ const device=state.managed.find(item=>item.enrollment.id===enrollment.id);
+ const closedPercent=device?.position?.current_closed_percent;
+ const openPercent=typeof closedPercent==='number'&&Number.isInteger(closedPercent)&&closedPercent>=0&&closedPercent<=100?100-closedPercent:null;
+ return renderEnrollmentConfirmation({
+  enrollmentId:enrollment.id,
+  label:device?.enrollment.label||enrollment.label,
+  room:device?.enrollment.room||enrollment.room,
+  positionOpenPercent:openPercent,
+  positionObservedAt:device?.position_observed_at,
+ });
 }
 function scannerSummary(){ const s=state.diagnostics?.scanner; if(state.demoMode)return state.diagnostics?.simulator_ready?'Everything is working':'Simulator unavailable'; if(!s) return 'Service status unavailable'; return s.adapter_available ? (s.scan_active?'Bluetooth adapter available · scanning':'Bluetooth adapter available') : 'Bluetooth adapter unavailable · retrying'; }
 function back(){ return renderBackButton(); }
@@ -1885,6 +1901,7 @@ const clickActionHandlers: Record<string, ClickActionHandler> = {
  'activity-toggle':()=>{const expanded=activityCollapsedByUser??document.documentElement.dataset.displayMode!=='mobile';activityCollapsedByUser=!expanded;render();return true;},
  'more-managed':()=>{visibleManagedCount+=UI_PAGE_SIZE;render();return true;},
  'more-nearby':()=>{visibleNearbyCount+=UI_PAGE_SIZE;render();return true;},
+ 'enrollment-confirmation-dismiss':()=>{recentEnrollmentConfirmation=null;render();return true;},
  'demo-hint-dismiss':()=>{hintDismissed=true;try{globalThis.localStorage?.setItem('somaris-demo-hint-dismissed','true');}catch{}render();return true;},
  'undo-position':(_argument,id,deviceId)=>{const position=Number(id);if(positionUndo&&positionUndo.id===deviceId&&positionUndo.expires>Date.now()&&state.tokens[deviceId]===positionUndo.commandToken)void sendCommand(deviceId,'set_position',position);return true;},
  'undo-batch':()=>{void undoBatchTargets();return true;},
@@ -1992,7 +2009,12 @@ async function submitEnrollmentForm(form: HTMLFormElement): Promise<void> {
  if(!id || !label)return;
  if(button){button.disabled=true;button.innerHTML=renderIcon('spinner');button.setAttribute('aria-label',`Adding ${label}`);button.title=`Adding ${label}`;}
  const added=await enrollBlind(state,api,()=>refreshService(state,api),id,label,roomValue.room);
- if(added)location.hash='home';
+ if(added){
+  const observation=state.observations.find(item=>item.id===id);
+  const enrolled=state.managed.find(item=>item.enrollment.label===label&&(!observation||(item.enrollment.logical_id===observation.logical_id&&!!item.enrollment.is_simulated===!!observation.is_simulated)));
+  recentEnrollmentConfirmation=enrolled?{id:enrolled.enrollment.id,label,room:roomValue.room}:null;
+  location.hash='home';
+ }
  render();
 }
 
@@ -2033,7 +2055,11 @@ async function submitLanEnrollmentForm(form:HTMLFormElement):Promise<void>{
  const button=form.querySelector<HTMLButtonElement>('button[type="submit"]');
  if(button){button.disabled=true;button.innerHTML=renderIcon('spinner');button.setAttribute('aria-label',`Adding ${label}`);button.title=`Adding ${label}`;}
  const added=await enrollLanBlind(state,api,()=>refreshService(state,api),driver.id,{base_url:parsedOrigin.origin,component_id:Number(componentInput.value)},label,roomValue.room);
- if(added)location.hash='home';
+ if(added){
+  const enrolled=state.managed.find(item=>item.enrollment.label===label&&(item.enrollment.room||null)===roomValue.room);
+  recentEnrollmentConfirmation=enrolled?{id:enrolled.enrollment.id,label,room:roomValue.room}:null;
+  location.hash='home';
+ }
  render();
 }
 

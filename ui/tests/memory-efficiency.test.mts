@@ -58,7 +58,7 @@ test('nearby device page renders forms only for its visible window',()=>{
   visibleCount:24,
   now:Date.parse('2026-11-21T00:00:00.000Z'),
  });
- assert.equal((page.match(/<form class="panel device-row"/g)||[]).length,24);
+ assert.equal((page.match(/<form [^>]*data-discovery-card/g)||[]).length,24);
  assert.match(page,/100 found/);
  assert.match(page,/Showing 24 of 100/);
  assert.match(page,/data-action="more-nearby"/);

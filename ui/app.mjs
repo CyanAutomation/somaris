@@ -1,4 +1,4 @@
-import { escapeHtml, renderBlindActions, renderBlindCard, renderBlindStatus, renderIcon, renderButton, renderIconButton, renderLinkButton, renderDismissButton, renderDemoBanner, renderRoomGroup, renderRoomSection, renderRoomCollection, renderRoomPicker, roomFromChoice, renderServiceSummary, renderIconLinkButton, renderDestructiveButton, renderConfirmationPanel, renderDeviceList, renderChoiceField, renderTopbarActions, DISPLAY_MODE_OPTIONS, renderHomeSupportingSections, syncLanComponentField, renderBatchControls, renderPanelNotice, renderInfoGrid, renderBatteryReading, renderRelativeTime, relativeTimeLabel, renderActivitySection, renderBackButton, renderMotorSpeedControl, renderCalibrationControls, renderEmptyState, renderHomeContent, renderPageHeader, renderDisclosure, renderMobileTabs, renderSnackbar, renderSnackbarRegion, } from './components.mjs';
+import { escapeHtml, renderBlindActions, renderBlindCard, renderBlindStatus, renderIcon, renderButton, renderIconButton, renderLinkButton, renderDismissButton, renderDemoBanner, renderRoomGroup, renderRoomSection, renderRoomCollection, renderRoomPicker, roomFromChoice, renderServiceSummary, renderIconLinkButton, renderDestructiveButton, renderConfirmationPanel, renderDeviceList, renderChoiceField, renderTopbarActions, DISPLAY_MODE_OPTIONS, renderHomeSupportingSections, syncLanComponentField, renderBatchControls, renderPanelNotice, renderInfoGrid, renderBatteryReading, renderRelativeTime, relativeTimeLabel, renderActivitySection, renderBackButton, renderMotorSpeedControl, renderCalibrationControls, renderEmptyState, renderHomeContent, renderEnrollmentConfirmation, renderPageHeader, renderDisclosure, renderMobileTabs, renderSnackbar, renderSnackbarRegion, } from './components.mjs';
 import { UI_PAGE_SIZE, windowPage, renderLoadMore } from './pagination.mjs';
 import { changeAdministratorPassphrase, passphraseConfirmationError, passphraseLengthError } from './admin-auth.mjs';
 import { createLazyModule } from './lazy-module.mjs';
@@ -137,6 +137,7 @@ const snackbarRoot = typeof document === 'undefined' ? null : document.querySele
 let renderSnackbars = () => { };
 const snackbarQueue = new SnackbarQueue({ onChange: items => renderSnackbars(items) });
 const state = { demoMode: false, managed: [], observations: [], diagnostics: null, activity: [], commands: {}, batch: null, serviceError: null, confirmingRemovalId: null, pendingRemovalFocusId: null, removingEnrollmentId: null, busy: new Set(), reconciliationRequired: new Set(), tokens: {}, simulators: null, notify: item => snackbarQueue.push(item), dismissNotification: key => snackbarQueue.dismissByKey(key) };
+let recentEnrollmentConfirmation = null;
 let visibleManagedCount = UI_PAGE_SIZE;
 let visibleNearbyCount = UI_PAGE_SIZE;
 let demoSessionRecovery = null;
@@ -748,7 +749,22 @@ function home() {
         activityMarkup: panelMode ? '' : activityPanel(),
         serviceMarkup: panelMode ? '' : serviceMarkup,
     });
-    return renderHomeContent({ deviceListMarkup: listMarkup, demoHintMarkup: demoHint, supportingMarkup: supportingSections });
+    return renderHomeContent({ deviceListMarkup: listMarkup, demoHintMarkup: demoHint, enrollmentConfirmationMarkup: recentEnrollmentMarkup(), supportingMarkup: supportingSections });
+}
+function recentEnrollmentMarkup() {
+    if (!recentEnrollmentConfirmation)
+        return '';
+    const enrollment = recentEnrollmentConfirmation;
+    const device = state.managed.find(item => item.enrollment.id === enrollment.id);
+    const closedPercent = device?.position?.current_closed_percent;
+    const openPercent = typeof closedPercent === 'number' && Number.isInteger(closedPercent) && closedPercent >= 0 && closedPercent <= 100 ? 100 - closedPercent : null;
+    return renderEnrollmentConfirmation({
+        enrollmentId: enrollment.id,
+        label: device?.enrollment.label || enrollment.label,
+        room: device?.enrollment.room || enrollment.room,
+        positionOpenPercent: openPercent,
+        positionObservedAt: device?.position_observed_at,
+    });
 }
 function scannerSummary() { const s = state.diagnostics?.scanner; if (state.demoMode)
     return state.diagnostics?.simulator_ready ? 'Everything is working' : 'Simulator unavailable'; if (!s)
@@ -2006,6 +2022,7 @@ const clickActionHandlers = {
     'activity-toggle': () => { const expanded = activityCollapsedByUser ?? document.documentElement.dataset.displayMode !== 'mobile'; activityCollapsedByUser = !expanded; render(); return true; },
     'more-managed': () => { visibleManagedCount += UI_PAGE_SIZE; render(); return true; },
     'more-nearby': () => { visibleNearbyCount += UI_PAGE_SIZE; render(); return true; },
+    'enrollment-confirmation-dismiss': () => { recentEnrollmentConfirmation = null; render(); return true; },
     'demo-hint-dismiss': () => { hintDismissed = true; try {
         globalThis.localStorage?.setItem('somaris-demo-hint-dismissed', 'true');
     }
@@ -2127,8 +2144,12 @@ async function submitEnrollmentForm(form) {
         button.title = `Adding ${label}`;
     }
     const added = await enrollBlind(state, api, () => refreshService(state, api), id, label, roomValue.room);
-    if (added)
+    if (added) {
+        const observation = state.observations.find(item => item.id === id);
+        const enrolled = state.managed.find(item => item.enrollment.label === label && (!observation || (item.enrollment.logical_id === observation.logical_id && !!item.enrollment.is_simulated === !!observation.is_simulated)));
+        recentEnrollmentConfirmation = enrolled ? { id: enrolled.enrollment.id, label, room: roomValue.room } : null;
         location.hash = 'home';
+    }
     render();
 }
 async function submitLanEnrollmentForm(form) {
@@ -2178,8 +2199,11 @@ async function submitLanEnrollmentForm(form) {
         button.title = `Adding ${label}`;
     }
     const added = await enrollLanBlind(state, api, () => refreshService(state, api), driver.id, { base_url: parsedOrigin.origin, component_id: Number(componentInput.value) }, label, roomValue.room);
-    if (added)
+    if (added) {
+        const enrolled = state.managed.find(item => item.enrollment.label === label && (item.enrollment.room || null) === roomValue.room);
+        recentEnrollmentConfirmation = enrolled ? { id: enrolled.enrollment.id, label, room: roomValue.room } : null;
         location.hash = 'home';
+    }
     render();
 }
 function roomValueFromForm(form) {
