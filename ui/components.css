@@ -208,6 +208,20 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .room-management-card__editor .field{margin:0}
 .room-management-card__editor input{min-height:44px}
 .room-management-card__editor-actions{align-self:end}
+.room-blind-list{padding-top:14px;border-top:1px solid var(--color-border)}
+.room-blind-list h3{margin:0 0 8px;font-size:15px}
+.room-blind-list ul{display:flex;flex-wrap:wrap;gap:6px;margin:0;padding:0;list-style:none}
+.room-blind-list li{padding:6px 10px;border-radius:999px;background:var(--color-raised);color:var(--color-text);font-size:14px}
+.portable-config-tools{display:grid;gap:16px;margin-top:20px;padding-top:18px;border-top:1px solid var(--color-border)}
+.portable-config-tools h3,.portable-config-preview h3{margin:0}
+.portable-config-tools__actions{display:flex;flex-wrap:wrap;gap:8px}
+.portable-config-tools__actions .button{min-height:44px}
+.portable-config-tools .field{margin:0}
+.portable-config-preview{display:grid;gap:10px;padding:16px;border:1px solid var(--color-border);border-radius:var(--radius-card);background:var(--color-raised)}
+.portable-config-preview__changes{display:grid;gap:8px;margin:0;padding-left:20px}
+.portable-config-preview__changes li{display:grid;gap:3px}
+.portable-config-preview .message,.portable-config-preview .notice{margin:0}
+.file-field input{min-height:44px}
 .room-picker{display:grid;grid-template-columns:minmax(160px,1fr) minmax(160px,1fr);gap:10px;align-items:start}
 .room-picker .field{margin:0}
 .room-picker select,.room-picker input{min-height:44px}

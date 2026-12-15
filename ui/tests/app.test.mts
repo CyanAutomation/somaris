@@ -115,8 +115,8 @@ test('field validation describes visible errors and preserves helper text',()=>{
 
 test('room names and counts are normalized, sorted, and deduplicated without case',async()=>{
  const {roomNamesFromDevices,roomSummariesFromDevices,validateRoomName}=await import('../app.mjs') as unknown as {
-  roomNamesFromDevices:(devices:ManagedDevice[])=>string[];
-  roomSummariesFromDevices:(devices:ManagedDevice[])=>{name:string;blind_count:number}[];
+  roomNamesFromDevices:(devices:ManagedDevice[],savedRooms?:{id?:string;name:string;blind_count:number}[])=>string[];
+  roomSummariesFromDevices:(devices:ManagedDevice[],savedRooms?:{id?:string;name:string;blind_count:number}[])=>{id?:string;name:string;blind_count:number}[];
   validateRoomName:(value:string)=>string;
  };
  assert.equal(validateRoomName('  '),'Enter a room name.');
@@ -134,6 +134,13 @@ test('room names and counts are normalized, sorted, and deduplicated without cas
  assert.deepEqual(roomSummariesFromDevices(devices),[
   {name:'Living Room',blind_count:2},
   {name:'Study',blind_count:1},
+ ]);
+ const firstClass=roomSummariesFromDevices([
+  {enrollment:{id:'one',room:'Nursery',room_id:'room-nursery'}},
+ ],[{id:'room-nursery',name:'Nursery',blind_count:1},{id:'room-empty',name:'Empty Room',blind_count:0}]);
+ assert.deepEqual(firstClass,[
+  {id:'room-empty',name:'Empty Room',blind_count:0},
+  {id:'room-nursery',name:'Nursery',blind_count:1},
  ]);
 });
 
@@ -413,7 +420,7 @@ test('managed device cards preserve targets, status details, and panel safety st
  const {renderManagedDeviceCard} = await import('../app.mjs');
  const now=Date.parse('2026-11-15T17:00:00Z');
  const dashboard: DashboardState = {
-  demoMode:false,managed:[],observations:[],diagnostics:null,activity:[],commands:{},batch:null,
+  demoMode:false,managed:[],rooms:[],observations:[],diagnostics:null,activity:[],commands:{},batch:null,
   serviceError:null,confirmingRemovalId:null,pendingRemovalFocusId:null,removingEnrollmentId:null,
   busy:new Set(),reconciliationRequired:new Set(),tokens:{},simulators:null,
   notify:()=>{},dismissNotification:()=>{},
@@ -693,10 +700,12 @@ test('device-provided text is escaped',()=>assert.equal(escapeHtml('<img src="x"
 test('service refresh loads the simulator collection', async () => {
  const {refreshService} = await import('../app.mjs');
  const simulators = [{id:'simulator-1', advertised_name:'Somaris Simulator 1'}, {id:'simulator-2', advertised_name:'Somaris Simulator 2'}];
+ const rooms=[{id:'room-empty',name:'Empty room',blind_count:0}];
  const calls: string[] = [];
  const request: ApiRequest = async path => {
   calls.push(path);
   if (path === '/api/dev/simulators') return simulators;
+  if (path === '/api/control/v1/rooms') return rooms;
   if (path === '/api/v1/diagnostics') return {scanner:{adapter_available:true}};
   return [];
  };
@@ -704,6 +713,7 @@ test('service refresh loads the simulator collection', async () => {
  await refreshService(state, request);
  assert.ok(calls.includes('/api/dev/simulators'));
  assert.deepEqual(state.simulators, simulators);
+ assert.deepEqual(state.rooms,rooms);
  assert.equal(state.serviceError, null);
 });
 
@@ -823,6 +833,23 @@ test('room assignment uses the room API, refreshes managed state, and keeps erro
  assert.equal(await updateBlindRoom(state,failing,async()=>{},'managed/a',null),false);
  assert.equal(notices.at(-1)?.tone,'error');
  assert.match(notices.at(-1)?.message||'',/Room name already exists/);
+});
+
+test('room creation uses the room collection and does not require a blind assignment',async()=>{
+ const {createRoom}=await import('../app.mjs') as unknown as {
+  createRoom:(target:RefreshTarget,request:ApiRequest,refresh:()=>Promise<unknown>,name:string)=>Promise<boolean>;
+ };
+ const notices:Notification[]=[];
+ const calls:Array<[string,RequestInit|undefined]> = [];
+ let refreshed=0;
+ const state:RefreshTarget={rooms:[],notify:item=>notices.push(item)};
+ const request:ApiRequest=async(path,options)=>{calls.push([path,options]);return {};};
+ assert.equal(await createRoom(state,request,async()=>{refreshed++;},' Nursery '),true);
+ assert.equal(calls[0]?.[0],'/api/control/v1/rooms');
+ assert.equal(calls[0]?.[1]?.method,'POST');
+ assert.deepEqual(requestBody(calls[0]?.[1]),{name:'Nursery'});
+ assert.equal(refreshed,1);
+ assert.equal(notices.at(-1)?.tone,'success');
 });
 
 test('battery display shows estimated percentage and the age of the last reading', async () => {

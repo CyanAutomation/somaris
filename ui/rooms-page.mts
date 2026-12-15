@@ -4,15 +4,15 @@ import {
   renderChoiceField,
   renderConfirmationPanel,
   renderEmptyState,
-  renderLinkButton,
   renderPageHeader,
+  renderRoomBlindList,
   renderRoomManagementCard,
   renderTextField,
 } from './components.mjs';
 import {escapeHtml} from './escape.mjs';
 import type {RoomSummary} from './types.mjs';
 
-interface RoomCreateDevice {id:string;label:string;room?:string|null}
+interface RoomCreateDevice {id:string;label:string;room?:string|null;room_id?:string}
 
 export function renderRoomsPage({rooms, devices = [], editingRoomName, confirmingRoomRemoval, creatingRoom = false, selectedRoomName = null, mobileMode = false}: {
   rooms: RoomSummary[];
@@ -26,7 +26,7 @@ export function renderRoomsPage({rooms, devices = [], editingRoomName, confirmin
   const createAction=renderButton({label:'Create room',action:'room-create',variant:'secondary'});
   const header = renderPageHeader({
     title:'Rooms',
-    description:'Create a room by assigning a blind, or manage the rooms already in use.',
+    description:'Create rooms independently, then assign blinds to them.',
     backMarkup:renderBackButton(),
     actionsMarkup:createAction,
   });
@@ -35,12 +35,12 @@ export function renderRoomsPage({rooms, devices = [], editingRoomName, confirmin
     .slice()
     .sort((left,right) => left.name.localeCompare(right.name,undefined,{sensitivity:'base'}));
 
-  const createForm=creatingRoom?renderRoomCreateForm(devices):'';
+  const createForm=creatingRoom?renderRoomCreateForm():'';
   if (!manageableRooms.length && !creatingRoom) {
     return `${header}${renderEmptyState({
       title:'No rooms yet',
-      description:devices.length?'Create a room by assigning one of your blinds.':'Add a blind before creating a room.',
-      actionMarkup:renderLinkButton({label:'Back to blinds',href:'#home',variant:'secondary'}),
+      description:'Create your first room. You can assign blinds at any time.',
+      actionMarkup:renderButton({label:'Create room',action:'room-create',variant:'secondary'}),
     })}`;
   }
 
@@ -48,9 +48,10 @@ export function renderRoomsPage({rooms, devices = [], editingRoomName, confirmin
     ? manageableRooms.filter(room=>room.name===selectedRoomName)
     : mobileMode?manageableRooms.slice(0,1):manageableRooms;
   const cards = (creatingRoom?[]:visibleRooms).map(room => {
-    const encoded = encodeURIComponent(room.name);
-    const editing = editingRoomName === room.name;
-    const confirming = confirmingRoomRemoval === room.name;
+    const identifier=room.id||room.name;
+    const encoded = encodeURIComponent(identifier);
+    const editing = editingRoomName === identifier;
+    const confirming = confirmingRoomRemoval === identifier;
     const actionsMarkup = editing || confirming ? '' : `${renderButton({
       label:'Rename room',
       action:`room-rename:${encoded}`,
@@ -85,11 +86,14 @@ export function renderRoomsPage({rooms, devices = [], editingRoomName, confirmin
           cancelAction:`room-remove-cancel:${encoded}`,
         })
         : '';
+    const assignedBlinds=devices
+      .filter(device=>room.id?device.room_id===room.id:device.room===room.name)
+      .map(device=>device.label);
     return renderRoomManagementCard({
       name:room.name,
       blindCount:room.blind_count,
       actionsMarkup,
-      managementMarkup,
+      managementMarkup:`${managementMarkup}${renderRoomBlindList({roomName:room.name,labels:assignedBlinds})}`,
     });
   }).join('');
 
@@ -102,27 +106,15 @@ export function renderRoomsPage({rooms, devices = [], editingRoomName, confirmin
   return `${header}${roomPicker}${createForm}${roomList}`;
 }
 
-function renderRoomCreateForm(devices:RoomCreateDevice[]):string {
-  if(!devices.length)return `<section class="panel room-create-empty"><h2>Create a room</h2><p>Add a blind before creating a room.</p>${renderLinkButton({label:'Add a blind',href:'#add',variant:'secondary'})}${renderButton({label:'Cancel',action:'room-create-cancel',variant:'quiet'})}</section>`;
-  const options=[{value:'',label:'Choose a blind'},...devices.map(device=>({value:device.id,label:`${device.label} · ${device.room||'Unassigned'}`}))];
+function renderRoomCreateForm():string {
   const field=renderTextField({
     id:'room-create-name',
     name:'room_name',
     label:'New room name',
     maxLength:40,
-    hint:'The selected blind will be assigned to this room.',
+    hint:'You can assign blinds to this room at any time.',
     dataAttribute:'data-room-create-name',
     validation:{errorId:'room-create-error',dataAttribute:'data-room-create-error'},
   });
-  const deviceField=renderChoiceField({
-    id:'room-create-device',
-    label:'Blind to assign',
-    name:'device_id',
-    options,
-    selectedValue:'',
-    dataAttribute:'data-room-create-device',
-    required:true,
-    validation:{errorId:'room-create-device-error',dataAttribute:'data-room-create-device-error'},
-  });
-  return `<section class="panel room-create-panel"><h2>Create a room</h2><form data-room-create novalidate><div class="room-create-device-field">${deviceField}</div>${field}<div class="room-create-actions">${renderButton({label:'Cancel',action:'room-create-cancel',variant:'secondary'})}${renderButton({label:'Create room',type:'submit'})}</div></form></section>`;
+  return `<section class="panel room-create-panel"><h2>Create a room</h2><form data-room-create novalidate>${field}<div class="room-create-actions">${renderButton({label:'Cancel',action:'room-create-cancel',variant:'secondary'})}${renderButton({label:'Create room',type:'submit'})}</div></form></section>`;
 }

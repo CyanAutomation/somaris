@@ -68,6 +68,8 @@ import type {
   Notification,
   Observation,
   ObservationIdentity,
+  PortableConfiguration,
+  PortableConfigPreview,
   RefreshTarget,
   RoomSummary,
   SettingsSnapshot,
@@ -174,6 +176,7 @@ export function activityMessage(activity: ActivityEntry): string {
   switch (activity.kind) {
     case 'enrollment_added': return `Added ${subject}`;
     case 'enrollment_removed': return `Removed ${subject}`;
+    case 'room_created': return `Created room · ${subject}`;
     case 'room_assignment_changed': return `Updated room assignment · ${subject}`;
     case 'room_renamed': return `Renamed room · ${subject}`;
     case 'room_removed': return `Removed room · ${subject}`;
@@ -207,7 +210,7 @@ const app = typeof document === 'undefined' ? null : document.querySelector<HTML
 const snackbarRoot = typeof document === 'undefined' ? null : document.querySelector<HTMLElement>('#snackbar-root');
 let renderSnackbars: (items: SnackbarItem[]) => void = () => {};
 const snackbarQueue = new SnackbarQueue({onChange:items => renderSnackbars(items)});
-const state: DashboardState = {demoMode:false, managed:[], observations:[], diagnostics:null, activity:[], commands:{}, batch:null, serviceError:null, confirmingRemovalId:null, pendingRemovalFocusId:null, removingEnrollmentId:null, busy:new Set(), reconciliationRequired:new Set(), tokens:{}, simulators:null, notify:item=>snackbarQueue.push(item), dismissNotification:key=>snackbarQueue.dismissByKey(key)};
+const state: DashboardState = {demoMode:false, managed:[], rooms:[], observations:[], diagnostics:null, activity:[], commands:{}, batch:null, serviceError:null, confirmingRemovalId:null, pendingRemovalFocusId:null, removingEnrollmentId:null, busy:new Set(), reconciliationRequired:new Set(), tokens:{}, simulators:null, notify:item=>snackbarQueue.push(item), dismissNotification:key=>snackbarQueue.dismissByKey(key)};
 let recentEnrollmentConfirmation: {id:string;label:string;room:string|null}|null=null;
 let visibleManagedCount = UI_PAGE_SIZE;
 let visibleNearbyCount = UI_PAGE_SIZE;
@@ -375,18 +378,32 @@ export function validateNewRoomName(value:string,existingRooms:readonly string[]
   ? 'A room with this name already exists.'
   : '';
 }
-export function roomNamesFromDevices(devices: Pick<ManagedDevice,'enrollment'>[]): string[] {
- return roomSummariesFromDevices(devices).map(room=>room.name);
+export function roomNamesFromDevices(devices: Pick<ManagedDevice,'enrollment'>[],savedRooms:RoomSummary[]=[]): string[] {
+ return roomSummariesFromDevices(devices,savedRooms).map(room=>room.name);
 }
-export function roomSummariesFromDevices(devices: Pick<ManagedDevice,'enrollment'>[]): RoomSummary[] {
+export function roomSummariesFromDevices(devices: Pick<ManagedDevice,'enrollment'>[],savedRooms:RoomSummary[]=[]): RoomSummary[] {
  const rooms=new Map<string,RoomSummary>();
+ const roomNames=new Map<string,string>();
+ for(const room of savedRooms){
+  const key=room.id||`legacy:${room.name.toLowerCase()}`;
+  const summary:RoomSummary={name:room.name,blind_count:0};
+  if(room.id)summary.id=room.id;
+  rooms.set(key,summary);
+  roomNames.set(room.name.trim().toLowerCase(),key);
+ }
  for(const device of devices){
   const name=device.enrollment.room?.trim();
   if(!name||name.toLowerCase()==='unassigned')continue;
-  const key=name.toLowerCase();
+  const byId=device.enrollment.room_id?rooms.get(device.enrollment.room_id):undefined;
+  const key=byId?device.enrollment.room_id!:roomNames.get(name.toLowerCase())||`legacy:${name.toLowerCase()}`;
   const existing=rooms.get(key);
   if(existing)existing.blind_count++;
-  else rooms.set(key,{name,blind_count:1});
+  else {
+   const summary:RoomSummary={name,blind_count:1};
+   if(device.enrollment.room_id)summary.id=device.enrollment.room_id;
+   rooms.set(key,summary);
+   roomNames.set(name.toLowerCase(),key);
+  }
  }
  return [...rooms.values()].sort((left,right)=>left.name.localeCompare(right.name,undefined,{sensitivity:'base'}));
 }
@@ -884,7 +901,7 @@ function calibrationSection(id: string, device: ManagedDevice, busy: boolean): s
 function roomAssignmentSection(device: ManagedDevice): string {
  const id=device.enrollment.id;
  const encodedId=encodeURIComponent(id);
- return `<section class="panel room-assignment"><h2>Room</h2><p>Choose where this blind belongs. Choose Unassigned to remove it from a room.</p><form data-room-assignment="${esc(encodedId)}" novalidate>${renderRoomPicker({id:`device-room-${encodedId}`,rooms:roomNamesFromDevices(state.managed),selectedRoom:device.enrollment.room||null})}<div class="room-assignment__actions">${renderButton({label:'Save room',type:'submit'})}</div></form></section>`;
+ return `<section class="panel room-assignment"><h2>Room</h2><p>Choose where this blind belongs. Choose Unassigned to remove it from a room.</p><form data-room-assignment="${esc(encodedId)}" novalidate>${renderRoomPicker({id:`device-room-${encodedId}`,rooms:roomNamesFromDevices(state.managed,state.rooms),selectedRoom:device.enrollment.room||null})}<div class="room-assignment__actions">${renderButton({label:'Save room',type:'submit'})}</div></form></section>`;
 }
 
 function detailPage(id: string): string {
@@ -984,6 +1001,12 @@ let serverSettingsEtag: string | null = null;
 let adminAuth: AdminAuthStatus | null = null;
 let adminAuthError: string | null = null;
 let setupChecks: SetupChecks | null = null;
+let portableConfigPreview: PortableConfigPreview | null = null;
+let portableConfigFileName: string | null = null;
+let portableConfigError: string | null = null;
+let portableConfigValue: PortableConfiguration | null = null;
+let portableConfigEtag: string | null = null;
+let portableConfigFile: File | null = null;
 function loadServerSettings(force=false): Promise<void> {
  if(serverSettingsLoad)return serverSettingsLoad;
  if(!force&&(serverSettings||serverSettingsError))return Promise.resolve();
@@ -1051,7 +1074,7 @@ function render(): void {
   commit(addPageModule.loaded.renderAddDevicePage({
    observations:state.observations,
    managed:state.managed,
-   rooms:roomNamesFromDevices(state.managed),
+   rooms:roomNamesFromDevices(state.managed,state.rooms),
    demoMode:state.demoMode,
    adapterAvailable:state.diagnostics?.scanner?.adapter_available===true,
    visibleCount:visibleNearbyCount,
@@ -1072,15 +1095,18 @@ function render(): void {
    adminAuth,
    adminAuthError,
    setupChecks,
+   portableConfigPreview,
+   portableConfigFileName,
+   portableConfigError,
   }));
   return;
  }
  if(route==='rooms'&&roomsPageModule.loaded){
-  const rooms=roomSummariesFromDevices(state.managed);
+  const rooms=roomSummariesFromDevices(state.managed,state.rooms);
   if(!selectedMobileRoomName||!rooms.some(room=>room.name===selectedMobileRoomName))selectedMobileRoomName=rooms[0]?.name||null;
   commit(roomsPageModule.loaded.renderRoomsPage({
    rooms,
-   devices:state.managed.map(device=>({id:device.enrollment.id,label:device.enrollment.label||'Blind',room:device.enrollment.room})),
+   devices:state.managed.map(device=>({id:device.enrollment.id,label:device.enrollment.label||'Blind',room:device.enrollment.room,room_id:device.enrollment.room_id})),
    editingRoomName,
    confirmingRoomRemoval,
    creatingRoom,
@@ -1097,18 +1123,18 @@ function render(): void {
    ? addPageModule.load().then(({renderAddDevicePage})=>renderAddDevicePage({
      observations:state.observations,
      managed:state.managed,
-     rooms:roomNamesFromDevices(state.managed),
+     rooms:roomNamesFromDevices(state.managed,state.rooms),
      demoMode:state.demoMode,
      adapterAvailable:state.diagnostics?.scanner?.adapter_available===true,
      visibleCount:visibleNearbyCount,
    }))
    : route==='rooms'
     ? roomsPageModule.load().then(({renderRoomsPage})=>{
-      const rooms=roomSummariesFromDevices(state.managed);
+      const rooms=roomSummariesFromDevices(state.managed,state.rooms);
       if(!selectedMobileRoomName||!rooms.some(room=>room.name===selectedMobileRoomName))selectedMobileRoomName=rooms[0]?.name||null;
       return renderRoomsPage({
        rooms,
-       devices:state.managed.map(device=>({id:device.enrollment.id,label:device.enrollment.label||'Blind',room:device.enrollment.room})),
+       devices:state.managed.map(device=>({id:device.enrollment.id,label:device.enrollment.label||'Blind',room:device.enrollment.room,room_id:device.enrollment.room_id})),
        editingRoomName,
        confirmingRoomRemoval,
        creatingRoom,
@@ -1129,6 +1155,9 @@ function render(): void {
      adminAuth,
      adminAuthError,
      setupChecks,
+     portableConfigPreview,
+     portableConfigFileName,
+     portableConfigError,
    }));
   void content.then(commit).catch(()=>commit('<div class="notice" role="alert">This page could not be loaded. Try opening it again.</div>'));
   return;
@@ -1148,13 +1177,15 @@ export function refreshService(target: RefreshTarget, request: ApiRequest, optio
  }
  const refreshPromise=(async()=>{
   try {
-   const [managed, observations, diagnostics, simulators, activity] = await Promise.all([
+   const [managed, observations, diagnostics, simulators, activity, rooms] = await Promise.all([
     request('/api/control/v1/devices'), request('/api/v1/devices'),
     request('/api/v1/diagnostics'), request('/api/dev/simulators').catch(() => null),
     request('/api/control/v1/audit-log'),
+    request('/api/control/v1/rooms').catch(() => null),
    ]);
    Object.assign(target, {
     managed:managed as ManagedDevice[],
+    rooms:Array.isArray(rooms)?rooms as RoomSummary[]:roomSummariesFromDevices(managed as ManagedDevice[]),
     observations:observations as Observation[],
     diagnostics:diagnostics as Diagnostics,
     demoMode:(diagnostics as Diagnostics).demo_mode === true,
@@ -1313,7 +1344,7 @@ async function executeRoomMutation(
  request:ApiRequest,
  refreshData:()=>Promise<unknown>,
  path:string,
- method:'PATCH'|'DELETE',
+ method:'POST'|'PATCH'|'DELETE',
  body:Record<string,unknown>|undefined,
  successMessage:string,
 ):Promise<boolean>{
@@ -1337,14 +1368,20 @@ export async function updateBlindRoom(target:RefreshTarget,request:ApiRequest,re
  return executeRoomMutation(target,request,refreshData,`/api/control/v1/devices/${encodeURIComponent(managedDeviceId)}`,'PATCH',{room},'Room assignment saved.');
 }
 
-export async function renameRoom(target:RefreshTarget,request:ApiRequest,refreshData:()=>Promise<unknown>,room:string,newName:string):Promise<boolean>{
- const validation=validateRoomName(newName);
+export async function createRoom(target:RefreshTarget,request:ApiRequest,refreshData:()=>Promise<unknown>,name:string):Promise<boolean>{
+ const validation=validateNewRoomName(name,(target.rooms||[]).map(room=>room.name));
  if(validation){notifyTarget(target,{message:validation,tone:'error'});return false;}
- return executeRoomMutation(target,request,refreshData,`/api/control/v1/rooms/${encodeURIComponent(room)}`,'PATCH',{name:newName.trim()},`Renamed ${room} to ${newName.trim()}.`);
+ return executeRoomMutation(target,request,refreshData,'/api/control/v1/rooms','POST',{name:name.trim()},`Created ${name.trim()}.`);
 }
 
-export async function removeRoom(target:RefreshTarget,request:ApiRequest,refreshData:()=>Promise<unknown>,room:string):Promise<boolean>{
- return executeRoomMutation(target,request,refreshData,`/api/control/v1/rooms/${encodeURIComponent(room)}`,'DELETE',undefined,`Removed ${room}; its blinds are now Unassigned.`);
+export async function renameRoom(target:RefreshTarget,request:ApiRequest,refreshData:()=>Promise<unknown>,room:string,newName:string,currentName=room):Promise<boolean>{
+ const validation=validateRoomName(newName);
+ if(validation){notifyTarget(target,{message:validation,tone:'error'});return false;}
+ return executeRoomMutation(target,request,refreshData,`/api/control/v1/rooms/${encodeURIComponent(room)}`,'PATCH',{name:newName.trim()},`Renamed ${currentName} to ${newName.trim()}.`);
+}
+
+export async function removeRoom(target:RefreshTarget,request:ApiRequest,refreshData:()=>Promise<unknown>,room:string,displayName=room):Promise<boolean>{
+ return executeRoomMutation(target,request,refreshData,`/api/control/v1/rooms/${encodeURIComponent(room)}`,'DELETE',undefined,`Removed ${displayName}; its blinds are now Unassigned.`);
 }
 
 export async function removeEnrolledBlind(target: RefreshTarget, request: ApiRequest, refreshData: () => Promise<unknown>, managedDeviceId: string): Promise<boolean> {
@@ -1864,13 +1901,14 @@ function handleRemovalClick(action: string, deviceId: string): boolean {
 }
 
 function handleRoomRemovalClick(room:string,confirm:boolean):void{
+ const roomName=state.rooms.find(item=>item.id===room)?.name||room;
  if(!confirm){
   confirmingRoomRemoval=room;
   editingRoomName=null;
   render();
   return;
  }
- void removeRoom(state,api,()=>refreshService(state,api),room).then(removed=>{
+ void removeRoom(state,api,()=>refreshService(state,api),room,roomName).then(removed=>{
   if(removed)confirmingRoomRemoval=null;
   render();
  });
@@ -1929,6 +1967,9 @@ const clickActionHandlers: Record<string, ClickActionHandler> = {
  'admin-logout':()=>{void logoutAdmin();return true;},
  'settings-reset':()=>{void resetServiceSettings();return true;},
  'service-restart':()=>{void restartService();return true;},
+ 'config-export':()=>{void exportPortableConfig();return true;},
+ 'config-preview':()=>{void previewPortableConfig();return true;},
+ 'config-import':()=>{void applyPortableConfig();return true;},
  remove:(_argument,_id,deviceId)=>handleRemovalClick('remove',deviceId),
  'remove-confirm':(_argument,_id,deviceId)=>handleRemovalClick('remove-confirm',deviceId),
  'remove-cancel':(_argument,_id,deviceId)=>handleRemovalClick('remove-cancel',deviceId),
@@ -1945,7 +1986,7 @@ const clickActionHandlers: Record<string, ClickActionHandler> = {
   confirmingRoomRemoval=null;
   creatingRoom=true;
   render();
-  app?.querySelector<HTMLSelectElement>('[data-room-create-device]')?.focus();
+  app?.querySelector<HTMLInputElement>('[data-room-create-name]')?.focus();
   return true;
  },
  'room-create-cancel':()=>{creatingRoom=false;render();return true;},
@@ -2111,20 +2152,15 @@ async function submitRoomAssignmentForm(form:HTMLFormElement):Promise<void>{
 }
 
 async function submitRoomCreateForm(form:HTMLFormElement):Promise<void>{
- const deviceSelect=form.querySelector<HTMLSelectElement>('[data-room-create-device]');
  const nameInput=form.querySelector<HTMLInputElement>('[data-room-create-name]');
- const deviceError=form.querySelector<HTMLElement>('[data-room-create-device-error]');
  const nameError=form.querySelector<HTMLElement>('[data-room-create-error]');
- const deviceId=deviceSelect?.value.trim()||'';
  const roomName=nameInput?.value.trim()||'';
- const roomError=validateNewRoomName(roomName,roomNamesFromDevices(state.managed));
- updateFieldError(deviceSelect||null,deviceError,deviceId?'':'Choose a blind to assign.');
+ const roomError=validateNewRoomName(roomName,roomNamesFromDevices(state.managed,state.rooms));
  updateFieldError(nameInput||null,nameError,roomError);
- if(!deviceId){deviceSelect?.focus();return;}
  if(roomError){nameInput?.focus();return;}
  const button=form.querySelector<HTMLButtonElement>('button[type="submit"]');
  if(button)button.disabled=true;
- const created=await updateBlindRoom(state,api,()=>refreshService(state,api),deviceId,roomName);
+ const created=await createRoom(state,api,()=>refreshService(state,api),roomName);
  if(created){creatingRoom=false;selectedMobileRoomName=roomName;}
  render();
 }
@@ -2139,7 +2175,9 @@ async function submitRoomRenameForm(form:HTMLFormElement):Promise<void>{
  if(validation){input?.focus();return;}
  const button=form.querySelector<HTMLButtonElement>('button[type="submit"]');
  if(button)button.disabled=true;
- const renamed=await renameRoom(state,api,()=>refreshService(state,api),decodeURIComponent(encodedRoom||''),name);
+ const roomId=decodeURIComponent(encodedRoom||'');
+ const currentName=state.rooms.find(room=>room.id===roomId)?.name||roomId;
+ const renamed=await renameRoom(state,api,()=>refreshService(state,api),roomId,name,currentName);
  if(renamed)editingRoomName=null;
  render();
 }
@@ -2308,6 +2346,91 @@ async function resetServiceSettings():Promise<void> {
  }catch(error){snackbarQueue.push({message:`Settings could not be reset: ${errorMessage(error)}`,tone:'error'});render();}
 }
 
+async function exportPortableConfig():Promise<void> {
+ try{
+  const response=await fetch('/api/control/v1/config/export',{cache:'no-store',credentials:'same-origin'});
+  const body:unknown=await response.json().catch(()=>({}));
+  if(!response.ok)throw settingsFailure(body,response.status);
+  if(!isRecord(body)||!isRecord(body.data))throw new Error('The service returned invalid configuration.');
+  const blob=new Blob([JSON.stringify(body.data,null,2)],{type:'application/json'});
+  const url=URL.createObjectURL(blob);
+  const anchor=document.createElement('a');
+  anchor.href=url;
+  anchor.download=`somaris-config-${new Date().toISOString().slice(0,10)}.json`;
+  anchor.click();
+  URL.revokeObjectURL(url);
+  snackbarQueue.push({message:'Portable configuration exported.',tone:'success'});
+ }catch(error){snackbarQueue.push({message:`Configuration export failed: ${errorMessage(error)}`,tone:'error'});}
+}
+
+async function previewPortableConfig():Promise<void> {
+ const file=portableConfigFile;
+ if(!file){portableConfigError='Choose a configuration file to preview.';render();return;}
+ portableConfigError=null;
+ try{
+  const parsed:unknown=JSON.parse(await file.text());
+  if(!isRecord(parsed)||parsed.format!=='somaris-config'||parsed.version!==1){
+   throw new Error('Choose a supported Somaris configuration file.');
+  }
+  const exportResponse=await fetch('/api/control/v1/config/export',{cache:'no-store',credentials:'same-origin'});
+  const exportBody:unknown=await exportResponse.json().catch(()=>({}));
+  if(!exportResponse.ok)throw settingsFailure(exportBody,exportResponse.status);
+  const etag=exportResponse.headers.get('ETag');
+  if(!etag)throw new Error('The service did not provide a configuration version. Refresh and try again.');
+  const response=await fetch('/api/control/v1/config/preview',{
+   method:'POST',credentials:'same-origin',
+   headers:{'Content-Type':'application/json','If-Match':etag},
+   body:JSON.stringify(parsed),
+  });
+  const body:unknown=await response.json().catch(()=>({}));
+  if(!response.ok)throw settingsFailure(body,response.status);
+  if(!isRecord(body)||!isRecord(body.data))throw new Error('The service returned an invalid import preview.');
+  portableConfigValue=parsed as unknown as PortableConfiguration;
+  portableConfigPreview=body.data as unknown as PortableConfigPreview;
+  portableConfigEtag=response.headers.get('ETag')||etag;
+  portableConfigFileName=file.name;
+  portableConfigError=null;
+  render();
+ }catch(error){
+  portableConfigError=`Configuration preview failed: ${errorMessage(error)}`;
+  portableConfigPreview=null;
+  portableConfigValue=null;
+  portableConfigEtag=null;
+  render();
+ }
+}
+
+async function applyPortableConfig():Promise<void> {
+ if(!portableConfigValue||!portableConfigPreview||!portableConfigEtag){
+  portableConfigError='Preview the configuration before applying it.';
+  render();
+  return;
+ }
+ const button=app?.querySelector<HTMLButtonElement>('[data-action="config-import"]');
+ if(button)button.disabled=true;
+ try{
+  const response=await fetch('/api/control/v1/config/import',{
+   method:'POST',credentials:'same-origin',
+   headers:{'Content-Type':'application/json','If-Match':portableConfigEtag},
+   body:JSON.stringify(portableConfigValue),
+  });
+  const body:unknown=await response.json().catch(()=>({}));
+  if(!response.ok)throw settingsFailure(body,response.status);
+  portableConfigPreview=null;
+  portableConfigValue=null;
+  portableConfigEtag=null;
+  portableConfigFileName=null;
+  portableConfigFile=null;
+  portableConfigError=null;
+  await Promise.all([refresh(),loadServerSettings(true)]);
+  snackbarQueue.push({message:'Portable configuration imported.',tone:'success'});
+ }catch(error){
+  portableConfigError=`Configuration import failed: ${errorMessage(error)}`;
+  if((error as ApiError)?.status===412){portableConfigPreview=null;portableConfigEtag=null;}
+  render();
+ }finally{if(button)button.disabled=false;}
+}
+
 async function restartService():Promise<void> {
  if(!globalThis.confirm('Restart Somaris now? The deployment needs a restart policy or supervisor to start it again.'))return;
  try{
@@ -2467,7 +2590,7 @@ if(app){
   if(roomCreateNameInput instanceof HTMLInputElement&&roomCreateNameInput.getAttribute('aria-invalid')==='true'){
    const form=roomCreateNameInput.closest('form');
    const error=form?.querySelector<HTMLElement>('[data-room-create-error]')||null;
-   updateFieldError(roomCreateNameInput,error,validateNewRoomName(roomCreateNameInput.value,roomNamesFromDevices(state.managed)));
+   updateFieldError(roomCreateNameInput,error,validateNewRoomName(roomCreateNameInput.value,roomNamesFromDevices(state.managed,state.rooms)));
    return;
   }
   const renamedRoomInput=closestHtmlElement(event.target,'[data-room-name-input]');
@@ -2486,6 +2609,17 @@ if(app){
   previewPosition(id,Number(range.value));
  });
  app.addEventListener('change',(event:Event)=>{
+  const portableFile=closestHtmlElement(event.target,'[data-config-import-file]');
+  if(portableFile instanceof HTMLInputElement){
+   portableConfigFile=portableFile.files?.[0]||null;
+   portableConfigFileName=portableConfigFile?.name||null;
+   portableConfigPreview=null;
+   portableConfigValue=null;
+   portableConfigEtag=null;
+   portableConfigError=null;
+   render();
+   return;
+  }
   const lanDriver=closestHtmlElement(event.target,'[data-lan-driver]');
   if(lanDriver instanceof HTMLSelectElement){
    const form=lanDriver.closest<HTMLFormElement>('[data-enroll-lan]');
@@ -2502,12 +2636,6 @@ if(app){
   if(mobileRoomPicker instanceof HTMLSelectElement){
    selectedMobileRoomName=mobileRoomPicker.value;
    render();
-   return;
-  }
-  const roomCreateDevice=closestHtmlElement(event.target,'[data-room-create-device]');
-  if(roomCreateDevice instanceof HTMLSelectElement){
-   const error=roomCreateDevice.closest('.room-create-device-field')?.querySelector<HTMLElement>('[data-room-create-device-error]');
-   updateFieldError(roomCreateDevice,error||null,'');
    return;
   }
   const displayPreferenceControl=closestHtmlElement(event.target,'[data-display-preference]');

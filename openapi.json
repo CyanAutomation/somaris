@@ -3,7 +3,7 @@
   "info": {
     "title": "Somaris API",
     "version": "1.3.0",
-    "description": "Somaris exposes read-only SOMA V2 advertisement telemetry and asynchronous, idempotent open, close, stop, percentage-position, and toggle commands for enrolled blinds. Physical discovery uses manufacturer advertisements; control resolves a fresh unique name, verifies identity and GATT services, then writes typed supported commands. Battery voltage is read from BA71 in the background for enrolled blinds. Position values are observations, not command acknowledgements. Two built-in simulators remain available for software development under the distinct names Somaris Simulator 1 and Somaris Simulator 2. Their positions and failure settings are independent, and simulated commands never use Bluetooth. Command and batch records are persisted in a bounded single-process journal. Browser preflights require exact HTTP or HTTPS origins from SOMARIS_ALLOWED_ORIGINS; the default allowlist is empty. Queue defaults are 1000 outstanding commands, 32 per device, one adapter operation at a time, and a 120-second queue wait. BLE scans use bounded windows and yield exclusive adapter access to GATT operations between windows. The control API has no authentication and is intended for a trusted network; CORS is not authentication. SOMARIS_DEMO_MODE is opt-in and creates a simulator-only demo. In demo mode, stateful device, simulator, command, batch, and activity API paths require the HttpOnly somaris-demo-session cookie returned by POST /api/demo/session. The cookie isolates visitor state; it is not authentication. Demo sessions are held in memory, expire after 30 minutes idle, are limited to 32 active sessions, and are lost on service restart. Demo mutations require a same-origin Origin header; CORS is not an access-control boundary. Enrolled blinds carry an optional room label; room labels are case-insensitively unique, exist while assigned, and do not require a separate room record. Room assignment, rename, and removal are exposed through the control API. Selected batch targets are enrollment IDs and are fixed at acceptance. Managed devices may use registered in-process drivers; the built-in Shelly Cover driver maps Cover RPC operations to the standard blind command contract. Integrated positions are normalized to percent closed."
+    "description": "Somaris exposes read-only SOMA V2 advertisement telemetry and asynchronous, idempotent open, close, stop, percentage-position, and toggle commands for enrolled blinds. Physical discovery uses manufacturer advertisements; control resolves a fresh unique name, verifies identity and GATT services, then writes typed supported commands. Battery voltage is read from BA71 in the background for enrolled blinds. Position values are observations, not command acknowledgements. Two built-in simulators remain available for software development under the distinct names Somaris Simulator 1 and Somaris Simulator 2. Their positions and failure settings are independent, and simulated commands never use Bluetooth. Command and batch records are persisted in a bounded single-process journal. Browser preflights require exact HTTP or HTTPS origins from SOMARIS_ALLOWED_ORIGINS; the default allowlist is empty. Queue defaults are 1000 outstanding commands, 32 per device, one adapter operation at a time, and a 120-second queue wait. BLE scans use bounded windows and yield exclusive adapter access to GATT operations between windows. Device control remains intended for a trusted network; CORS is not authentication. Administrator authentication protects service settings and portable configuration operations. SOMARIS_DEMO_MODE is opt-in and creates a simulator-only demo. In demo mode, stateful device, simulator, command, batch, and activity API paths require the HttpOnly somaris-demo-session cookie returned by POST /api/demo/session. The cookie isolates visitor state; it is not authentication. Demo sessions are held in memory, expire after 30 minutes idle, are limited to 32 active sessions, and are lost on service restart. Demo mutations require a same-origin Origin header; CORS is not an access-control boundary. Enrolled blinds carry one optional room_id pointing to a separately persisted room record with a stable UUID. Empty rooms are supported; room views join blinds by room_id. Room names are case-insensitively unique. Renaming changes one room record, and deleting a room moves its blinds to Unassigned without removing enrollments or history. Selected batch targets are enrollment IDs and are fixed at acceptance. Managed devices may use registered in-process drivers; the built-in Shelly Cover driver maps Cover RPC operations to the standard blind command contract. Integrated positions are normalized to percent closed."
   },
   "servers": [
     {
@@ -1766,8 +1766,8 @@
     "/api/control/v1/rooms": {
       "get": {
         "operationId": "listRooms",
-        "summary": "List room labels currently assigned to blinds",
-        "description": "Rooms are a projection of enrollment room labels, not separately persisted records. A room exists while at least one enrolled blind carries the label.",
+        "summary": "List persisted rooms, including rooms with no assigned blinds",
+        "description": "Returns first-class room records with stable IDs and a current count of blinds whose room_id points to each record.",
         "parameters": [
           {
             "name": "If-None-Match",
@@ -1780,7 +1780,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Current room labels with assigned blind counts.",
+            "description": "Persisted rooms with stable IDs and assigned-blind counts; empty rooms remain present.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1803,6 +1803,32 @@
           "405": {
             "$ref": "#/components/responses/Error"
           }
+        }
+      },
+      "post": {
+        "operationId": "createRoom",
+        "summary": "Create an empty room record",
+        "description": "Creates a persisted room independently of blind enrollment. Names are trimmed, 1 to 40 characters, case-insensitively unique, and cannot be Unassigned.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/CreateRoomRequest" }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created room record with its stable ID and current blind count.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/RoomSummaryEnvelope" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "409": { "$ref": "#/components/responses/Error" },
+          "503": { "$ref": "#/components/responses/Error" }
         }
       },
       "options": {
@@ -1829,7 +1855,7 @@
           "name": "name",
           "in": "path",
           "required": true,
-          "description": "Current room label. Matching is case-insensitive.",
+          "description": "Room stable UUID or current name. Name matching is case-insensitive for backwards compatibility.",
           "schema": {
             "type": "string",
             "maxLength": 40
@@ -1841,8 +1867,8 @@
       ],
       "patch": {
         "operationId": "renameRoom",
-        "summary": "Rename a room label on all assigned blinds",
-        "description": "Updates every enrollment carrying this room label in one persisted state change. A name already used by another room returns 409. The room label must remain non-empty, at most 40 characters, and cannot be Unassigned.",
+        "summary": "Rename a persisted room record",
+        "description": "Changes one room record; blinds keep their room_id and display the new room name through the room join. A duplicate name returns 409.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1883,8 +1909,8 @@
       },
       "delete": {
         "operationId": "removeRoom",
-        "summary": "Remove a room and unassign its blinds",
-        "description": "Clears the room label from every currently assigned enrollment. Enrollment IDs and telemetry history are retained.",
+        "summary": "Delete a room and unassign its blinds",
+        "description": "Removes the room record and clears matching blind room_id values. Enrollments and history remain intact.",
         "responses": {
           "200": {
             "description": "Room removal result.",
@@ -1922,6 +1948,67 @@
           }
         }
       }
+    },
+    "/api/control/v1/config/export": {
+      "get": {
+        "operationId": "exportPortableConfig",
+        "summary": "Export non-sensitive saved preferences and rooms",
+        "description": "Requires an administrator session. Exports only the typed saved-preference allowlist and room records; environment-controlled values, demo mode, origins, account data, device addresses, and unknown settings are omitted. Unavailable in demo mode.",
+        "parameters": [
+          { "$ref": "#/components/parameters/AdminSessionCookie" }
+        ],
+        "responses": {
+          "200": {
+            "description": "Portable configuration file with a strong ETag.",
+            "headers": {"ETag": {"schema": {"type": "string"}}, "Cache-Control": {"schema": {"type": "string", "const": "no-store"}}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PortableConfigEnvelope"}}}
+          },
+          "401": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" }
+        }
+      },
+      "options": {
+        "operationId": "preflightPortableConfigExport",
+        "summary": "Browser CORS preflight",
+        "responses": {"204": {"description": "Preflight accepted for a configured browser origin."}, "403": {"$ref": "#/components/responses/Error"}}
+      },
+      "parameters": [{"$ref": "#/components/parameters/DemoSessionCookie"}]
+    },
+    "/api/control/v1/config/preview": {
+      "post": {
+        "operationId": "previewPortableConfig",
+        "summary": "Preview a portable configuration import",
+        "description": "Validates settings constraints, destination environment overrides, room-ID merges, and name conflicts without writing or changing runtime state. Requires a same-origin request, administrator session, and current export ETag. Unavailable in demo mode.",
+        "parameters": [
+          {"name": "If-Match", "in": "header", "required": true, "description": "Strong ETag from GET /api/control/v1/config/export.", "schema": {"type": "string"}},
+          {"$ref": "#/components/parameters/AdminSessionCookie"}
+        ],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PortableConfig"}}}},
+        "responses": {
+          "200": {"description": "Validated changes and restart requirements.", "headers": {"ETag": {"schema": {"type": "string"}}, "Cache-Control": {"schema": {"type": "string", "const": "no-store"}}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PortableConfigPreviewEnvelope"}}}},
+          "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "412": {"$ref": "#/components/responses/Error"}, "428": {"$ref": "#/components/responses/Error"}
+        }
+      },
+      "options": {"operationId": "preflightPortableConfigPreview", "summary": "Browser CORS preflight", "responses": {"204": {"description": "Preflight accepted for a configured browser origin."}, "403": {"$ref": "#/components/responses/Error"}}},
+      "parameters": [{"$ref": "#/components/parameters/DemoSessionCookie"}]
+    },
+    "/api/control/v1/config/import": {
+      "post": {
+        "operationId": "importPortableConfig",
+        "summary": "Import a portable configuration",
+        "description": "Validates all settings and room records before applying anything. Persists allowlisted preferences and merged room records together; failed writes roll back earlier file writes. Existing blind assignments, enrollments, history, addresses, and demo mode are not imported or changed. Requires a same-origin request, administrator session, and current export ETag. Unavailable in demo mode.",
+        "parameters": [
+          {"name": "If-Match", "in": "header", "required": true, "description": "Strong ETag from GET /api/control/v1/config/export.", "schema": {"type": "string"}},
+          {"$ref": "#/components/parameters/AdminSessionCookie"}
+        ],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PortableConfig"}}}},
+        "responses": {
+          "200": {"description": "Applied changes and restart requirements.", "headers": {"ETag": {"schema": {"type": "string"}}, "Cache-Control": {"schema": {"type": "string", "const": "no-store"}}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PortableConfigPreviewEnvelope"}}}},
+          "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "412": {"$ref": "#/components/responses/Error"}, "428": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}
+        }
+      },
+      "options": {"operationId": "preflightPortableConfigImport", "summary": "Browser CORS preflight", "responses": {"204": {"description": "Preflight accepted for a configured browser origin."}, "403": {"$ref": "#/components/responses/Error"}}},
+      "parameters": [{"$ref": "#/components/parameters/DemoSessionCookie"}]
     },
     "/api/control/v1/drivers": {
       "get": {
@@ -3064,6 +3151,11 @@
             "description": "Optional room label. Omit or use null for Unassigned. Non-null labels are trimmed and matched case-insensitively.",
             "minLength": 1
           },
+          "room_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Stable room-record ID to assign. Mutually exclusive with room."
+          },
           "driver_id": {
             "type": "string",
             "description": "Registered provider ID from GET /api/control/v1/drivers. Supply with driver_config and omit observed_device_id."
@@ -3123,7 +3215,12 @@
           "room": {
             "type": "string",
             "maxLength": 40,
-            "description": "Optional room label. Absent means Unassigned. Room labels are assigned to one or more enrollments and are not separate persisted records."
+            "description": "Joined display name for room_id. This view field is not the assignment source."
+          },
+          "room_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Optional stable room-record ID. Absent means Unassigned."
           },
           "driver_id": {
             "type": "string",
@@ -4251,8 +4348,10 @@
       },
       "RoomAssignmentRequest": {
         "type": "object",
-        "required": [
-          "room"
+        "additionalProperties": false,
+        "oneOf": [
+          { "required": ["room"] },
+          { "required": ["room_id"] }
         ],
         "properties": {
           "room": {
@@ -4261,8 +4360,21 @@
               "null"
             ],
             "maxLength": 40,
-            "description": "Room label to assign, or null for Unassigned. Empty and the reserved label Unassigned are rejected."
+            "description": "Legacy room name to assign, or null to unassign."
+          },
+          "room_id": {
+            "type": ["string", "null"],
+            "format": "uuid",
+            "description": "Stable room ID to assign, or null to unassign."
           }
+        }
+      },
+      "CreateRoomRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {"type": "string", "minLength": 1, "maxLength": 40}
         }
       },
       "RenameRoomRequest": {
@@ -4282,17 +4394,23 @@
       "RoomSummary": {
         "type": "object",
         "required": [
+          "id",
           "name",
           "blind_count"
         ],
         "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Stable room record ID."
+          },
           "name": {
             "type": "string",
             "maxLength": 40
           },
           "blind_count": {
             "type": "integer",
-            "minimum": 1
+            "minimum": 0
           }
         }
       },
@@ -4300,17 +4418,29 @@
         "type": "object",
         "required": [
           "room",
-          "updated_count"
+          "updated_count",
+          "unassigned_count"
         ],
         "properties": {
           "room": {
-            "type": "string",
-            "maxLength": 40
+            "$ref": "#/components/schemas/RoomSummary"
           },
           "updated_count": {
             "type": "integer",
             "minimum": 0
+          },
+          "unassigned_count": {
+            "type": "integer",
+            "minimum": 0
           }
+        }
+      },
+      "RoomSummaryEnvelope": {
+        "type": "object",
+        "required": ["data", "meta"],
+        "properties": {
+          "data": { "$ref": "#/components/schemas/RoomSummary" },
+          "meta": { "$ref": "#/components/schemas/Meta" }
         }
       },
       "RoomListEnvelope": {
@@ -4356,6 +4486,88 @@
           }
         }
       },
+      "PortableSettings": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Saved preferences on a typed allowlist. Environment-controlled values, demo mode, browser origins, credentials, addresses, and unknown settings are excluded.",
+        "properties": {
+          "simulator_enabled": {"type": "boolean"},
+          "log_level": {"type": "string", "enum": ["error", "warn", "info", "debug"]},
+          "history_api_enabled": {"type": "boolean"},
+          "history_retention": {"type": "integer", "minimum": 100, "maximum": 500000},
+          "queue_max_outstanding": {"type": "integer", "minimum": 1, "maximum": 1000},
+          "queue_max_queued_per_device": {"type": "integer", "minimum": 1, "maximum": 1000},
+          "adapter_concurrency": {"type": "integer", "minimum": 1, "maximum": 64},
+          "adapter_scan_window_ms": {"type": "integer", "minimum": 100, "maximum": 10000},
+          "queue_wait_timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 86400}
+        }
+      },
+      "PortableRoom": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name"],
+        "properties": {
+          "id": {"type": "string", "format": "uuid"},
+          "name": {"type": "string", "minLength": 1, "maxLength": 40}
+        }
+      },
+      "PortableConfig": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["format", "version"],
+        "properties": {
+          "format": {"type": "string", "const": "somaris-config"},
+          "version": {"type": "integer", "const": 1},
+          "settings": {"$ref": "#/components/schemas/PortableSettings"},
+          "rooms": {"type": "array", "items": {"$ref": "#/components/schemas/PortableRoom"}}
+        }
+      },
+      "PortableSettingChange": {
+        "type": "object",
+        "required": ["key", "current", "imported", "requires_restart"],
+        "properties": {
+          "key": {"type": "string"},
+          "current": {"type": ["string", "number", "integer", "boolean", "null"]},
+          "imported": {"type": ["string", "number", "integer", "boolean", "null"]},
+          "requires_restart": {"type": "boolean"}
+        }
+      },
+      "PortableRoomRename": {
+        "type": "object",
+        "required": ["id", "current_name", "imported_name"],
+        "properties": {
+          "id": {"type": "string", "format": "uuid"},
+          "current_name": {"type": "string"},
+          "imported_name": {"type": "string"}
+        }
+      },
+      "PortableConfigPreview": {
+        "type": "object",
+        "required": ["setting_changes", "rooms_added", "rooms_renamed", "skipped_environment_settings", "pending_restart"],
+        "properties": {
+          "setting_changes": {"type": "array", "items": {"$ref": "#/components/schemas/PortableSettingChange"}},
+          "rooms_added": {"type": "array", "items": {"$ref": "#/components/schemas/PortableRoom"}},
+          "rooms_renamed": {"type": "array", "items": {"$ref": "#/components/schemas/PortableRoomRename"}},
+          "skipped_environment_settings": {"type": "array", "items": {"type": "string"}},
+          "pending_restart": {"type": "array", "items": {"type": "string"}}
+        }
+      },
+      "PortableConfigEnvelope": {
+        "type": "object",
+        "required": ["data", "meta"],
+        "properties": {
+          "data": {"$ref": "#/components/schemas/PortableConfig"},
+          "meta": {"$ref": "#/components/schemas/Meta"}
+        }
+      },
+      "PortableConfigPreviewEnvelope": {
+        "type": "object",
+        "required": ["data", "meta"],
+        "properties": {
+          "data": {"$ref": "#/components/schemas/PortableConfigPreview"},
+          "meta": {"$ref": "#/components/schemas/Meta"}
+        }
+      },
       "DriverListEnvelope": {
         "type": "object",
         "required": [
@@ -4389,7 +4601,7 @@
         "name": "somaris-admin-session",
         "in": "cookie",
         "required": false,
-        "description": "Administrator session cookie. Required for service settings writes and restart requests in normal mode.",
+        "description": "Administrator session cookie. Required for service settings writes, restarts, and portable configuration export/import in normal mode.",
         "schema": { "type": "string" }
       }
     }

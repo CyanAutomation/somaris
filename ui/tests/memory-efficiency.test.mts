@@ -77,7 +77,7 @@ test('concurrent service refreshes share one request batch', {timeout:5000}, asy
  const calls:string[]=[];
  const request:ApiRequest=async path=>{
   calls.push(path);
-  if(calls.length===5)announceStarted();
+  if(calls.length===6)announceStarted();
   await gate;
   return path==='/api/v1/diagnostics'?{scanner:{adapter_available:true}}:[];
  };
@@ -87,8 +87,8 @@ test('concurrent service refreshes share one request batch', {timeout:5000}, asy
  const second=refreshService(target,request);
  assert.strictEqual(first,second);
  await requestsStarted;
- assert.equal(calls.length,5);
+ assert.equal(calls.length,6);
  release();
  await Promise.all([first,second]);
- assert.equal(calls.length,5);
+ assert.equal(calls.length,6);
 });

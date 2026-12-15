@@ -38,6 +38,7 @@ export interface Enrollment {
   label?: string;
   is_simulated?: boolean;
   room?: string;
+  room_id?: string;
 }
 
 export interface ManagedDevice {
@@ -56,8 +57,34 @@ export interface ManagedDevice {
 }
 
 export interface RoomSummary {
+  id?: string;
   name: string;
   blind_count: number;
+}
+
+export interface PortableConfiguration {
+  format: 'somaris-config';
+  version: 1;
+  settings: {
+    simulator_enabled?: boolean;
+    log_level?: string;
+    history_api_enabled?: boolean;
+    history_retention?: number;
+    queue_max_outstanding?: number;
+    queue_max_queued_per_device?: number;
+    adapter_concurrency?: number;
+    adapter_scan_window_ms?: number;
+    queue_wait_timeout_seconds?: number;
+  };
+  rooms: Array<{id:string;name:string}>;
+}
+
+export interface PortableConfigPreview {
+  setting_changes: Array<{key:string;current:unknown;imported:unknown;requires_restart:boolean}>;
+  rooms_added: Array<{id:string;name:string}>;
+  rooms_renamed: Array<{id:string;current_name:string;imported_name:string}>;
+  skipped_environment_settings: string[];
+  pending_restart: string[];
 }
 
 export interface Observation {
@@ -270,6 +297,7 @@ export type ApiRequest = (path: string, options?: RequestInit) => Promise<unknow
 export interface DashboardData {
   demoMode: boolean;
   managed: ManagedDevice[];
+  rooms: RoomSummary[];
   observations: Observation[];
   diagnostics: Diagnostics | null;
   activity: ActivityEntry[];
