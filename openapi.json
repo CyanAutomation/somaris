@@ -1996,7 +1996,7 @@
       "post": {
         "operationId": "importPortableConfig",
         "summary": "Import a portable configuration",
-        "description": "Validates all settings and room records before applying anything. Persists allowlisted preferences and merged room records together; failed writes roll back earlier file writes. Existing blind assignments, enrollments, history, addresses, and demo mode are not imported or changed. Requires a same-origin request, administrator session, and current export ETag. Unavailable in demo mode.",
+        "description": "Validates all settings and room records before applying anything. Stages file contents outside state locks, then atomically commits allowlisted preferences and merged room records; failed writes roll back. If concurrent state changes prevent a stable snapshot, returns 409 without applying the import. Existing blind assignments, enrollments, history, addresses, and demo mode are not imported or changed. Requires a same-origin request, administrator session, and current export ETag. Unavailable in demo mode.",
         "parameters": [
           {"name": "If-Match", "in": "header", "required": true, "description": "Strong ETag from GET /api/control/v1/config/export.", "schema": {"type": "string"}},
           {"$ref": "#/components/parameters/AdminSessionCookie"}
@@ -2004,7 +2004,7 @@
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PortableConfig"}}}},
         "responses": {
           "200": {"description": "Applied changes and restart requirements.", "headers": {"ETag": {"schema": {"type": "string"}}, "Cache-Control": {"schema": {"type": "string", "const": "no-store"}}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PortableConfigPreviewEnvelope"}}}},
-          "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "412": {"$ref": "#/components/responses/Error"}, "428": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}
+          "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "412": {"$ref": "#/components/responses/Error"}, "428": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}
         }
       },
       "options": {"operationId": "preflightPortableConfigImport", "summary": "Browser CORS preflight", "responses": {"204": {"description": "Preflight accepted for a configured browser origin."}, "403": {"$ref": "#/components/responses/Error"}}},

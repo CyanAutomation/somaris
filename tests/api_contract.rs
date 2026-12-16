@@ -1765,6 +1765,9 @@ async fn documented_routes_are_registered_and_openapi_paths_are_complete() {
             .get("allowed_origins")
             .is_none()
     );
+    assert!(
+        contract["paths"]["/api/control/v1/config/import"]["post"]["responses"]["409"].is_object()
+    );
     assert_eq!(
         contract["components"]["schemas"]["BatchCommandRequest"]["properties"]["targets"]["items"]
             ["type"],

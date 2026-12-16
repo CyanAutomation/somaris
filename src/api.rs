@@ -423,6 +423,17 @@ impl<'a> DurableStateSnapshot<'a> {
     }
 }
 
+fn serialize_durable_state(
+    inner: &Inner,
+    history_is_separate: bool,
+) -> Result<Vec<u8>, serde_json::Error> {
+    if history_is_separate {
+        serde_json::to_vec_pretty(&DurableStateSnapshot::without_history(inner))
+    } else {
+        serde_json::to_vec_pretty(inner)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ExtraSimulator {
     device: Device,
@@ -4202,50 +4213,216 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     result
 }
 
-fn atomic_write_transaction(changes: &[(PathBuf, Vec<u8>)]) -> io::Result<()> {
-    atomic_write_transaction_with(changes, atomic_write)
+struct StagedFileChange {
+    target: PathBuf,
+    replacement: PathBuf,
+    original: Option<PathBuf>,
 }
 
-fn atomic_write_transaction_with(
-    changes: &[(PathBuf, Vec<u8>)],
-    mut write: impl FnMut(&Path, &[u8]) -> io::Result<()>,
-) -> io::Result<()> {
-    let originals = changes
-        .iter()
-        .map(|(path, _)| match fs::read(path) {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error),
-        })
-        .collect::<io::Result<Vec<_>>>()?;
-    for (index, (path, bytes)) in changes.iter().enumerate() {
-        if let Err(write_error) = write(path, bytes) {
-            let mut rollback_error = None;
-            // Include the failing path in case its atomic rename completed
-            // before a later durability check reported an error.
-            for rollback_index in (0..=index).rev() {
-                let (rollback_path, _) = &changes[rollback_index];
-                let result = match &originals[rollback_index] {
-                    Some(original) => write(rollback_path, original),
-                    None => match fs::remove_file(rollback_path) {
-                        Ok(()) => Ok(()),
-                        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-                        Err(error) => Err(error),
-                    },
-                };
-                if let Err(error) = result {
-                    rollback_error.get_or_insert(error);
+struct StagedFileTransaction {
+    changes: Vec<StagedFileChange>,
+    preserve_backups: bool,
+}
+
+struct StagedFileCleanup {
+    paths: Vec<PathBuf>,
+}
+
+impl StagedFileTransaction {
+    fn prepare(changes: &[(PathBuf, Vec<u8>)]) -> io::Result<Self> {
+        let mut transaction = Self {
+            changes: Vec::with_capacity(changes.len()),
+            preserve_backups: false,
+        };
+        for (target, bytes) in changes {
+            let original_bytes = match fs::read(target) {
+                Ok(bytes) => Some(bytes),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error),
+            };
+            let original = original_bytes
+                .as_deref()
+                .map(|bytes| stage_private_file(target, bytes))
+                .transpose()?;
+            let replacement = match stage_private_file(target, bytes) {
+                Ok(path) => path,
+                Err(error) => {
+                    if let Some(path) = original {
+                        let _ = fs::remove_file(path);
+                    }
+                    return Err(error);
                 }
+            };
+            transaction.changes.push(StagedFileChange {
+                target: target.clone(),
+                replacement,
+                original,
+            });
+        }
+        Ok(transaction)
+    }
+
+    fn commit(self) -> io::Result<StagedFileCleanup> {
+        self.commit_with(|parent| fs::File::open(parent)?.sync_all())
+    }
+
+    fn commit_with(
+        mut self,
+        mut sync_directory: impl FnMut(&Path) -> io::Result<()>,
+    ) -> io::Result<StagedFileCleanup> {
+        for index in 0..self.changes.len() {
+            let change = &self.changes[index];
+            if let Err(write_error) = fs::rename(&change.replacement, &change.target) {
+                return match self.rollback_through(index, &mut sync_directory) {
+                    Ok(()) => Err(write_error),
+                    Err(rollback_error) => Err(io::Error::other(format!(
+                        "write failed ({write_error}); rollback also failed ({rollback_error})"
+                    ))),
+                };
             }
-            if let Some(rollback_error) = rollback_error {
-                return Err(io::Error::other(format!(
-                    "write failed ({write_error}); rollback also failed ({rollback_error})"
-                )));
+        }
+
+        for parent in staged_file_parents(&self.changes) {
+            if let Err(write_error) = sync_directory(&parent) {
+                let last = self.changes.len().saturating_sub(1);
+                return match self.rollback_through(last, &mut sync_directory) {
+                    Ok(()) => Err(write_error),
+                    Err(rollback_error) => Err(io::Error::other(format!(
+                        "write failed ({write_error}); rollback also failed ({rollback_error})"
+                    ))),
+                };
             }
-            return Err(write_error);
+        }
+
+        let original_paths = self
+            .changes
+            .iter_mut()
+            .filter_map(|change| change.original.take())
+            .collect();
+        Ok(StagedFileCleanup {
+            paths: original_paths,
+        })
+    }
+
+    fn rollback_through(
+        &mut self,
+        last: usize,
+        sync_directory: &mut impl FnMut(&Path) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let mut rollback_error = None;
+        // Include the failing path: a rename may have completed before the
+        // following directory sync reported an error.
+        for change in self.changes.iter_mut().take(last.saturating_add(1)).rev() {
+            let result = match change.original.as_ref() {
+                Some(original) => match fs::rename(original, &change.target) {
+                    Ok(()) => {
+                        change.original = None;
+                        Ok(())
+                    }
+                    Err(error) => Err(error),
+                },
+                None => match fs::remove_file(&change.target) {
+                    Ok(()) => Ok(()),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                    Err(error) => Err(error),
+                },
+            };
+            if let Err(error) = result {
+                rollback_error.get_or_insert(error);
+            }
+        }
+        let changed_count = last.saturating_add(1).min(self.changes.len());
+        for parent in staged_file_parents(&self.changes[..changed_count]) {
+            if let Err(error) = sync_directory(&parent) {
+                rollback_error.get_or_insert(error);
+            }
+        }
+        match rollback_error {
+            Some(error) => {
+                self.preserve_backups = true;
+                Err(error)
+            }
+            None => Ok(()),
         }
     }
-    Ok(())
+}
+
+impl Drop for StagedFileTransaction {
+    fn drop(&mut self) {
+        for change in &self.changes {
+            let _ = fs::remove_file(&change.replacement);
+            if !self.preserve_backups
+                && let Some(original) = &change.original
+            {
+                let _ = fs::remove_file(original);
+            }
+        }
+    }
+}
+
+impl StagedFileCleanup {
+    fn cleanup(self) -> io::Result<()> {
+        let mut cleanup_error = None;
+        let parents = self
+            .paths
+            .iter()
+            .map(|path| transaction_parent(path).to_path_buf())
+            .collect::<HashSet<_>>();
+        for path in &self.paths {
+            if let Err(error) = fs::remove_file(path)
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                cleanup_error.get_or_insert(error);
+            }
+        }
+        for parent in parents {
+            if let Err(error) = fs::File::open(parent).and_then(|directory| directory.sync_all()) {
+                cleanup_error.get_or_insert(error);
+            }
+        }
+        match cleanup_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+}
+
+fn stage_private_file(target: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
+    let parent = transaction_parent(target);
+    fs::create_dir_all(parent)?;
+    let mut temporary = target.as_os_str().to_owned();
+    temporary.push(format!(".{}.tmp", Uuid::new_v4()));
+    let temporary = PathBuf::from(temporary);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let result = (|| {
+        let mut file = options.open(&temporary)?;
+        #[cfg(unix)]
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        file.write_all(bytes)?;
+        file.sync_all()
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result.map(|()| temporary)
+}
+
+fn transaction_parent(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+fn staged_file_parents(changes: &[StagedFileChange]) -> Vec<PathBuf> {
+    changes
+        .iter()
+        .map(|change| transaction_parent(&change.target).to_path_buf())
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect()
 }
 
 fn append_and_sync(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -6699,6 +6876,8 @@ struct PreparedPortableImport {
     settings: settings::SettingsSnapshot,
 }
 
+const MAX_PORTABLE_IMPORT_STAGE_ATTEMPTS: usize = 3;
+
 enum PortableImportError {
     Invalid(String),
     Room(RoomError),
@@ -6710,6 +6889,52 @@ fn portable_import_error_response(error: PortableImportError) -> Response {
             error_response(StatusCode::BAD_REQUEST, "invalid_portable_config", &message)
         }
         PortableImportError::Room(error) => room_error_response(error),
+    }
+}
+
+fn record_portable_import_activity(inner: &mut Inner, preview: &PortableConfigPreview) {
+    for room in &preview.rooms_added {
+        record_activity(
+            inner,
+            None,
+            ActivityKind::RoomCreated,
+            Some(room.name.clone()),
+            None,
+            None,
+            Some("Imported configuration".into()),
+        );
+    }
+    for room in &preview.rooms_renamed {
+        record_activity(
+            inner,
+            None,
+            ActivityKind::RoomRenamed,
+            Some(room.current_name.clone()),
+            None,
+            None,
+            Some(format!(
+                "Renamed to {} · imported configuration",
+                room.imported_name
+            )),
+        );
+    }
+    if !preview.setting_changes.is_empty() {
+        record_activity(
+            inner,
+            None,
+            ActivityKind::SettingsChanged,
+            None,
+            None,
+            Some("updated".into()),
+            Some(
+                preview
+                    .setting_changes
+                    .iter()
+                    .map(|change| change.key.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            ),
+        );
     }
 }
 
@@ -6801,133 +7026,196 @@ async fn import_portable_config(
         );
     };
 
-    // Keep the settings document and room directory locked together from the
-    // stale check through the two-file commit. No candidate state is visible
-    // until both durable writes have succeeded. Releasing `inner` during I/O
-    // could let a concurrent state persist overwrite this candidate (or make
-    // this candidate overwrite newer state); shortening this critical section
-    // safely needs a serialized durable-write coordinator.
-    let mut document = state.settings_document.write().await;
-    let mut inner = state.inner.lock().await;
-    let current_config =
-        PortableConfig::from_saved(&document, &state.settings_environment, inner.rooms.list());
-    let etag = settings_etag(&current_config);
-    if !if_match_satisfies(if_match, &etag) {
-        return error_response(
-            StatusCode::PRECONDITION_FAILED,
-            "settings_changed",
-            "Configuration changed since it was exported. Export it again before importing.",
-        );
+    for _ in 0..MAX_PORTABLE_IMPORT_STAGE_ATTEMPTS {
+        let (expected_document, expected_state, prepared, settings_bytes, state_bytes) = {
+            let document = state.settings_document.read().await;
+            let inner = state.inner.lock().await;
+            let current_config = PortableConfig::from_saved(
+                &document,
+                &state.settings_environment,
+                inner.rooms.list(),
+            );
+            let etag = settings_etag(&current_config);
+            if !if_match_satisfies(if_match, &etag) {
+                return error_response(
+                    StatusCode::PRECONDITION_FAILED,
+                    "settings_changed",
+                    "Configuration changed since it was exported. Export it again before importing.",
+                );
+            }
+            let prepared = match prepare_portable_import(&state, &config, &document, &inner.rooms) {
+                Ok(prepared) => prepared,
+                Err(error) => return portable_import_error_response(error),
+            };
+            let expected_document = match serde_json::to_vec(&*document) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    return error_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "config_serialization_failed",
+                        &error.to_string(),
+                    );
+                }
+            };
+            let expected_state =
+                match serialize_durable_state(&inner, state.history_storage_path.is_some()) {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        return error_response(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "config_serialization_failed",
+                            &error.to_string(),
+                        );
+                    }
+                };
+            let settings_bytes = match serde_json::to_vec_pretty(&prepared.document) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    return error_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "config_serialization_failed",
+                        &error.to_string(),
+                    );
+                }
+            };
+            let mut candidate_inner = inner.clone();
+            candidate_inner.rooms = prepared.rooms.clone();
+            candidate_inner.simulator_enabled = prepared.settings.values.simulator_enabled.value;
+            record_portable_import_activity(&mut candidate_inner, &prepared.preview);
+            let state_bytes = match serialize_durable_state(
+                &candidate_inner,
+                state.history_storage_path.is_some(),
+            ) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    return error_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "config_serialization_failed",
+                        &error.to_string(),
+                    );
+                }
+            };
+            (
+                expected_document,
+                expected_state,
+                prepared,
+                settings_bytes,
+                state_bytes,
+            )
+        };
+
+        let files = vec![
+            (settings_path.clone(), settings_bytes),
+            (data_path.clone(), state_bytes),
+        ];
+        let transaction =
+            match tokio::task::spawn_blocking(move || StagedFileTransaction::prepare(&files)).await
+            {
+                Ok(Ok(transaction)) => transaction,
+                Ok(Err(error)) => {
+                    return error_response(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "config_write_failed",
+                        &format!("Configuration import was not applied: {error}"),
+                    );
+                }
+                Err(error) => {
+                    return error_response(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "config_write_failed",
+                        &format!("Configuration import was not applied: {error}"),
+                    );
+                }
+            };
+
+        let mut document = state.settings_document.write().await;
+        let mut inner = state.inner.lock().await;
+        let current_config =
+            PortableConfig::from_saved(&document, &state.settings_environment, inner.rooms.list());
+        let etag = settings_etag(&current_config);
+        if !if_match_satisfies(if_match, &etag) {
+            return error_response(
+                StatusCode::PRECONDITION_FAILED,
+                "settings_changed",
+                "Configuration changed since it was exported. Export it again before importing.",
+            );
+        }
+        let current_document = match serde_json::to_vec(&*document) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                return error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "config_serialization_failed",
+                    &error.to_string(),
+                );
+            }
+        };
+        let current_state =
+            match serialize_durable_state(&inner, state.history_storage_path.is_some()) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    return error_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "config_serialization_failed",
+                        &error.to_string(),
+                    );
+                }
+            };
+        if current_document != expected_document || current_state != expected_state {
+            drop(inner);
+            drop(document);
+            drop(transaction);
+            continue;
+        }
+
+        // File payloads and backups were staged without these locks. Keep the
+        // commit section to the final renames and parent-directory syncs.
+        let cleanup = match tokio::task::spawn_blocking(move || transaction.commit()).await {
+            Ok(Ok(cleanup)) => cleanup,
+            Ok(Err(error)) => {
+                return error_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "config_write_failed",
+                    &format!("Configuration import was not applied: {error}"),
+                );
+            }
+            Err(error) => {
+                return error_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "config_write_failed",
+                    &format!("Configuration import was not applied: {error}"),
+                );
+            }
+        };
+
+        let PreparedPortableImport {
+            document: imported_document,
+            rooms,
+            preview,
+            settings,
+        } = prepared;
+        *document = imported_document;
+        inner.rooms = rooms;
+        inner.simulator_enabled = settings.values.simulator_enabled.value;
+        record_portable_import_activity(&mut inner, &preview);
+        let next_config =
+            PortableConfig::from_saved(&document, &state.settings_environment, inner.rooms.list());
+        let next_etag = settings_etag(&next_config);
+        drop(inner);
+        drop(document);
+        state.state_changes.publish();
+        apply_runtime_settings(&state, &settings).await;
+        if let Err(error) = tokio::task::spawn_blocking(move || cleanup.cleanup()).await {
+            tracing::warn!(%error, "Could not clean up committed portable configuration staging files");
+        }
+        return portable_config_json(preview, next_etag);
     }
 
-    let prepared = match prepare_portable_import(&state, &config, &document, &inner.rooms) {
-        Ok(prepared) => prepared,
-        Err(error) => return portable_import_error_response(error),
-    };
-    let mut candidate_inner = inner.clone();
-    candidate_inner.rooms = prepared.rooms.clone();
-    for room in &prepared.preview.rooms_added {
-        record_activity(
-            &mut candidate_inner,
-            None,
-            ActivityKind::RoomCreated,
-            Some(room.name.clone()),
-            None,
-            None,
-            Some("Imported configuration".into()),
-        );
-    }
-    for room in &prepared.preview.rooms_renamed {
-        record_activity(
-            &mut candidate_inner,
-            None,
-            ActivityKind::RoomRenamed,
-            Some(room.current_name.clone()),
-            None,
-            None,
-            Some(format!(
-                "Renamed to {} · imported configuration",
-                room.imported_name
-            )),
-        );
-    }
-    if !prepared.preview.setting_changes.is_empty() {
-        record_activity(
-            &mut candidate_inner,
-            None,
-            ActivityKind::SettingsChanged,
-            None,
-            None,
-            Some("updated".into()),
-            Some(
-                prepared
-                    .preview
-                    .setting_changes
-                    .iter()
-                    .map(|change| change.key.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            ),
-        );
-    }
-
-    let settings_bytes = match serde_json::to_vec_pretty(&prepared.document) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            return error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "config_serialization_failed",
-                &error.to_string(),
-            );
-        }
-    };
-    let state_bytes = match if state.history_storage_path.is_some() {
-        serde_json::to_vec_pretty(&DurableStateSnapshot::without_history(&candidate_inner))
-    } else {
-        serde_json::to_vec_pretty(&candidate_inner)
-    } {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            return error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "config_serialization_failed",
-                &error.to_string(),
-            );
-        }
-    };
-    let files = vec![
-        (settings_path.clone(), settings_bytes),
-        (data_path.clone(), state_bytes),
-    ];
-    let write_result = tokio::task::spawn_blocking(move || atomic_write_transaction(&files)).await;
-    match write_result {
-        Ok(Ok(())) => {}
-        Ok(Err(error)) => {
-            return error_response(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "config_write_failed",
-                &format!("Configuration import was not applied: {error}"),
-            );
-        }
-        Err(error) => {
-            return error_response(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "config_write_failed",
-                &format!("Configuration import was not applied: {error}"),
-            );
-        }
-    }
-
-    *document = prepared.document;
-    *inner = candidate_inner;
-    let next_config =
-        PortableConfig::from_saved(&document, &state.settings_environment, inner.rooms.list());
-    let next_etag = settings_etag(&next_config);
-    drop(inner);
-    drop(document);
-    state.state_changes.publish();
-    apply_runtime_settings(&state, &prepared.settings).await;
-    portable_config_json(prepared.preview, next_etag)
+    error_response(
+        StatusCode::CONFLICT,
+        "configuration_state_busy",
+        "Somaris state kept changing while the import was prepared. Retry the import.",
+    )
 }
 
 async fn authorize_portable_config_mutation(
@@ -12878,25 +13166,24 @@ mod security_hardening_tests {
             (first.clone(), b"new settings".to_vec()),
             (second.clone(), b"new state".to_vec()),
         ];
-        let mut writes = 0;
+        let transaction = StagedFileTransaction::prepare(&changes).unwrap();
+        assert_eq!(fs::read(&first).unwrap(), b"old settings");
+        assert!(!second.exists(), "staging does not commit either file");
+        let mut syncs = 0;
 
-        let result = atomic_write_transaction_with(&changes, |path, bytes| {
-            writes += 1;
-            atomic_write(path, bytes)?;
-            if writes == 2 {
+        let result = transaction.commit_with(|parent| {
+            syncs += 1;
+            if syncs == 1 {
                 Err(io::Error::other("simulated directory sync failure"))
             } else {
-                Ok(())
+                fs::File::open(parent)?.sync_all()
             }
         });
 
         assert!(result.is_err());
         assert_eq!(fs::read(&first).unwrap(), b"old settings");
         assert!(!second.exists());
-        assert_eq!(
-            writes, 3,
-            "the earlier file is restored after the failed write"
-        );
+        assert_eq!(syncs, 2, "rollback syncs the restored files");
     }
 
     #[cfg(unix)]
