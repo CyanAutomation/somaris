@@ -5164,9 +5164,9 @@ async fn update_device_room(
     };
     let requested = match (request.room, request.room_id) {
         (Some(room), None) => match room {
-            Some(name) => match inner_room_name(&name) {
+            Some(name) => match validate_room_name(&name) {
                 Ok(name) => RequestedRoom::Name(name),
-                Err(response) => return response,
+                Err(error) => return room_error_response(error),
             },
             None => RequestedRoom::Unassigned,
         },
@@ -5408,16 +5408,6 @@ async fn remove_room(
         )),
     )
         .into_response()
-}
-
-fn inner_room_name(name: &str) -> Result<String, Response> {
-    validate_room_name(name).map_err(|_| {
-        error_response(
-            StatusCode::BAD_REQUEST,
-            "invalid_room",
-            "Room names must contain 1 to 40 characters and cannot be named Unassigned.",
-        )
-    })
 }
 
 fn room_error_response(error: RoomError) -> Response {
@@ -6702,6 +6692,20 @@ struct PreparedPortableImport {
     settings: settings::SettingsSnapshot,
 }
 
+enum PortableImportError {
+    Invalid(String),
+    Room(RoomError),
+}
+
+fn portable_import_error_response(error: PortableImportError) -> Response {
+    match error {
+        PortableImportError::Invalid(message) => {
+            error_response(StatusCode::BAD_REQUEST, "invalid_portable_config", &message)
+        }
+        PortableImportError::Room(error) => room_error_response(error),
+    }
+}
+
 async fn export_portable_config(RequestState(state): RequestState, headers: HeaderMap) -> Response {
     if state.demo_mode {
         return error_response(
@@ -6758,7 +6762,7 @@ async fn preview_portable_config(
     }
     match prepare_portable_import(&state, &config, &document, &inner.rooms) {
         Ok(prepared) => portable_config_json(prepared.preview, etag),
-        Err(response) => response,
+        Err(error) => portable_import_error_response(error),
     }
 }
 
@@ -6808,7 +6812,7 @@ async fn import_portable_config(
 
     let prepared = match prepare_portable_import(&state, &config, &document, &inner.rooms) {
         Ok(prepared) => prepared,
-        Err(response) => return response,
+        Err(error) => return portable_import_error_response(error),
     };
     let mut candidate_inner = inner.clone();
     candidate_inner.rooms = prepared.rooms.clone();
@@ -6950,28 +6954,24 @@ fn prepare_portable_import(
     config: &PortableConfig,
     document: &SettingsDocument,
     current_rooms: &RoomDirectory,
-) -> Result<PreparedPortableImport, Response> {
+) -> Result<PreparedPortableImport, PortableImportError> {
     let settings_import = config
         .apply_saved_settings(document, &state.settings_environment)
-        .map_err(|error| {
-            error_response(StatusCode::BAD_REQUEST, "invalid_portable_config", &error)
-        })?;
+        .map_err(PortableImportError::Invalid)?;
     let mut imported_ids = HashSet::new();
     if config
         .rooms
         .iter()
         .any(|room| !imported_ids.insert(room.id))
     {
-        return Err(error_response(
-            StatusCode::BAD_REQUEST,
-            "invalid_portable_config",
-            "The configuration contains duplicate room IDs.",
+        return Err(PortableImportError::Invalid(
+            "The configuration contains duplicate room IDs.".to_owned(),
         ));
     }
     let mut rooms = current_rooms.clone();
     rooms
         .merge_imported(&config.rooms)
-        .map_err(room_error_response)?;
+        .map_err(PortableImportError::Room)?;
     let imported_settings = serde_json::to_value(&config.settings)
         .ok()
         .and_then(|value| value.as_object().cloned())
@@ -6983,9 +6983,7 @@ fn prepare_portable_import(
         .and_then(|value| value.as_object().cloned())
         .unwrap_or_default();
     let mut settings = settings::resolve(&settings_import.candidate, &state.settings_environment)
-        .map_err(|error| {
-        error_response(StatusCode::BAD_REQUEST, "invalid_portable_config", &error)
-    })?;
+        .map_err(PortableImportError::Invalid)?;
     add_pending_restart(state, &mut settings);
     let setting_changes = imported_settings
         .iter()

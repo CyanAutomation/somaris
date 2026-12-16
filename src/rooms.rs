@@ -132,22 +132,6 @@ impl RoomDirectory {
         *self = candidate;
         Ok(())
     }
-
-    pub fn migrate_legacy_names<I>(
-        &mut self,
-        names: I,
-    ) -> Result<HashMap<String, RoomId>, RoomError>
-    where
-        I: IntoIterator<Item = String>,
-    {
-        let mut migrated = HashMap::new();
-        for name in names {
-            let name = validate_room_name(&name)?;
-            let room = self.get_or_create(&name)?;
-            migrated.insert(room_key(&name), room.id);
-        }
-        Ok(migrated)
-    }
 }
 
 pub fn validate_room_name(room: &str) -> Result<String, RoomError> {
@@ -207,7 +191,9 @@ mod tests {
             Err(RoomError::NameConflict)
         );
         assert_eq!(rooms.list(), vec![existing]);
-        rooms.merge_imported(&[additional.clone()]).unwrap();
+        rooms
+            .merge_imported(std::slice::from_ref(&additional))
+            .unwrap();
         assert!(rooms.get(additional.id).is_some());
     }
 }
