@@ -71,7 +71,9 @@ async fn rooms_can_be_assigned_renamed_removed_and_cleared_without_changing_enro
     assert_eq!(status, StatusCode::OK);
     let rooms = rooms.unwrap();
     assert_eq!(rooms["data"][0]["name"], "Living Room");
+    let room_id = rooms["data"][0]["id"].as_str().unwrap().to_owned();
     assert_eq!(rooms["data"][0]["blind_count"], 2);
+    assert_eq!(first["room_id"], room_id);
 
     let (status, _, renamed) = request(
         &app,
@@ -92,6 +94,7 @@ async fn rooms_can_be_assigned_renamed_removed_and_cleared_without_changing_enro
             .find(|device| device["enrollment"]["id"].as_str() == Some(id.as_str()))
             .unwrap();
         assert_eq!(device["enrollment"]["room"], "Lounge");
+        assert_eq!(device["enrollment"]["room_id"], room_id);
         assert_eq!(device["enrollment"]["label"], label);
     }
 
@@ -133,6 +136,94 @@ async fn rooms_can_be_assigned_renamed_removed_and_cleared_without_changing_enro
     assert_eq!(enrollment["id"], first_id);
     assert!(enrollment.get("room").is_none());
     assert_eq!(enrollment["label"], "Main Window");
+}
+
+#[tokio::test]
+async fn empty_rooms_are_first_class_and_deleting_one_only_unassigns_its_blinds() {
+    let app = router(AppState::new());
+    let (status, _, created) = request(
+        &app,
+        Method::POST,
+        "/api/control/v1/rooms",
+        &[],
+        Some(json!({"name":"Nursery"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let created = created.unwrap()["data"].clone();
+    assert_eq!(created["name"], "Nursery");
+    assert_eq!(created["blind_count"], 0);
+    let room_id = created["id"].as_str().unwrap().to_owned();
+
+    let (status, _, enrolled) = request(
+        &app,
+        Method::POST,
+        "/api/control/v1/devices",
+        &[],
+        Some(json!({"observed_device_id":"simulator-1","label":"Window","room_id":room_id})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let enrolled = enrolled.unwrap()["data"].clone();
+    let enrollment_id = enrolled["id"].as_str().unwrap().to_owned();
+    assert_eq!(enrolled["room_id"], room_id);
+    assert_eq!(enrolled["room"], "Nursery");
+
+    let (status, _, renamed) = request(
+        &app,
+        Method::PATCH,
+        &format!("/api/control/v1/rooms/{room_id}"),
+        &[],
+        Some(json!({"name":"Bedroom"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(renamed.unwrap()["data"]["room"]["name"], "Bedroom");
+
+    let (status, _, deleted) = request(
+        &app,
+        Method::DELETE,
+        &format!("/api/control/v1/rooms/{room_id}"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(deleted.unwrap()["data"]["unassigned_count"], 1);
+
+    let (status, _, devices) =
+        request(&app, Method::GET, "/api/control/v1/devices", &[], None).await;
+    assert_eq!(status, StatusCode::OK);
+    let devices = devices.unwrap()["data"].as_array().unwrap().clone();
+    let retained = devices
+        .iter()
+        .find(|item| item["enrollment"]["id"] == enrollment_id)
+        .unwrap();
+    assert!(retained["enrollment"].get("room_id").is_none());
+    assert_eq!(retained["enrollment"]["label"], "Window");
+}
+
+#[tokio::test]
+async fn portable_configuration_export_and_import_require_admin_authentication() {
+    let app = router(AppState::new());
+    let same_origin = [("host", "somaris.test"), ("origin", "http://somaris.test")];
+    for (method, path, body) in [
+        (Method::GET, "/api/control/v1/config/export", None),
+        (
+            Method::POST,
+            "/api/control/v1/config/preview",
+            Some(json!({"format":"somaris-config","version":1})),
+        ),
+        (
+            Method::POST,
+            "/api/control/v1/config/import",
+            Some(json!({"format":"somaris-config","version":1})),
+        ),
+    ] {
+        let (status, _, response) = request(&app, method.clone(), path, &same_origin, body).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
+        assert_eq!(response.unwrap()["error"]["code"], "admin_auth_required");
+    }
 }
 
 #[tokio::test]
@@ -1542,7 +1633,10 @@ async fn documented_routes_are_registered_and_openapi_paths_are_complete() {
             "/api/control/v1/devices/{id}",
             &["patch", "delete", "options"],
         ),
-        ("/api/control/v1/rooms", &["get", "options"]),
+        ("/api/control/v1/rooms", &["get", "post", "options"]),
+        ("/api/control/v1/config/export", &["get", "options"]),
+        ("/api/control/v1/config/preview", &["post", "options"]),
+        ("/api/control/v1/config/import", &["post", "options"]),
         (
             "/api/control/v1/rooms/{name}",
             &["patch", "delete", "options"],
@@ -1655,8 +1749,24 @@ async fn documented_routes_are_registered_and_openapi_paths_are_complete() {
             .contains(&json!("stopped"))
     );
     assert_eq!(
-        contract["components"]["schemas"]["RoomAssignmentRequest"]["required"][0],
+        contract["components"]["schemas"]["RoomAssignmentRequest"]["oneOf"][0]["required"][0],
         "room"
+    );
+    assert_eq!(
+        contract["components"]["schemas"]["RoomAssignmentRequest"]["oneOf"][1]["required"][0],
+        "room_id"
+    );
+    assert_eq!(
+        contract["components"]["schemas"]["RoomSummary"]["properties"]["blind_count"]["minimum"],
+        0
+    );
+    assert!(
+        contract["components"]["schemas"]["PortableSettings"]["properties"]
+            .get("allowed_origins")
+            .is_none()
+    );
+    assert!(
+        contract["paths"]["/api/control/v1/config/import"]["post"]["responses"]["409"].is_object()
     );
     assert_eq!(
         contract["components"]["schemas"]["BatchCommandRequest"]["properties"]["targets"]["items"]
@@ -1682,6 +1792,9 @@ async fn documented_routes_are_registered_and_openapi_paths_are_complete() {
         "/api/control/v1/devices/{id}",
         "/api/control/v1/rooms",
         "/api/control/v1/rooms/{name}",
+        "/api/control/v1/config/export",
+        "/api/control/v1/config/preview",
+        "/api/control/v1/config/import",
         "/api/control/v1/batches/{id}",
     ] {
         assert!(

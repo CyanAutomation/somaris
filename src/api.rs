@@ -26,6 +26,8 @@ use crate::{
         BlindCommand, BlindDriver, BlindMotion, BlindObservation, DeviceCapabilities,
         DriverFailure, DriverFailureKind, DriverRegistry, StateChange, StateChangePublisher,
     },
+    portable_config::PortableConfig,
+    rooms::{Room, RoomDirectory, RoomError, RoomId, validate_room_name},
     settings::{self, SettingsDocument},
 };
 use axum::{
@@ -345,6 +347,8 @@ struct Inner {
     simulator_two_config: Option<SimulatorConfig>,
     #[serde(default)]
     extra_simulators: HashMap<String, ExtraSimulator>,
+    #[serde(default)]
+    rooms: RoomDirectory,
     enrollments: HashMap<String, Enrollment>,
     commands: HashMap<String, Command>,
     command_idempotency: HashMap<String, String>,
@@ -384,6 +388,7 @@ struct DurableStateSnapshot<'a> {
     simulator_two: &'a Option<Device>,
     simulator_two_config: &'a Option<SimulatorConfig>,
     extra_simulators: &'a HashMap<String, ExtraSimulator>,
+    rooms: &'a RoomDirectory,
     enrollments: &'a HashMap<String, Enrollment>,
     commands: &'a HashMap<String, Command>,
     command_idempotency: &'a HashMap<String, String>,
@@ -404,6 +409,7 @@ impl<'a> DurableStateSnapshot<'a> {
             simulator_two: &inner.simulator_two,
             simulator_two_config: &inner.simulator_two_config,
             extra_simulators: &inner.extra_simulators,
+            rooms: &inner.rooms,
             enrollments: &inner.enrollments,
             commands: &inner.commands,
             command_idempotency: &inner.command_idempotency,
@@ -414,6 +420,17 @@ impl<'a> DurableStateSnapshot<'a> {
             next_cursor: inner.next_cursor,
             scanner: &inner.scanner,
         }
+    }
+}
+
+fn serialize_durable_state(
+    inner: &Inner,
+    history_is_separate: bool,
+) -> Result<Vec<u8>, serde_json::Error> {
+    if history_is_separate {
+        serde_json::to_vec_pretty(&DurableStateSnapshot::without_history(inner))
+    } else {
+        serde_json::to_vec_pretty(inner)
     }
 }
 
@@ -897,6 +914,7 @@ impl AppState {
             simulator_two,
             simulator_two_config: Some(SimulatorConfig::default()),
             extra_simulators: HashMap::new(),
+            rooms: RoomDirectory::new(),
             enrollments: HashMap::new(),
             commands: HashMap::new(),
             command_idempotency: HashMap::new(),
@@ -1061,6 +1079,8 @@ impl AppState {
         let mut content = Vec::new();
         file.read_to_end(&mut content)?;
         let mut persisted: Inner = serde_json::from_slice(&content)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        migrate_legacy_room_assignments(&mut persisted)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         let now = Utc::now();
         initialize_simulators(&mut persisted, now);
@@ -2154,10 +2174,25 @@ pub fn router(state: AppState) -> Router {
                 .delete(remove_enrollment)
                 .options(preflight),
         )
-        .route("/api/control/v1/rooms", get(list_rooms).options(preflight))
+        .route(
+            "/api/control/v1/rooms",
+            get(list_rooms).post(create_room).options(preflight),
+        )
         .route(
             "/api/control/v1/rooms/{name}",
             patch(rename_room).delete(remove_room).options(preflight),
+        )
+        .route(
+            "/api/control/v1/config/export",
+            get(export_portable_config).options(preflight),
+        )
+        .route(
+            "/api/control/v1/config/preview",
+            post(preview_portable_config).options(preflight),
+        )
+        .route(
+            "/api/control/v1/config/import",
+            post(import_portable_config).options(preflight),
         )
         .route(
             "/api/control/v1/devices/{id}/commands",
@@ -3469,6 +3504,7 @@ enum ActivityKind {
     EnrollmentAdded,
     EnrollmentRemoved,
     RoomAssignmentChanged,
+    RoomCreated,
     RoomRenamed,
     RoomRemoved,
     Command,
@@ -3614,7 +3650,10 @@ pub struct Enrollment {
     pub is_simulated: bool,
     pub created_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub room: Option<String>,
+    pub room_id: Option<RoomId>,
+    /// Legacy string assignment read during migration from pre-room-ID snapshots.
+    #[serde(default, skip_serializing)]
+    room: Option<String>,
     /// Registered provider ID for a LAN or other integrated blind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub driver_id: Option<String>,
@@ -3625,8 +3664,26 @@ pub struct Enrollment {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnrollmentView {
+    pub id: String,
+    pub label: String,
+    pub advertised_name: String,
+    pub logical_id: String,
+    pub is_simulated: bool,
+    pub created_at: DateTime<Utc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub room_id: Option<RoomId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub room: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub driver_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub driver_config: Option<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ManagedDevice {
-    pub enrollment: Enrollment,
+    pub enrollment: EnrollmentView,
     pub availability: String,
     pub capabilities: DeviceCapabilities,
     pub calibration_mode_active: bool,
@@ -3729,6 +3786,8 @@ struct EnrollmentRequest {
     #[serde(default)]
     room: Option<String>,
     #[serde(default)]
+    room_id: Option<RoomId>,
+    #[serde(default)]
     driver_id: Option<String>,
     #[serde(default)]
     driver_config: Option<Value>,
@@ -3737,14 +3796,30 @@ struct EnrollmentRequest {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RoomAssignmentRequest {
-    room: RoomAssignment,
+    #[serde(default, deserialize_with = "deserialize_present_option")]
+    room: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_present_option")]
+    room_id: Option<Option<RoomId>>,
+}
+
+fn deserialize_present_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+enum RequestedRoom {
+    Name(String),
+    Id(RoomId),
+    Unassigned,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum RoomAssignment {
-    Name(String),
-    Unassigned(()),
+#[serde(deny_unknown_fields)]
+struct CreateRoomRequest {
+    name: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -3755,14 +3830,16 @@ struct RenameRoomRequest {
 
 #[derive(Debug, Clone, Serialize)]
 struct RoomSummary {
+    id: RoomId,
     name: String,
     blind_count: u64,
 }
 
 #[derive(Debug, Serialize)]
 struct RoomMutationResult {
-    room: String,
+    room: RoomSummary,
     updated_count: u64,
+    unassigned_count: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -4136,6 +4213,218 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     result
 }
 
+struct StagedFileChange {
+    target: PathBuf,
+    replacement: PathBuf,
+    original: Option<PathBuf>,
+}
+
+struct StagedFileTransaction {
+    changes: Vec<StagedFileChange>,
+    preserve_backups: bool,
+}
+
+struct StagedFileCleanup {
+    paths: Vec<PathBuf>,
+}
+
+impl StagedFileTransaction {
+    fn prepare(changes: &[(PathBuf, Vec<u8>)]) -> io::Result<Self> {
+        let mut transaction = Self {
+            changes: Vec::with_capacity(changes.len()),
+            preserve_backups: false,
+        };
+        for (target, bytes) in changes {
+            let original_bytes = match fs::read(target) {
+                Ok(bytes) => Some(bytes),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error),
+            };
+            let original = original_bytes
+                .as_deref()
+                .map(|bytes| stage_private_file(target, bytes))
+                .transpose()?;
+            let replacement = match stage_private_file(target, bytes) {
+                Ok(path) => path,
+                Err(error) => {
+                    if let Some(path) = original {
+                        let _ = fs::remove_file(path);
+                    }
+                    return Err(error);
+                }
+            };
+            transaction.changes.push(StagedFileChange {
+                target: target.clone(),
+                replacement,
+                original,
+            });
+        }
+        Ok(transaction)
+    }
+
+    fn commit(self) -> io::Result<StagedFileCleanup> {
+        self.commit_with(|parent| fs::File::open(parent)?.sync_all())
+    }
+
+    fn commit_with(
+        mut self,
+        mut sync_directory: impl FnMut(&Path) -> io::Result<()>,
+    ) -> io::Result<StagedFileCleanup> {
+        for index in 0..self.changes.len() {
+            let change = &self.changes[index];
+            if let Err(write_error) = fs::rename(&change.replacement, &change.target) {
+                return match self.rollback_through(index, &mut sync_directory) {
+                    Ok(()) => Err(write_error),
+                    Err(rollback_error) => Err(io::Error::other(format!(
+                        "write failed ({write_error}); rollback also failed ({rollback_error})"
+                    ))),
+                };
+            }
+        }
+
+        for parent in staged_file_parents(&self.changes) {
+            if let Err(write_error) = sync_directory(&parent) {
+                let last = self.changes.len().saturating_sub(1);
+                return match self.rollback_through(last, &mut sync_directory) {
+                    Ok(()) => Err(write_error),
+                    Err(rollback_error) => Err(io::Error::other(format!(
+                        "write failed ({write_error}); rollback also failed ({rollback_error})"
+                    ))),
+                };
+            }
+        }
+
+        let original_paths = self
+            .changes
+            .iter_mut()
+            .filter_map(|change| change.original.take())
+            .collect();
+        Ok(StagedFileCleanup {
+            paths: original_paths,
+        })
+    }
+
+    fn rollback_through(
+        &mut self,
+        last: usize,
+        sync_directory: &mut impl FnMut(&Path) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let mut rollback_error = None;
+        // Include the failing path: a rename may have completed before the
+        // following directory sync reported an error.
+        for change in self.changes.iter_mut().take(last.saturating_add(1)).rev() {
+            let result = match change.original.as_ref() {
+                Some(original) => match fs::rename(original, &change.target) {
+                    Ok(()) => {
+                        change.original = None;
+                        Ok(())
+                    }
+                    Err(error) => Err(error),
+                },
+                None => match fs::remove_file(&change.target) {
+                    Ok(()) => Ok(()),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                    Err(error) => Err(error),
+                },
+            };
+            if let Err(error) = result {
+                rollback_error.get_or_insert(error);
+            }
+        }
+        let changed_count = last.saturating_add(1).min(self.changes.len());
+        for parent in staged_file_parents(&self.changes[..changed_count]) {
+            if let Err(error) = sync_directory(&parent) {
+                rollback_error.get_or_insert(error);
+            }
+        }
+        match rollback_error {
+            Some(error) => {
+                self.preserve_backups = true;
+                Err(error)
+            }
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for StagedFileTransaction {
+    fn drop(&mut self) {
+        for change in &self.changes {
+            let _ = fs::remove_file(&change.replacement);
+            if !self.preserve_backups
+                && let Some(original) = &change.original
+            {
+                let _ = fs::remove_file(original);
+            }
+        }
+    }
+}
+
+impl StagedFileCleanup {
+    fn cleanup(self) -> io::Result<()> {
+        let mut cleanup_error = None;
+        let parents = self
+            .paths
+            .iter()
+            .map(|path| transaction_parent(path).to_path_buf())
+            .collect::<HashSet<_>>();
+        for path in &self.paths {
+            if let Err(error) = fs::remove_file(path)
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                cleanup_error.get_or_insert(error);
+            }
+        }
+        for parent in parents {
+            if let Err(error) = fs::File::open(parent).and_then(|directory| directory.sync_all()) {
+                cleanup_error.get_or_insert(error);
+            }
+        }
+        match cleanup_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+}
+
+fn stage_private_file(target: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
+    let parent = transaction_parent(target);
+    fs::create_dir_all(parent)?;
+    let mut temporary = target.as_os_str().to_owned();
+    temporary.push(format!(".{}.tmp", Uuid::new_v4()));
+    let temporary = PathBuf::from(temporary);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let result = (|| {
+        let mut file = options.open(&temporary)?;
+        #[cfg(unix)]
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        file.write_all(bytes)?;
+        file.sync_all()
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result.map(|()| temporary)
+}
+
+fn transaction_parent(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+fn staged_file_parents(changes: &[StagedFileChange]) -> Vec<PathBuf> {
+    changes
+        .iter()
+        .map(|change| transaction_parent(&change.target).to_path_buf())
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect()
+}
+
 fn append_and_sync(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = path
         .parent()
@@ -4235,6 +4524,45 @@ fn make_simulated_device(id: &str, name: &str, now: DateTime<Utc>) -> Device {
     }
 }
 
+fn migrate_legacy_room_assignments(inner: &mut Inner) -> Result<(), String> {
+    let legacy_assignments = inner
+        .enrollments
+        .iter()
+        .filter_map(|(id, enrollment)| {
+            enrollment
+                .room
+                .as_ref()
+                .map(|name| (id.clone(), name.clone(), enrollment.room_id))
+        })
+        .collect::<Vec<_>>();
+    for (enrollment_id, legacy_name, room_id) in legacy_assignments {
+        let resolved_id = match room_id {
+            Some(id) if inner.rooms.get(id).is_some() => Some(id),
+            Some(_) => None,
+            None => Some(
+                inner
+                    .rooms
+                    .get_or_create(&legacy_name)
+                    .map_err(|error| error.to_string())?
+                    .id,
+            ),
+        };
+        if let Some(enrollment) = inner.enrollments.get_mut(&enrollment_id) {
+            enrollment.room_id = resolved_id;
+            enrollment.room = None;
+        }
+    }
+    for enrollment in inner.enrollments.values_mut() {
+        if enrollment
+            .room_id
+            .is_some_and(|id| inner.rooms.get(id).is_none())
+        {
+            enrollment.room_id = None;
+        }
+    }
+    Ok(())
+}
+
 fn seed_demo_household(inner: &mut Inner, now: DateTime<Utc>) {
     let fixtures = [
         (SIMULATOR_ID, "Living Room — Main Window", "Living Room", 75),
@@ -4278,6 +4606,7 @@ fn seed_demo_household(inner: &mut Inner, now: DateTime<Utc>) {
     }
 
     inner.devices.clear();
+    inner.rooms = RoomDirectory::new();
     inner.enrollments.clear();
     for (id, name, room, _) in fixtures {
         let Some((device, _)) = simulator_by_id(inner, id) else {
@@ -4286,6 +4615,10 @@ fn seed_demo_household(inner: &mut Inner, now: DateTime<Utc>) {
         let Some(logical_id) = device.logical_id.clone() else {
             continue;
         };
+        let room = inner
+            .rooms
+            .get_or_create(room)
+            .expect("demo room names are valid");
         let enrollment = Enrollment {
             id: format!("demo-{id}"),
             label: name.to_owned(),
@@ -4293,7 +4626,8 @@ fn seed_demo_household(inner: &mut Inner, now: DateTime<Utc>) {
             logical_id,
             is_simulated: true,
             created_at: now,
-            room: Some(room.to_owned()),
+            room_id: Some(room.id),
+            room: None,
             driver_id: None,
             driver_config: None,
         };
@@ -4948,12 +5282,59 @@ async fn list_blind_drivers(RequestState(state): RequestState, headers: HeaderMa
 
 async fn list_rooms(RequestState(state): RequestState, headers: HeaderMap) -> Response {
     let inner = state.inner.lock().await;
-    let rooms = room_summaries(&inner.enrollments);
+    let rooms = room_summaries(&inner.rooms, &inner.enrollments);
     conditional_json(
         &headers,
         rooms.clone(),
         envelope(rooms.clone(), Some(rooms.len() as u64)),
     )
+}
+
+async fn create_room(
+    RequestState(state): RequestState,
+    payload: Result<Json<CreateRoomRequest>, JsonRejection>,
+) -> Response {
+    let request = match parse_json(payload) {
+        Ok(value) => value,
+        Err(response) => return *response,
+    };
+    let mut inner = state.inner.lock().await;
+    let room = match inner.rooms.create(&request.name) {
+        Ok(room) => room,
+        Err(RoomError::InvalidName) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_room",
+                "Room names must contain 1 to 40 characters and cannot be named Unassigned.",
+            );
+        }
+        Err(RoomError::NameConflict) => {
+            return error_response(
+                StatusCode::CONFLICT,
+                "room_name_conflict",
+                "A room with that name already exists.",
+            );
+        }
+        Err(RoomError::NotFound) => unreachable!("room creation cannot return not found"),
+    };
+    record_activity(
+        &mut inner,
+        None,
+        ActivityKind::RoomCreated,
+        Some(room.name.clone()),
+        None,
+        None,
+        None,
+    );
+    if state.persist(&inner).await.is_err() {
+        return error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "persistence_outcome_unknown",
+            "Room creation may have been saved; refresh the room list.",
+        );
+    }
+    let summary = room_summary(&room, &inner.enrollments);
+    (StatusCode::CREATED, Json(envelope(summary, None))).into_response()
 }
 
 async fn update_device_room(
@@ -4965,18 +5346,23 @@ async fn update_device_room(
         Ok(value) => value,
         Err(response) => return *response,
     };
-    let requested_room = match request.room {
-        RoomAssignment::Name(room) => match validate_room_name(&room) {
-            Ok(room) => Some(room),
-            Err(()) => {
-                return error_response(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_room",
-                    "room must contain 1 to 40 characters and cannot be named Unassigned.",
-                );
-            }
+    let requested = match (request.room, request.room_id) {
+        (Some(room), None) => match room {
+            Some(name) => match validate_room_name(&name) {
+                Ok(name) => RequestedRoom::Name(name),
+                Err(error) => return room_error_response(error),
+            },
+            None => RequestedRoom::Unassigned,
         },
-        RoomAssignment::Unassigned(()) => None,
+        (None, Some(Some(id))) => RequestedRoom::Id(id),
+        (None, Some(None)) => RequestedRoom::Unassigned,
+        _ => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_room_assignment",
+                "Provide either room or room_id, including null to unassign the blind.",
+            );
+        }
     };
     let mut inner = state.inner.lock().await;
     let Some(current) = inner.enrollments.get(&id).cloned() else {
@@ -4986,22 +5372,46 @@ async fn update_device_room(
             "Managed-device enrollment was not found.",
         );
     };
-    let room = requested_room
-        .as_deref()
-        .map(|room| canonical_room_name(&inner.enrollments, room));
+    let room = match requested {
+        RequestedRoom::Name(name) => match inner.rooms.get_or_create(&name) {
+            Ok(room) => Some(room),
+            Err(RoomError::InvalidName) => {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_room",
+                    "Room names must contain 1 to 40 characters and cannot be named Unassigned.",
+                );
+            }
+            Err(RoomError::NameConflict) => unreachable!("get_or_create preserves names"),
+            Err(RoomError::NotFound) => unreachable!("room name lookup cannot return not found"),
+        },
+        RequestedRoom::Id(id) => match inner.rooms.get(id) {
+            Some(room) => Some(room.clone()),
+            None => {
+                return error_response(
+                    StatusCode::NOT_FOUND,
+                    "room_not_found",
+                    "Room was not found.",
+                );
+            }
+        },
+        RequestedRoom::Unassigned => None,
+    };
+    let room_id = room.as_ref().map(|room| room.id);
+    let room_name = room.as_ref().map(|room| room.name.as_str());
     let label = room
-        .as_deref()
-        .map(|room| strip_room_prefix(&current.label, room))
+        .as_ref()
+        .map(|room| strip_room_prefix(&current.label, &room.name))
         .unwrap_or_else(|| current.label.clone());
-    let changed = current.room != room || current.label != label;
+    let changed = current.room_id != room_id || current.label != label;
     let Some(enrollment) = inner.enrollments.get_mut(&id) else {
         unreachable!("enrollment was checked while holding the state lock");
     };
-    enrollment.room = room.clone();
+    enrollment.room_id = room_id;
     enrollment.label = label;
     let enrollment = enrollment.clone();
     if changed {
-        let detail = match room.as_deref() {
+        let detail = match room_name {
             Some(room) => format!("Room: {room}"),
             None => "Room: Unassigned".to_owned(),
         };
@@ -5028,96 +5438,76 @@ async fn update_device_room(
 
 async fn rename_room(
     RequestState(state): RequestState,
-    RoutePath(name): RoutePath<String>,
+    RoutePath(identifier): RoutePath<String>,
     payload: Result<Json<RenameRoomRequest>, JsonRejection>,
 ) -> Response {
     let request = match parse_json(payload) {
         Ok(value) => value,
         Err(response) => return *response,
     };
-    let old_name = match validate_room_name(&name) {
-        Ok(room) => room,
-        Err(()) => {
-            return error_response(
-                StatusCode::BAD_REQUEST,
-                "invalid_room",
-                "Room names must contain 1 to 40 characters and cannot be named Unassigned.",
-            );
-        }
-    };
-    let new_name = match validate_room_name(&request.name) {
-        Ok(room) => room,
-        Err(()) => {
-            return error_response(
-                StatusCode::BAD_REQUEST,
-                "invalid_room",
-                "Room names must contain 1 to 40 characters and cannot be named Unassigned.",
-            );
-        }
-    };
-    let old_key = room_key(&old_name);
-    let new_key = room_key(&new_name);
     let mut inner = state.inner.lock().await;
-    let Some(canonical_old_name) = inner
-        .enrollments
-        .values()
-        .filter_map(|enrollment| enrollment.room.as_deref())
-        .filter(|room| room_key(room) == old_key)
-        .min_by(|left, right| left.cmp(right))
-        .map(str::to_owned)
-    else {
+    let Some(room) = room_by_identifier(&inner.rooms, &identifier).cloned() else {
         return error_response(
             StatusCode::NOT_FOUND,
             "room_not_found",
-            "No enrolled blinds are assigned to this room.",
+            "Room was not found.",
         );
     };
-    if new_key != old_key
-        && inner
-            .enrollments
-            .values()
-            .filter_map(|enrollment| enrollment.room.as_deref())
-            .any(|room| room_key(room) == new_key)
-    {
-        return error_response(
-            StatusCode::CONFLICT,
-            "room_name_conflict",
-            "A room with that name already exists.",
-        );
-    }
-    if new_name == canonical_old_name {
+    let renamed = match inner.rooms.rename(room.id, &request.name) {
+        Ok(room) => room,
+        Err(RoomError::InvalidName) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_room",
+                "Room names must contain 1 to 40 characters and cannot be named Unassigned.",
+            );
+        }
+        Err(RoomError::NameConflict) => {
+            return error_response(
+                StatusCode::CONFLICT,
+                "room_name_conflict",
+                "A room with that name already exists.",
+            );
+        }
+        Err(RoomError::NotFound) => {
+            return error_response(
+                StatusCode::NOT_FOUND,
+                "room_not_found",
+                "Room was not found.",
+            );
+        }
+    };
+    let updated_count = inner
+        .enrollments
+        .values()
+        .filter(|enrollment| enrollment.room_id == Some(renamed.id))
+        .count() as u64;
+    if renamed.name == room.name {
+        let summary = room_summary(&renamed, &inner.enrollments);
         return (
             StatusCode::OK,
             Json(envelope(
                 RoomMutationResult {
-                    room: new_name,
+                    room: summary,
                     updated_count: 0,
+                    unassigned_count: 0,
                 },
                 None,
             )),
         )
             .into_response();
     }
-    let mut updated_count = 0;
-    for enrollment in inner.enrollments.values_mut() {
-        if enrollment
-            .room
-            .as_deref()
-            .is_some_and(|room| room_key(room) == old_key)
-        {
-            enrollment.label = strip_room_prefix(&enrollment.label, &canonical_old_name);
-            enrollment.room = Some(new_name.clone());
-            updated_count += 1;
-        }
-    }
     record_activity(
         &mut inner,
         None,
         ActivityKind::RoomRenamed,
-        Some(canonical_old_name.clone()),
+        Some(room.name.clone()),
         None,
         None,
-        Some(format!("Renamed to {new_name} · {updated_count} blinds")),
+        Some(format!(
+            "Renamed to {} · {updated_count} blinds",
+            renamed.name
+        )),
     );
     if state.persist(&inner).await.is_err() {
         return error_response(
@@ -5130,8 +5520,9 @@ async fn rename_room(
         StatusCode::OK,
         Json(envelope(
             RoomMutationResult {
-                room: new_name,
+                room: room_summary(&renamed, &inner.enrollments),
                 updated_count,
+                unassigned_count: 0,
             },
             None,
         )),
@@ -5141,54 +5532,42 @@ async fn rename_room(
 
 async fn remove_room(
     RequestState(state): RequestState,
-    RoutePath(name): RoutePath<String>,
+    RoutePath(identifier): RoutePath<String>,
 ) -> Response {
-    let room_name = match validate_room_name(&name) {
-        Ok(room) => room,
-        Err(()) => {
-            return error_response(
-                StatusCode::BAD_REQUEST,
-                "invalid_room",
-                "Room names must contain 1 to 40 characters and cannot be named Unassigned.",
-            );
-        }
-    };
-    let key = room_key(&room_name);
     let mut inner = state.inner.lock().await;
-    let Some(canonical_name) = inner
-        .enrollments
-        .values()
-        .filter_map(|enrollment| enrollment.room.as_deref())
-        .filter(|room| room_key(room) == key)
-        .min_by(|left, right| left.cmp(right))
-        .map(str::to_owned)
-    else {
+    let Some(room) = room_by_identifier(&inner.rooms, &identifier).cloned() else {
         return error_response(
             StatusCode::NOT_FOUND,
             "room_not_found",
-            "No enrolled blinds are assigned to this room.",
+            "Room was not found.",
         );
     };
-    let mut updated_count = 0;
+    let mut unassigned_count = 0;
     for enrollment in inner.enrollments.values_mut() {
-        if enrollment
-            .room
-            .as_deref()
-            .is_some_and(|room| room_key(room) == key)
-        {
-            enrollment.label = strip_room_prefix(&enrollment.label, &canonical_name);
-            enrollment.room = None;
-            updated_count += 1;
+        if enrollment.room_id == Some(room.id) {
+            enrollment.room_id = None;
+            unassigned_count += 1;
         }
     }
+    let removed = match inner.rooms.remove(room.id) {
+        Ok(room) => room,
+        Err(RoomError::NotFound) => {
+            return error_response(
+                StatusCode::NOT_FOUND,
+                "room_not_found",
+                "Room was not found.",
+            );
+        }
+        Err(_) => unreachable!("removing a room does not validate its name"),
+    };
     record_activity(
         &mut inner,
         None,
         ActivityKind::RoomRemoved,
-        Some(canonical_name.clone()),
+        Some(removed.name.clone()),
         None,
         None,
-        Some(format!("Unassigned {updated_count} blinds")),
+        Some(format!("Unassigned {unassigned_count} blinds")),
     );
     if state.persist(&inner).await.is_err() {
         return error_response(
@@ -5201,8 +5580,13 @@ async fn remove_room(
         StatusCode::OK,
         Json(envelope(
             RoomMutationResult {
-                room: canonical_name,
-                updated_count,
+                room: RoomSummary {
+                    id: removed.id,
+                    name: removed.name,
+                    blind_count: unassigned_count,
+                },
+                updated_count: unassigned_count,
+                unassigned_count,
             },
             None,
         )),
@@ -5210,51 +5594,52 @@ async fn remove_room(
         .into_response()
 }
 
-fn room_key(room: &str) -> String {
-    room.to_lowercase()
-}
-
-fn validate_room_name(room: &str) -> Result<String, ()> {
-    let room = room.trim();
-    if room.is_empty() || room.chars().count() > 40 || room_key(room) == "unassigned" {
-        return Err(());
+fn room_error_response(error: RoomError) -> Response {
+    match error {
+        RoomError::InvalidName => error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_room",
+            "Room names must contain 1 to 40 characters and cannot be named Unassigned.",
+        ),
+        RoomError::NameConflict => error_response(
+            StatusCode::CONFLICT,
+            "room_name_conflict",
+            "A room with that name already exists.",
+        ),
+        RoomError::NotFound => error_response(
+            StatusCode::NOT_FOUND,
+            "room_not_found",
+            "Room was not found.",
+        ),
     }
-    Ok(room.to_owned())
 }
 
-fn canonical_room_name(enrollments: &HashMap<String, Enrollment>, room: &str) -> String {
-    let key = room_key(room);
-    enrollments
-        .values()
-        .filter_map(|enrollment| enrollment.room.as_deref())
-        .find(|existing| room_key(existing) == key)
-        .unwrap_or(room)
-        .to_owned()
+fn room_by_identifier<'a>(rooms: &'a RoomDirectory, identifier: &str) -> Option<&'a Room> {
+    RoomId::parse(identifier)
+        .and_then(|id| rooms.get(id))
+        .or_else(|| rooms.find_by_name(identifier))
 }
 
-fn room_summaries(enrollments: &HashMap<String, Enrollment>) -> Vec<RoomSummary> {
-    let mut by_key: HashMap<String, RoomSummary> = HashMap::new();
-    for room in enrollments
-        .values()
-        .filter_map(|enrollment| enrollment.room.as_deref())
-    {
-        let key = room_key(room);
-        let entry = by_key.entry(key).or_insert_with(|| RoomSummary {
-            name: room.to_owned(),
-            blind_count: 0,
-        });
-        if room < entry.name.as_str() {
-            entry.name = room.to_owned();
-        }
-        entry.blind_count += 1;
+fn room_summary(room: &Room, enrollments: &HashMap<String, Enrollment>) -> RoomSummary {
+    RoomSummary {
+        id: room.id,
+        name: room.name.clone(),
+        blind_count: enrollments
+            .values()
+            .filter(|enrollment| enrollment.room_id == Some(room.id))
+            .count() as u64,
     }
-    let mut rooms: Vec<_> = by_key.into_values().collect();
-    rooms.sort_by(|left, right| {
-        room_key(&left.name)
-            .cmp(&room_key(&right.name))
-            .then_with(|| left.name.cmp(&right.name))
-    });
+}
+
+fn room_summaries(
+    rooms: &RoomDirectory,
+    enrollments: &HashMap<String, Enrollment>,
+) -> Vec<RoomSummary> {
     rooms
+        .list()
+        .iter()
+        .map(|room| room_summary(room, enrollments))
+        .collect()
 }
 
 fn strip_room_prefix(label: &str, room: &str) -> String {
@@ -5461,10 +5846,17 @@ async fn enroll_device(
             "label must contain 1 to 64 characters.",
         );
     }
+    if request.room.is_some() && request.room_id.is_some() {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_room_assignment",
+            "Provide either room or room_id.",
+        );
+    }
     let requested_room = match request.room.as_deref() {
         Some(room) => match validate_room_name(room) {
             Ok(room) => Some(room),
-            Err(()) => {
+            Err(_) => {
                 return error_response(
                     StatusCode::BAD_REQUEST,
                     "invalid_room",
@@ -5474,8 +5866,16 @@ async fn enroll_device(
         },
         None => None,
     };
+    let requested_room_id = request.room_id;
     if request.driver_id.is_some() || request.driver_config.is_some() {
-        return enroll_integrated_device(state, request, label.clone(), requested_room).await;
+        return enroll_integrated_device(
+            state,
+            request,
+            label.clone(),
+            requested_room,
+            requested_room_id,
+        )
+        .await;
     }
     let mut inner = state.inner.lock().await;
     prune_registry(&mut inner, Utc::now());
@@ -5572,12 +5972,27 @@ async fn enroll_device(
             "The advertised name matches more than one fresh device.",
         );
     }
-    let room = requested_room
-        .as_deref()
-        .map(|room| canonical_room_name(&inner.enrollments, room));
+    let room = match (requested_room_id, requested_room.as_deref()) {
+        (Some(id), None) => match inner.rooms.get(id) {
+            Some(room) => Some(room.clone()),
+            None => {
+                return error_response(
+                    StatusCode::NOT_FOUND,
+                    "room_not_found",
+                    "Room was not found.",
+                );
+            }
+        },
+        (None, Some(name)) => match inner.rooms.get_or_create(name) {
+            Ok(room) => Some(room),
+            Err(error) => return room_error_response(error),
+        },
+        (None, None) => None,
+        (Some(_), Some(_)) => unreachable!("room and room_id are mutually exclusive"),
+    };
     let label = room
-        .as_deref()
-        .map(|room| strip_room_prefix(&label, room))
+        .as_ref()
+        .map(|room| strip_room_prefix(&label, &room.name))
         .unwrap_or(label);
     let enrollment = Enrollment {
         id: Uuid::new_v4().to_string(),
@@ -5586,7 +6001,8 @@ async fn enroll_device(
         logical_id,
         is_simulated: observed.is_simulated,
         created_at: Utc::now(),
-        room,
+        room_id: room.map(|room| room.id),
+        room: None,
         driver_id: None,
         driver_config: None,
     };
@@ -5609,7 +6025,8 @@ async fn enroll_device(
             "Enrollment may have been saved; refresh the managed-device list.",
         );
     }
-    (StatusCode::CREATED, Json(envelope(enrollment, None))).into_response()
+    let response = enrollment_view(&inner, &enrollment);
+    (StatusCode::CREATED, Json(envelope(response, None))).into_response()
 }
 
 async fn enroll_integrated_device(
@@ -5617,6 +6034,7 @@ async fn enroll_integrated_device(
     request: EnrollmentRequest,
     requested_label: String,
     requested_room: Option<String>,
+    requested_room_id: Option<RoomId>,
 ) -> Response {
     let (Some(driver_id), Some(driver_config)) = (request.driver_id, request.driver_config) else {
         return error_response(
@@ -5637,6 +6055,15 @@ async fn enroll_integrated_device(
             StatusCode::FORBIDDEN,
             "physical_control_disabled",
             "LAN devices cannot be enrolled in demo mode.",
+        );
+    }
+    if let Some(room_id) = requested_room_id
+        && state.inner.lock().await.rooms.get(room_id).is_none()
+    {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "room_not_found",
+            "Room was not found.",
         );
     }
     if config_contains_secret_material(&driver_config) {
@@ -5713,12 +6140,27 @@ async fn enroll_integrated_device(
     if let Some(response) = integration_enrollment_guard(&inner, &driver_id, &logical_id) {
         return response;
     }
-    let room = requested_room
-        .as_deref()
-        .map(|room| canonical_room_name(&inner.enrollments, room));
+    let room = match (requested_room_id, requested_room.as_deref()) {
+        (Some(id), None) => match inner.rooms.get(id) {
+            Some(room) => Some(room.clone()),
+            None => {
+                return error_response(
+                    StatusCode::NOT_FOUND,
+                    "room_not_found",
+                    "Room was not found.",
+                );
+            }
+        },
+        (None, Some(name)) => match inner.rooms.get_or_create(name) {
+            Ok(room) => Some(room),
+            Err(error) => return room_error_response(error),
+        },
+        (None, None) => None,
+        (Some(_), Some(_)) => unreachable!("room and room_id are mutually exclusive"),
+    };
     let label = room
-        .as_deref()
-        .map(|room| strip_room_prefix(&requested_label, room))
+        .as_ref()
+        .map(|room| strip_room_prefix(&requested_label, &room.name))
         .unwrap_or(requested_label);
     let enrollment = Enrollment {
         id: Uuid::new_v4().to_string(),
@@ -5727,7 +6169,8 @@ async fn enroll_integrated_device(
         logical_id,
         is_simulated: false,
         created_at: Utc::now(),
-        room,
+        room_id: room.map(|room| room.id),
+        room: None,
         driver_id: Some(driver_id),
         driver_config: Some(driver_config),
     };
@@ -5759,7 +6202,8 @@ async fn enroll_integrated_device(
             "Enrollment may have been saved; refresh the managed-device list.",
         );
     }
-    (StatusCode::CREATED, Json(envelope(enrollment, None))).into_response()
+    let response = enrollment_view(&inner, &enrollment);
+    (StatusCode::CREATED, Json(envelope(response, None))).into_response()
 }
 
 fn integration_enrollment_guard(
@@ -6401,6 +6845,501 @@ async fn get_settings(State(state): State<AppState>, headers: HeaderMap) -> Resp
     conditional_settings_json(settings, &headers)
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct PortableConfigPreview {
+    setting_changes: Vec<PortableSettingChange>,
+    rooms_added: Vec<Room>,
+    rooms_renamed: Vec<PortableRoomRename>,
+    skipped_environment_settings: Vec<String>,
+    pending_restart: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct PortableSettingChange {
+    key: String,
+    current: Value,
+    imported: Value,
+    requires_restart: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct PortableRoomRename {
+    id: RoomId,
+    current_name: String,
+    imported_name: String,
+}
+
+struct PreparedPortableImport {
+    document: SettingsDocument,
+    rooms: RoomDirectory,
+    preview: PortableConfigPreview,
+    settings: settings::SettingsSnapshot,
+}
+
+const MAX_PORTABLE_IMPORT_STAGE_ATTEMPTS: usize = 3;
+
+enum PortableImportError {
+    Invalid(String),
+    Room(RoomError),
+}
+
+fn portable_import_error_response(error: PortableImportError) -> Response {
+    match error {
+        PortableImportError::Invalid(message) => {
+            error_response(StatusCode::BAD_REQUEST, "invalid_portable_config", &message)
+        }
+        PortableImportError::Room(error) => room_error_response(error),
+    }
+}
+
+fn record_portable_import_activity(inner: &mut Inner, preview: &PortableConfigPreview) {
+    for room in &preview.rooms_added {
+        record_activity(
+            inner,
+            None,
+            ActivityKind::RoomCreated,
+            Some(room.name.clone()),
+            None,
+            None,
+            Some("Imported configuration".into()),
+        );
+    }
+    for room in &preview.rooms_renamed {
+        record_activity(
+            inner,
+            None,
+            ActivityKind::RoomRenamed,
+            Some(room.current_name.clone()),
+            None,
+            None,
+            Some(format!(
+                "Renamed to {} · imported configuration",
+                room.imported_name
+            )),
+        );
+    }
+    if !preview.setting_changes.is_empty() {
+        record_activity(
+            inner,
+            None,
+            ActivityKind::SettingsChanged,
+            None,
+            None,
+            Some("updated".into()),
+            Some(
+                preview
+                    .setting_changes
+                    .iter()
+                    .map(|change| change.key.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            ),
+        );
+    }
+}
+
+async fn export_portable_config(RequestState(state): RequestState, headers: HeaderMap) -> Response {
+    if state.demo_mode {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "config_unavailable",
+            "Portable configuration is unavailable in demo mode.",
+        );
+    }
+    if !is_admin_authenticated(&state, &headers).await {
+        return error_response(
+            StatusCode::UNAUTHORIZED,
+            "admin_auth_required",
+            "Sign in as the Somaris administrator to export configuration.",
+        );
+    }
+    let document = state.settings_document.read().await;
+    let inner = state.inner.lock().await;
+    let config =
+        PortableConfig::from_saved(&document, &state.settings_environment, inner.rooms.list());
+    portable_config_json(config.clone(), settings_etag(&config))
+}
+
+async fn preview_portable_config(
+    RequestState(state): RequestState,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    payload: Result<Json<PortableConfig>, JsonRejection>,
+) -> Response {
+    if let Some(response) = authorize_portable_config_mutation(&state, &headers, &uri).await {
+        return response;
+    }
+    let config = match parse_json(payload) {
+        Ok(config) => config,
+        Err(response) => return *response,
+    };
+    let Some(if_match) = headers.get(header::IF_MATCH) else {
+        return error_response(
+            StatusCode::PRECONDITION_REQUIRED,
+            "if_match_required",
+            "Export the current configuration and send its ETag in If-Match.",
+        );
+    };
+    let document = state.settings_document.read().await;
+    let inner = state.inner.lock().await;
+    let current_config =
+        PortableConfig::from_saved(&document, &state.settings_environment, inner.rooms.list());
+    let etag = settings_etag(&current_config);
+    if !if_match_satisfies(if_match, &etag) {
+        return error_response(
+            StatusCode::PRECONDITION_FAILED,
+            "settings_changed",
+            "Configuration changed since it was exported. Export it again before previewing.",
+        );
+    }
+    match prepare_portable_import(&state, &config, &document, &inner.rooms) {
+        Ok(prepared) => portable_config_json(prepared.preview, etag),
+        Err(error) => portable_import_error_response(error),
+    }
+}
+
+async fn import_portable_config(
+    RequestState(state): RequestState,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    payload: Result<Json<PortableConfig>, JsonRejection>,
+) -> Response {
+    if let Some(response) = authorize_portable_config_mutation(&state, &headers, &uri).await {
+        return response;
+    }
+    let config = match parse_json(payload) {
+        Ok(config) => config,
+        Err(response) => return *response,
+    };
+    let Some(if_match) = headers.get(header::IF_MATCH) else {
+        return error_response(
+            StatusCode::PRECONDITION_REQUIRED,
+            "if_match_required",
+            "Export the current configuration and send its ETag in If-Match.",
+        );
+    };
+    let (Some(settings_path), Some(data_path)) = (&state.settings_path, &state.data_path) else {
+        return error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "config_storage_unavailable",
+            "Persistent settings and state storage are required to import configuration.",
+        );
+    };
+
+    for _ in 0..MAX_PORTABLE_IMPORT_STAGE_ATTEMPTS {
+        let (expected_document, expected_state, prepared, settings_bytes, state_bytes) = {
+            let document = state.settings_document.read().await;
+            let inner = state.inner.lock().await;
+            let current_config = PortableConfig::from_saved(
+                &document,
+                &state.settings_environment,
+                inner.rooms.list(),
+            );
+            let etag = settings_etag(&current_config);
+            if !if_match_satisfies(if_match, &etag) {
+                return error_response(
+                    StatusCode::PRECONDITION_FAILED,
+                    "settings_changed",
+                    "Configuration changed since it was exported. Export it again before importing.",
+                );
+            }
+            let prepared = match prepare_portable_import(&state, &config, &document, &inner.rooms) {
+                Ok(prepared) => prepared,
+                Err(error) => return portable_import_error_response(error),
+            };
+            let expected_document = match serde_json::to_vec(&*document) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    return error_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "config_serialization_failed",
+                        &error.to_string(),
+                    );
+                }
+            };
+            let expected_state =
+                match serialize_durable_state(&inner, state.history_storage_path.is_some()) {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        return error_response(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "config_serialization_failed",
+                            &error.to_string(),
+                        );
+                    }
+                };
+            let settings_bytes = match serde_json::to_vec_pretty(&prepared.document) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    return error_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "config_serialization_failed",
+                        &error.to_string(),
+                    );
+                }
+            };
+            let mut candidate_inner = inner.clone();
+            candidate_inner.rooms = prepared.rooms.clone();
+            candidate_inner.simulator_enabled = prepared.settings.values.simulator_enabled.value;
+            record_portable_import_activity(&mut candidate_inner, &prepared.preview);
+            let state_bytes = match serialize_durable_state(
+                &candidate_inner,
+                state.history_storage_path.is_some(),
+            ) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    return error_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "config_serialization_failed",
+                        &error.to_string(),
+                    );
+                }
+            };
+            (
+                expected_document,
+                expected_state,
+                prepared,
+                settings_bytes,
+                state_bytes,
+            )
+        };
+
+        let files = vec![
+            (settings_path.clone(), settings_bytes),
+            (data_path.clone(), state_bytes),
+        ];
+        let transaction =
+            match tokio::task::spawn_blocking(move || StagedFileTransaction::prepare(&files)).await
+            {
+                Ok(Ok(transaction)) => transaction,
+                Ok(Err(error)) => {
+                    return error_response(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "config_write_failed",
+                        &format!("Configuration import was not applied: {error}"),
+                    );
+                }
+                Err(error) => {
+                    return error_response(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "config_write_failed",
+                        &format!("Configuration import was not applied: {error}"),
+                    );
+                }
+            };
+
+        let mut document = state.settings_document.write().await;
+        let mut inner = state.inner.lock().await;
+        let current_config =
+            PortableConfig::from_saved(&document, &state.settings_environment, inner.rooms.list());
+        let etag = settings_etag(&current_config);
+        if !if_match_satisfies(if_match, &etag) {
+            return error_response(
+                StatusCode::PRECONDITION_FAILED,
+                "settings_changed",
+                "Configuration changed since it was exported. Export it again before importing.",
+            );
+        }
+        let current_document = match serde_json::to_vec(&*document) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                return error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "config_serialization_failed",
+                    &error.to_string(),
+                );
+            }
+        };
+        let current_state =
+            match serialize_durable_state(&inner, state.history_storage_path.is_some()) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    return error_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "config_serialization_failed",
+                        &error.to_string(),
+                    );
+                }
+            };
+        if current_document != expected_document || current_state != expected_state {
+            drop(inner);
+            drop(document);
+            drop(transaction);
+            continue;
+        }
+
+        // File payloads and backups were staged without these locks. Keep the
+        // commit section to the final renames and parent-directory syncs.
+        let cleanup = match tokio::task::spawn_blocking(move || transaction.commit()).await {
+            Ok(Ok(cleanup)) => cleanup,
+            Ok(Err(error)) => {
+                return error_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "config_write_failed",
+                    &format!("Configuration import was not applied: {error}"),
+                );
+            }
+            Err(error) => {
+                return error_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "config_write_failed",
+                    &format!("Configuration import was not applied: {error}"),
+                );
+            }
+        };
+
+        let PreparedPortableImport {
+            document: imported_document,
+            rooms,
+            preview,
+            settings,
+        } = prepared;
+        *document = imported_document;
+        inner.rooms = rooms;
+        inner.simulator_enabled = settings.values.simulator_enabled.value;
+        record_portable_import_activity(&mut inner, &preview);
+        let next_config =
+            PortableConfig::from_saved(&document, &state.settings_environment, inner.rooms.list());
+        let next_etag = settings_etag(&next_config);
+        drop(inner);
+        drop(document);
+        state.state_changes.publish();
+        apply_runtime_settings(&state, &settings).await;
+        if let Err(error) = tokio::task::spawn_blocking(move || cleanup.cleanup()).await {
+            tracing::warn!(%error, "Could not clean up committed portable configuration staging files");
+        }
+        return portable_config_json(preview, next_etag);
+    }
+
+    error_response(
+        StatusCode::CONFLICT,
+        "configuration_state_busy",
+        "Somaris state kept changing while the import was prepared. Retry the import.",
+    )
+}
+
+async fn authorize_portable_config_mutation(
+    state: &AppState,
+    headers: &HeaderMap,
+    uri: &axum::http::Uri,
+) -> Option<Response> {
+    if state.demo_mode {
+        return Some(error_response(
+            StatusCode::NOT_FOUND,
+            "config_unavailable",
+            "Portable configuration is unavailable in demo mode.",
+        ));
+    }
+    if !request_headers_have_same_origin(headers, uri) {
+        return Some(error_response(
+            StatusCode::FORBIDDEN,
+            "same_origin_required",
+            "Configuration changes must come from this Somaris page.",
+        ));
+    }
+    if !is_admin_authenticated(state, headers).await {
+        return Some(error_response(
+            StatusCode::UNAUTHORIZED,
+            "admin_auth_required",
+            "Sign in as the Somaris administrator to change configuration.",
+        ));
+    }
+    None
+}
+
+fn prepare_portable_import(
+    state: &AppState,
+    config: &PortableConfig,
+    document: &SettingsDocument,
+    current_rooms: &RoomDirectory,
+) -> Result<PreparedPortableImport, PortableImportError> {
+    let settings_import = config
+        .apply_saved_settings(document, &state.settings_environment)
+        .map_err(PortableImportError::Invalid)?;
+    let mut imported_ids = HashSet::new();
+    if config
+        .rooms
+        .iter()
+        .any(|room| !imported_ids.insert(room.id))
+    {
+        return Err(PortableImportError::Invalid(
+            "The configuration contains duplicate room IDs.".to_owned(),
+        ));
+    }
+    let mut rooms = current_rooms.clone();
+    rooms
+        .merge_imported(&config.rooms)
+        .map_err(PortableImportError::Room)?;
+    let imported_settings = serde_json::to_value(&config.settings)
+        .ok()
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    let current_config =
+        PortableConfig::from_saved(document, &state.settings_environment, current_rooms.list());
+    let current_settings = serde_json::to_value(current_config.settings)
+        .ok()
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    let mut settings = settings::resolve(&settings_import.candidate, &state.settings_environment)
+        .map_err(PortableImportError::Invalid)?;
+    add_pending_restart(state, &mut settings);
+    let setting_changes = imported_settings
+        .iter()
+        .filter(|(key, imported)| {
+            !settings_import
+                .skipped_environment_settings
+                .iter()
+                .any(|skipped| skipped == *key)
+                && current_settings.get(*key) != Some(*imported)
+        })
+        .map(|(key, imported)| PortableSettingChange {
+            key: key.clone(),
+            current: current_settings.get(key).cloned().unwrap_or(Value::Null),
+            imported: imported.clone(),
+            requires_restart: settings.pending_restart.contains(key),
+        })
+        .collect::<Vec<_>>();
+    let mut rooms_added = Vec::new();
+    let mut rooms_renamed = Vec::new();
+    for imported in &config.rooms {
+        match current_rooms.get(imported.id) {
+            None => rooms_added.push(imported.clone()),
+            Some(current) if current.name != imported.name => {
+                rooms_renamed.push(PortableRoomRename {
+                    id: imported.id,
+                    current_name: current.name.clone(),
+                    imported_name: imported.name.clone(),
+                })
+            }
+            Some(_) => {}
+        }
+    }
+    rooms_added.sort_by(|left, right| left.name.cmp(&right.name));
+    rooms_renamed.sort_by(|left, right| left.current_name.cmp(&right.current_name));
+    let preview = PortableConfigPreview {
+        setting_changes,
+        rooms_added,
+        rooms_renamed,
+        skipped_environment_settings: settings_import.skipped_environment_settings,
+        pending_restart: settings.pending_restart.clone(),
+    };
+    Ok(PreparedPortableImport {
+        document: settings_import.candidate,
+        rooms,
+        preview,
+        settings,
+    })
+}
+
+fn portable_config_json<T: Serialize>(data: T, etag: HeaderValue) -> Response {
+    let mut response = Json(envelope(data, None)).into_response();
+    response.headers_mut().insert(header::ETAG, etag);
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
 #[derive(Serialize)]
 struct SetupCheck {
     key: &'static str,
@@ -6642,7 +7581,8 @@ async fn mutate_settings(
     let applied = if let Some(update) = update {
         let requested = update.keys();
         if let Some((key, environment_name)) = requested.iter().find_map(|key| {
-            environment_override_for(key, &state.settings_environment).map(|name| (*key, name))
+            settings::environment_override_for(key, &state.settings_environment)
+                .map(|name| (*key, name))
         }) {
             return error_response(
                 StatusCode::CONFLICT,
@@ -6715,29 +7655,6 @@ async fn mutate_settings(
     let mut settings = resolved;
     add_pending_restart(state, &mut settings);
     settings_mutation_response(changed_keys, settings)
-}
-
-fn environment_override_for(
-    key: &str,
-    environment: &HashMap<String, String>,
-) -> Option<&'static str> {
-    let names: &[&str] = match key {
-        "simulator_enabled" => &["SOMARIS_SIMULATOR"],
-        "allowed_origins" => &["SOMARIS_ALLOWED_ORIGINS"],
-        "log_level" => &["RUST_LOG"],
-        "history_api_enabled" => &["SOMARIS_HISTORY_API_ENABLED", "SOMARIS_HISTORY_PATH"],
-        "history_retention" => &["SOMARIS_HISTORY_RETENTION"],
-        "queue_max_outstanding" => &["SOMARIS_COMMAND_MAX_OUTSTANDING"],
-        "queue_max_queued_per_device" => &["SOMARIS_COMMAND_MAX_QUEUED_PER_DEVICE"],
-        "adapter_concurrency" => &["SOMARIS_ADAPTER_CONCURRENCY"],
-        "adapter_scan_window_ms" => &["SOMARIS_ADAPTER_SCAN_WINDOW_MS"],
-        "queue_wait_timeout_seconds" => &["SOMARIS_COMMAND_QUEUE_WAIT_TIMEOUT_SECONDS"],
-        _ => &[],
-    };
-    names
-        .iter()
-        .copied()
-        .find(|name| environment.contains_key(*name))
 }
 
 fn add_pending_restart(state: &AppState, settings: &mut settings::SettingsSnapshot) {
@@ -9415,8 +10332,9 @@ async fn finish_batch(state: &AppState, batch_id: &str) {
 }
 
 fn managed_device(inner: &Inner, enrollment: Enrollment) -> ManagedDevice {
+    let enrollment_view = enrollment_view(inner, &enrollment);
     if enrollment.driver_id.is_some() {
-        return integrated_managed_device(inner, enrollment);
+        return integrated_managed_device(inner, enrollment, enrollment_view);
     }
     let gatt_readiness = (!enrollment.is_simulated).then(|| gatt_readiness(inner, &enrollment.id));
     let calibration_mode_active = inner.calibration_sessions.contains_key(&enrollment.id);
@@ -9448,7 +10366,7 @@ fn managed_device(inner: &Inner, enrollment: Enrollment) -> ManagedDevice {
     };
     if matching.len() > 1 {
         return ManagedDevice {
-            enrollment,
+            enrollment: enrollment_view,
             availability: "ambiguous".into(),
             capabilities,
             calibration_mode_active,
@@ -9473,7 +10391,7 @@ fn managed_device(inner: &Inner, enrollment: Enrollment) -> ManagedDevice {
                 && Utc::now().signed_duration_since(device.last_seen_at)
                     <= ChronoDuration::seconds(60);
             ManagedDevice {
-                enrollment,
+                enrollment: enrollment_view,
                 availability: if fresh { "ready" } else { "stale" }.into(),
                 capabilities,
                 calibration_mode_active,
@@ -9504,7 +10422,7 @@ fn managed_device(inner: &Inner, enrollment: Enrollment) -> ManagedDevice {
             }
         }
         None => ManagedDevice {
-            enrollment,
+            enrollment: enrollment_view,
             availability: "not_seen".into(),
             capabilities,
             calibration_mode_active,
@@ -9525,7 +10443,11 @@ fn managed_device(inner: &Inner, enrollment: Enrollment) -> ManagedDevice {
     }
 }
 
-fn integrated_managed_device(inner: &Inner, enrollment: Enrollment) -> ManagedDevice {
+fn integrated_managed_device(
+    inner: &Inner,
+    enrollment: Enrollment,
+    enrollment_view: EnrollmentView,
+) -> ManagedDevice {
     let latest = inner.integration_observations.get(&enrollment.id).copied();
     let now = Utc::now();
     let (availability, observed_at, observation) = match latest {
@@ -9592,7 +10514,7 @@ fn integrated_managed_device(inner: &Inner, enrollment: Enrollment) -> ManagedDe
     let (requested_position_closed_percent, requested_command_status) =
         requested_target(inner, &enrollment.id);
     ManagedDevice {
-        enrollment,
+        enrollment: enrollment_view,
         availability: availability.into(),
         capabilities,
         calibration_mode_active: false,
@@ -9609,6 +10531,24 @@ fn integrated_managed_device(inner: &Inner, enrollment: Enrollment) -> ManagedDe
         position_observed_at: observed_at.filter(|_| has_position),
         requested_position_closed_percent,
         requested_command_status,
+    }
+}
+
+fn enrollment_view(inner: &Inner, enrollment: &Enrollment) -> EnrollmentView {
+    let room = enrollment
+        .room_id
+        .and_then(|id| inner.rooms.get(id).map(|room| room.name.clone()));
+    EnrollmentView {
+        id: enrollment.id.clone(),
+        label: enrollment.label.clone(),
+        advertised_name: enrollment.advertised_name.clone(),
+        logical_id: enrollment.logical_id.clone(),
+        is_simulated: enrollment.is_simulated,
+        created_at: enrollment.created_at,
+        room_id: enrollment.room_id,
+        room,
+        driver_id: enrollment.driver_id.clone(),
+        driver_config: enrollment.driver_config.clone(),
     }
 }
 
@@ -9998,6 +10938,269 @@ mod security_hardening_tests {
             headers.push(("if-match", etag.to_owned()));
         }
         headers
+    }
+
+    #[tokio::test]
+    async fn legacy_room_names_migrate_to_one_stable_room_record() {
+        let state = AppState::new();
+        let mut inner = state.inner.lock().await;
+        for id in ["legacy-one", "legacy-two"] {
+            inner.enrollments.insert(
+                id.to_owned(),
+                Enrollment {
+                    id: id.to_owned(),
+                    label: format!("{id} blind"),
+                    advertised_name: format!("SOMA_{id}"),
+                    logical_id: id.to_owned(),
+                    is_simulated: true,
+                    created_at: Utc::now(),
+                    room_id: None,
+                    room: Some("Study".into()),
+                    driver_id: None,
+                    driver_config: None,
+                },
+            );
+        }
+
+        migrate_legacy_room_assignments(&mut inner).unwrap();
+        let rooms = inner.rooms.list();
+        assert_eq!(rooms.len(), 1);
+        assert_eq!(rooms[0].name, "Study");
+        assert!(
+            inner
+                .enrollments
+                .values()
+                .all(|enrollment| enrollment.room_id == Some(rooms[0].id))
+        );
+        let serialized = serde_json::to_value(&*inner).unwrap();
+        assert!(
+            serialized["enrollments"]["legacy-one"]
+                .get("room")
+                .is_none()
+        );
+        assert_eq!(
+            serialized["enrollments"]["legacy-one"]["room_id"],
+            rooms[0].id.to_string()
+        );
+    }
+
+    #[tokio::test]
+    async fn portable_config_preview_and_import_validate_first_and_preserve_blind_assignments() {
+        let directory = tempfile::tempdir().unwrap();
+        let state_path = directory.path().join("state.json");
+        let mut state = AppState::new();
+        state.settings_path = Some(directory.path().join("settings.json"));
+        state.data_path = Some(state_path);
+        state.settings_environment = Arc::new(HashMap::from([(
+            "SOMARIS_SIMULATOR".to_owned(),
+            "true".to_owned(),
+        )]));
+        {
+            let mut document = state.settings_document.write().await;
+            document.queue_max_outstanding = Some(50);
+            document.simulator_enabled = Some(false);
+            document.allowed_origins = Some(vec!["http://192.168.1.4:8080".into()]);
+            document.unknown.insert(
+                "admin_username".into(),
+                Value::String("private-name".into()),
+            );
+        }
+        let assigned_room = state
+            .inner
+            .lock()
+            .await
+            .rooms
+            .create("Living Room")
+            .unwrap();
+        let enrollment_id = "enrollment-portable-test".to_owned();
+        state.inner.lock().await.enrollments.insert(
+            enrollment_id.clone(),
+            Enrollment {
+                id: enrollment_id.clone(),
+                label: "Main Window".into(),
+                advertised_name: "SOMA_00000001".into(),
+                logical_id: "device-identity".into(),
+                is_simulated: true,
+                created_at: Utc::now(),
+                room_id: Some(assigned_room.id),
+                room: None,
+                driver_id: None,
+                driver_config: None,
+            },
+        );
+        let mut auth = AdminAuth::memory();
+        let code = auth.setup_code().unwrap().to_owned();
+        let session = auth.setup(&code, "correct horse battery staple").unwrap();
+        state.admin_auth = Arc::new(Mutex::new(auth));
+        let app = router(state.clone());
+        let headers = same_origin_headers(&session);
+        let headers = headers
+            .iter()
+            .map(|(name, value)| (*name, value.as_str()))
+            .collect::<Vec<_>>();
+
+        let (status, export_headers, export) = call_json(
+            &app,
+            axum::http::Method::GET,
+            "/api/control/v1/config/export",
+            &headers,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(export["data"]["settings"].get("allowed_origins").is_none());
+        assert!(
+            export["data"]["settings"]
+                .get("simulator_enabled")
+                .is_none()
+        );
+        assert!(export["data"].get("demo_mode").is_none());
+        assert!(export.to_string().find("private-name").is_none());
+        let etag = export_headers[header::ETAG].to_str().unwrap();
+
+        let added_room_id = RoomId::new();
+        let portable = serde_json::json!({
+            "format":"somaris-config",
+            "version":1,
+            "settings":{
+                "simulator_enabled":false,
+                "queue_max_outstanding":20,
+                "queue_max_queued_per_device":10,
+                "adapter_concurrency":2
+            },
+            "rooms":[
+                {"id":assigned_room.id,"name":"Family Room"},
+                {"id":added_room_id,"name":"Study"}
+            ]
+        });
+        let mut preview_headers = headers.clone();
+        preview_headers.push(("if-match", etag));
+        let (status, _, preview) = call_json(
+            &app,
+            axum::http::Method::POST,
+            "/api/control/v1/config/preview",
+            &preview_headers,
+            Some(portable.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{preview}");
+        assert_eq!(preview["data"]["rooms_added"][0]["name"], "Study");
+        assert_eq!(
+            preview["data"]["rooms_renamed"][0]["imported_name"],
+            "Family Room"
+        );
+        assert_eq!(
+            preview["data"]["skipped_environment_settings"][0],
+            "simulator_enabled"
+        );
+        assert!(
+            preview["data"]["pending_restart"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|value| value == "adapter_concurrency")
+        );
+
+        let (status, _, imported) = call_json(
+            &app,
+            axum::http::Method::POST,
+            "/api/control/v1/config/import",
+            &preview_headers,
+            Some(portable.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{imported}");
+        let document = state.settings_document.read().await;
+        assert_eq!(document.queue_max_outstanding, Some(20));
+        assert_eq!(document.simulator_enabled, Some(false));
+        assert_eq!(document.unknown["admin_username"], "private-name");
+        drop(document);
+        let inner = state.inner.lock().await;
+        assert_eq!(
+            inner.rooms.get(assigned_room.id).unwrap().name,
+            "Family Room"
+        );
+        assert_eq!(
+            inner.enrollments[&enrollment_id].room_id,
+            Some(assigned_room.id)
+        );
+        assert!(inner.rooms.get(added_room_id).is_some());
+        assert!(
+            inner.commands.is_empty(),
+            "configuration import must never queue a blind command"
+        );
+        drop(inner);
+
+        let (status, _, stale) = call_json(
+            &app,
+            axum::http::Method::POST,
+            "/api/control/v1/config/import",
+            &preview_headers,
+            Some(portable),
+        )
+        .await;
+        assert_eq!(status, StatusCode::PRECONDITION_FAILED);
+        assert_eq!(stale["error"]["code"], "settings_changed");
+    }
+
+    #[tokio::test]
+    async fn portable_config_failed_two_file_commit_rolls_back_settings_and_memory() {
+        let directory = tempfile::tempdir().unwrap();
+        let settings_path = directory.path().join("settings.json");
+        let blocked_parent = directory.path().join("not-a-directory");
+        fs::write(&blocked_parent, b"block").unwrap();
+        let mut state = AppState::new();
+        state.settings_path = Some(settings_path.clone());
+        state.data_path = Some(blocked_parent.join("state.json"));
+        let mut auth = AdminAuth::memory();
+        let code = auth.setup_code().unwrap().to_owned();
+        let session = auth.setup(&code, "correct horse battery staple").unwrap();
+        state.admin_auth = Arc::new(Mutex::new(auth));
+        let app = router(state.clone());
+        let headers = same_origin_headers(&session);
+        let headers = headers
+            .iter()
+            .map(|(name, value)| (*name, value.as_str()))
+            .collect::<Vec<_>>();
+        let (_, export_headers, _) = call_json(
+            &app,
+            axum::http::Method::GET,
+            "/api/control/v1/config/export",
+            &headers,
+            None,
+        )
+        .await;
+        let etag = export_headers[header::ETAG].to_str().unwrap();
+        let import_headers = headers
+            .iter()
+            .copied()
+            .chain(std::iter::once(("if-match", etag)))
+            .collect::<Vec<_>>();
+        let room_id = RoomId::new();
+        let (status, _, body) = call_json(
+            &app,
+            axum::http::Method::POST,
+            "/api/control/v1/config/import",
+            &import_headers,
+            Some(serde_json::json!({
+                "format":"somaris-config",
+                "version":1,
+                "settings":{"queue_max_outstanding":12,"queue_max_queued_per_device":10},
+                "rooms":[{"id":room_id,"name":"Nursery"}]
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["error"]["code"], "config_write_failed");
+        assert!(
+            !settings_path.exists(),
+            "the first file write should be rolled back"
+        );
+        assert_eq!(
+            state.settings_document.read().await.queue_max_outstanding,
+            None
+        );
+        assert!(state.inner.lock().await.rooms.get(room_id).is_none());
     }
 
     #[tokio::test]
@@ -10740,6 +11943,7 @@ mod security_hardening_tests {
             is_simulated: false,
             created_at: Utc::now(),
             room: None,
+            room_id: None,
             driver_id: Some("unavailable_test".into()),
             driver_config: Some(serde_json::json!({})),
         };
@@ -10785,6 +11989,7 @@ mod security_hardening_tests {
                         is_simulated: false,
                         created_at: Utc::now(),
                         room: None,
+                        room_id: None,
                         driver_id: Some("counting_test".into()),
                         driver_config: Some(serde_json::json!({"device": index})),
                     },
@@ -10798,10 +12003,12 @@ mod security_hardening_tests {
                 observed_device_id: String::new(),
                 label: "New blind".into(),
                 room: None,
+                room_id: None,
                 driver_id: Some("counting_test".into()),
                 driver_config: Some(serde_json::json!({"device": "new"})),
             },
             "New blind".into(),
+            None,
             None,
         )
         .await;
@@ -10830,10 +12037,12 @@ mod security_hardening_tests {
                 observed_device_id: String::new(),
                 label: "New blind".into(),
                 room: None,
+                room_id: None,
                 driver_id: Some("counting_test".into()),
                 driver_config: Some(serde_json::json!({"device": "new"})),
             },
             "New blind".into(),
+            None,
             None,
         )
         .await;
@@ -10863,6 +12072,7 @@ mod security_hardening_tests {
                     is_simulated: false,
                     created_at: Utc::now(),
                     room: None,
+                    room_id: None,
                     driver_id: Some("shelly_cover".into()),
                     driver_config: Some(serde_json::json!({})),
                 },
@@ -11170,6 +12380,7 @@ mod security_hardening_tests {
                     observed_device_id: id.into(),
                     label: label.into(),
                     room: None,
+                    room_id: None,
                     driver_id: None,
                     driver_config: None,
                 })),
@@ -11184,6 +12395,7 @@ mod security_hardening_tests {
                 observed_device_id: "simulator-3".into(),
                 label: third_name.into(),
                 room: None,
+                room_id: None,
                 driver_id: None,
                 driver_config: None,
             })),
@@ -11202,6 +12414,7 @@ mod security_hardening_tests {
                 observed_device_id: "physical-1".into(),
                 label: "Physical Blind".into(),
                 room: None,
+                room_id: None,
                 driver_id: None,
                 driver_config: None,
             })),
@@ -11244,6 +12457,7 @@ mod security_hardening_tests {
                 observed_device_id: "simulator-3".into(),
                 label: third_name.into(),
                 room: None,
+                room_id: None,
                 driver_id: None,
                 driver_config: None,
             })),
@@ -11342,6 +12556,7 @@ mod security_hardening_tests {
                     is_simulated: true,
                     created_at: Utc::now(),
                     room: None,
+                    room_id: None,
                     driver_id: None,
                     driver_config: None,
                 },
@@ -11596,6 +12811,7 @@ mod security_hardening_tests {
                     is_simulated: false,
                     created_at: Utc::now(),
                     room: None,
+                    room_id: None,
                     driver_id: None,
                     driver_config: None,
                 },
@@ -11632,6 +12848,7 @@ mod security_hardening_tests {
                     is_simulated: false,
                     created_at: Utc::now(),
                     room: None,
+                    room_id: None,
                     driver_id: None,
                     driver_config: None,
                 },
@@ -11672,6 +12889,7 @@ mod security_hardening_tests {
                     is_simulated: false,
                     created_at: Utc::now(),
                     room: None,
+                    room_id: None,
                     driver_id: None,
                     driver_config: None,
                 },
@@ -11716,6 +12934,7 @@ mod security_hardening_tests {
                     is_simulated: false,
                     created_at: Utc::now(),
                     room: None,
+                    room_id: None,
                     driver_id: None,
                     driver_config: None,
                 };
@@ -11843,6 +13062,7 @@ mod security_hardening_tests {
                     is_simulated: false,
                     created_at: Utc::now(),
                     room: None,
+                    room_id: None,
                     driver_id: None,
                     driver_config: None,
                 },
@@ -11934,6 +13154,36 @@ mod security_hardening_tests {
             0o600,
             "state file must only be readable and writable by its owner"
         );
+    }
+
+    #[test]
+    fn file_transaction_rolls_back_a_failing_write_that_already_renamed() {
+        let directory = tempfile::tempdir().unwrap();
+        let first = directory.path().join("settings.json");
+        let second = directory.path().join("state.json");
+        fs::write(&first, b"old settings").unwrap();
+        let changes = vec![
+            (first.clone(), b"new settings".to_vec()),
+            (second.clone(), b"new state".to_vec()),
+        ];
+        let transaction = StagedFileTransaction::prepare(&changes).unwrap();
+        assert_eq!(fs::read(&first).unwrap(), b"old settings");
+        assert!(!second.exists(), "staging does not commit either file");
+        let mut syncs = 0;
+
+        let result = transaction.commit_with(|parent| {
+            syncs += 1;
+            if syncs == 1 {
+                Err(io::Error::other("simulated directory sync failure"))
+            } else {
+                fs::File::open(parent)?.sync_all()
+            }
+        });
+
+        assert!(result.is_err());
+        assert_eq!(fs::read(&first).unwrap(), b"old settings");
+        assert!(!second.exists());
+        assert_eq!(syncs, 2, "rollback syncs the restored files");
     }
 
     #[cfg(unix)]

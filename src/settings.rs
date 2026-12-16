@@ -242,6 +242,29 @@ impl SettingsDocument {
     }
 }
 
+pub fn environment_override_for(
+    key: &str,
+    environment: &HashMap<String, String>,
+) -> Option<&'static str> {
+    let names: &[&str] = match key {
+        "simulator_enabled" => &["SOMARIS_SIMULATOR"],
+        "allowed_origins" => &["SOMARIS_ALLOWED_ORIGINS"],
+        "log_level" => &["RUST_LOG"],
+        "history_api_enabled" => &["SOMARIS_HISTORY_API_ENABLED", "SOMARIS_HISTORY_PATH"],
+        "history_retention" => &["SOMARIS_HISTORY_RETENTION"],
+        "queue_max_outstanding" => &["SOMARIS_COMMAND_MAX_OUTSTANDING"],
+        "queue_max_queued_per_device" => &["SOMARIS_COMMAND_MAX_QUEUED_PER_DEVICE"],
+        "adapter_concurrency" => &["SOMARIS_ADAPTER_CONCURRENCY"],
+        "adapter_scan_window_ms" => &["SOMARIS_ADAPTER_SCAN_WINDOW_MS"],
+        "queue_wait_timeout_seconds" => &["SOMARIS_COMMAND_QUEUE_WAIT_TIMEOUT_SECONDS"],
+        _ => &[],
+    };
+    names
+        .iter()
+        .copied()
+        .find(|name| environment.contains_key(*name))
+}
+
 pub fn resolve(
     document: &SettingsDocument,
     environment: &HashMap<String, String>,

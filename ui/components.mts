@@ -4,6 +4,7 @@ import type {
   BatchState,
   BatteryReading,
   DisplayPreference,
+  PortableConfigPreview,
   VisualTone,
 } from './types.mjs';
 import {escapeHtml} from './escape.mjs';
@@ -468,6 +469,41 @@ export function renderPasswordField(options: TextFieldOptions): string {
   return renderInputField({...options, type:'password'});
 }
 
+export function renderFileField({id,label,accept,dataAttribute,hint}: {
+  id:string;
+  label:string;
+  accept:string;
+  dataAttribute?:string;
+  hint?:string;
+}):string {
+  const safeId=escapeHtml(id);
+  const safeDataAttribute=dataAttribute&&/^data-[a-z0-9-]+$/.test(dataAttribute)?` ${dataAttribute}`:'';
+  const describedBy=hint?` aria-describedby="${safeId}-hint"`:'';
+  const hintMarkup=hint?`<span class="field-hint" id="${safeId}-hint">${escapeHtml(hint)}</span>`:'';
+  return `<label class="field file-field" for="${safeId}"><span>${escapeHtml(label)}</span><input id="${safeId}" type="file" accept="${escapeHtml(accept)}"${safeDataAttribute}${describedBy}>${hintMarkup}</label>`;
+}
+
+export function renderPortableConfigPreview(preview:PortableConfigPreview):string {
+  const settingChanges=preview.setting_changes.map(change=>{
+    const label=change.key.replaceAll('_',' ');
+    const current=change.current===null?'Built-in default':JSON.stringify(change.current)??String(change.current);
+    const imported=JSON.stringify(change.imported)??String(change.imported);
+    return `<li><strong>${escapeHtml(label)}</strong><span>${escapeHtml(current)} → ${escapeHtml(imported)}</span>${change.requires_restart?'<span class="message warn">Restart required</span>':''}</li>`;
+  }).join('');
+  const roomChanges=[
+    ...preview.rooms_added.map(room=>`Added room · ${room.name}`),
+    ...preview.rooms_renamed.map(room=>`Renamed room · ${room.current_name} → ${room.imported_name}`),
+  ];
+  const changesMarkup=settingChanges||roomChanges.length
+    ? `<ul class="portable-config-preview__changes">${settingChanges}${roomChanges.map(change=>`<li>${escapeHtml(change)}</li>`).join('')}</ul>`
+    : '<p class="subtle">No changes detected.</p>';
+  const skipped=preview.skipped_environment_settings.length
+    ? `<p class="notice">${preview.skipped_environment_settings.map(key=>`${escapeHtml(key.replaceAll('_',' '))} is managed by this service's environment and will be left unchanged.`).join(' ')}</p>`:'';
+  const restart=preview.pending_restart.length
+    ? `<p class="message warn">Restart required to apply: ${escapeHtml(preview.pending_restart.join(', '))}.</p>`:'';
+  return `<section class="portable-config-preview" aria-label="Configuration import preview"><h3>Changes to apply</h3>${changesMarkup}${skipped}${restart}</section>`;
+}
+
 export function renderIconButton({label, accessibleLabel, title, action, icon, variant = '', disabled = false}: IconButtonOptions): string {
   return renderButton({
     label,
@@ -633,6 +669,12 @@ export function renderRoomManagementCard({name, blindCount, actionsMarkup = '', 
   const countLabel = `${count} ${count === 1 ? 'blind' : 'blinds'}`;
   const headingId = `room-management-${encodeURIComponent(name)}`;
   return `<section class="room-management-card" data-room-management="${escapeHtml(name)}" aria-labelledby="${escapeHtml(headingId)}"><div class="room-management-card__header"><div class="room-management-card__summary"><h2 id="${escapeHtml(headingId)}">${escapeHtml(name)}</h2><span class="count" data-room-management-count>${countLabel}</span></div>${actionsMarkup ? `<div class="room-management-card__actions">${actionsMarkup}</div>` : ''}</div>${managementMarkup}</section>`;
+}
+
+export function renderRoomBlindList({roomName,labels}:{roomName:string;labels:string[]}):string {
+  const room=escapeHtml(roomName);
+  if(!labels.length)return `<div class="room-blind-list"><h3>Blinds in ${room}</h3><p class="subtle">No blinds assigned.</p></div>`;
+  return `<div class="room-blind-list"><h3>Blinds in ${room}</h3><ul data-room-blinds>${labels.map(label=>`<li>${escapeHtml(label)}</li>`).join('')}</ul></div>`;
 }
 
 export function renderRoomCollection({groupsMarkup,cardsMarkup=''}:{groupsMarkup:string;cardsMarkup?:string}):string {

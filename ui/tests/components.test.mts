@@ -56,6 +56,8 @@ import {
   renderActivitySection,
   renderServiceHealthSummary,
   renderChoiceField,
+  renderFileField,
+  renderPortableConfigPreview,
 } from '../components.mjs';
 
 function parseMarkup(markup: string) {
@@ -379,6 +381,29 @@ test('page header and room management card compose shared accessible primitives'
   assert.equal(room.querySelector('[data-room-management-count]')?.textContent, '2 blinds');
   assert.equal(room.querySelector('.room-management-card__actions button')?.textContent, 'Rename');
   assert.equal(room.querySelector('[aria-labelledby]')?.getAttribute('aria-labelledby'), room.querySelector('h2')?.getAttribute('id'));
+});
+
+test('file input and portable configuration preview reuse accessible UI primitives',()=>{
+ const field=parseMarkup(renderFileField({
+  id:'portable-config-file',label:'Configuration file',accept:'.json,application/json',
+  dataAttribute:'data-config-file',hint:'Choose a Somaris JSON file.',
+ }));
+ const input=field.querySelector<HTMLInputElement>('#portable-config-file');
+ assert.equal(input?.type,'file');
+ assert.equal(input?.getAttribute('accept'),'.json,application/json');
+ assert.equal(input?.getAttribute('aria-describedby'),'portable-config-file-hint');
+ assert.equal(field.querySelector('#portable-config-file-hint')?.textContent,'Choose a Somaris JSON file.');
+ const preview=parseMarkup(renderPortableConfigPreview({
+  setting_changes:[{key:'adapter_concurrency',current:1,imported:2,requires_restart:true}],
+  rooms_added:[{id:'room-new',name:'Study'}],
+  rooms_renamed:[{id:'room-old',current_name:'Lounge',imported_name:'Family Room'}],
+  skipped_environment_settings:['simulator_enabled'],pending_restart:['adapter_concurrency'],
+ }));
+ assert.match(preview.textContent||'',/adapter_concurrency/i);
+ assert.match(preview.textContent||'',/Restart required/i);
+ assert.match(preview.textContent||'',/Lounge.*Family Room/);
+ assert.match(preview.textContent||'',/Study/);
+ assert.match(preview.textContent||'',/managed by this service's environment/i);
 });
 
 test('panel blind controls omit percentage positioning while other views retain it', () => {
@@ -826,6 +851,7 @@ test('settings page reuses the icon-only back control and retains service diagno
  assert.equal(page.querySelector('[data-setting="simulator_enabled"] .setting-value')?.textContent,'On');
  assert.match(page.querySelector('[data-setting="simulator_enabled"]')?.textContent||'',/SOMARIS_SIMULATOR/);
  assert.match(page.querySelector('#settings-service')?.textContent||'',/self-hosted service settings are unavailable in the hosted demo/i);
+ assert.equal(page.querySelector('[data-config-export]'),null);
  assert.match(page.querySelector('.settings-advanced')?.textContent||'',/Adapter concurrency/);
   assert.equal(page.querySelector('.settings-section-nav')?.getAttribute('aria-label'),'Settings sections');
   assert.deepEqual([...page.querySelectorAll('.settings-section-nav a')].map(link=>link.getAttribute('href')),
@@ -861,6 +887,9 @@ test('authenticated settings render editable bounded controls and require admini
  assert.equal(open.querySelector('[data-service-settings] input[name="adapter_scan_window_ms"]')?.getAttribute('max'),'10000');
  assert.equal(open.querySelector('[data-action="settings-reset"]')!==null,true);
  assert.equal(open.querySelector('[data-action="service-restart"]')!==null,true);
+ assert.ok(open.querySelector('[data-config-export]'));
+ assert.ok(open.querySelector('[data-config-import-file]'));
+ assert.ok(open.querySelector('[data-config-preview]'));
  assert.equal(open.querySelector<HTMLInputElement>('[data-admin-change-passphrase] input[name="current_passphrase"]')?.getAttribute('autocomplete'),'current-password');
  assert.equal(open.querySelector<HTMLInputElement>('[data-admin-change-passphrase] input[name="new_passphrase"]')?.dataset.codepointMin,'10');
  assert.equal(open.querySelector<HTMLInputElement>('[data-admin-change-passphrase] input[name="confirm_new_passphrase"]')?.getAttribute('autocomplete'),'new-password');

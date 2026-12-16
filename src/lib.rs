@@ -6,5 +6,7 @@ pub mod controller;
 pub mod device_info;
 pub mod integration;
 pub mod mcp;
+pub mod portable_config;
+pub mod rooms;
 pub mod settings;
 pub mod telemetry;
