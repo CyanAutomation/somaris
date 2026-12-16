@@ -4203,6 +4203,13 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 fn atomic_write_transaction(changes: &[(PathBuf, Vec<u8>)]) -> io::Result<()> {
+    atomic_write_transaction_with(changes, atomic_write)
+}
+
+fn atomic_write_transaction_with(
+    changes: &[(PathBuf, Vec<u8>)],
+    mut write: impl FnMut(&Path, &[u8]) -> io::Result<()>,
+) -> io::Result<()> {
     let originals = changes
         .iter()
         .map(|(path, _)| match fs::read(path) {
@@ -4212,14 +4219,14 @@ fn atomic_write_transaction(changes: &[(PathBuf, Vec<u8>)]) -> io::Result<()> {
         })
         .collect::<io::Result<Vec<_>>>()?;
     for (index, (path, bytes)) in changes.iter().enumerate() {
-        if let Err(write_error) = atomic_write(path, bytes) {
+        if let Err(write_error) = write(path, bytes) {
             let mut rollback_error = None;
             // Include the failing path in case its atomic rename completed
             // before a later durability check reported an error.
             for rollback_index in (0..=index).rev() {
                 let (rollback_path, _) = &changes[rollback_index];
                 let result = match &originals[rollback_index] {
-                    Some(original) => atomic_write(rollback_path, original),
+                    Some(original) => write(rollback_path, original),
                     None => match fs::remove_file(rollback_path) {
                         Ok(()) => Ok(()),
                         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -6796,7 +6803,10 @@ async fn import_portable_config(
 
     // Keep the settings document and room directory locked together from the
     // stale check through the two-file commit. No candidate state is visible
-    // until both durable writes have succeeded.
+    // until both durable writes have succeeded. Releasing `inner` during I/O
+    // could let a concurrent state persist overwrite this candidate (or make
+    // this candidate overwrite newer state); shortening this critical section
+    // safely needs a serialized durable-write coordinator.
     let mut document = state.settings_document.write().await;
     let mut inner = state.inner.lock().await;
     let current_config =
@@ -12855,6 +12865,37 @@ mod security_hardening_tests {
             fs::metadata(&path).unwrap().mode() & 0o777,
             0o600,
             "state file must only be readable and writable by its owner"
+        );
+    }
+
+    #[test]
+    fn file_transaction_rolls_back_a_failing_write_that_already_renamed() {
+        let directory = tempfile::tempdir().unwrap();
+        let first = directory.path().join("settings.json");
+        let second = directory.path().join("state.json");
+        fs::write(&first, b"old settings").unwrap();
+        let changes = vec![
+            (first.clone(), b"new settings".to_vec()),
+            (second.clone(), b"new state".to_vec()),
+        ];
+        let mut writes = 0;
+
+        let result = atomic_write_transaction_with(&changes, |path, bytes| {
+            writes += 1;
+            atomic_write(path, bytes)?;
+            if writes == 2 {
+                Err(io::Error::other("simulated directory sync failure"))
+            } else {
+                Ok(())
+            }
+        });
+
+        assert!(result.is_err());
+        assert_eq!(fs::read(&first).unwrap(), b"old settings");
+        assert!(!second.exists());
+        assert_eq!(
+            writes, 3,
+            "the earlier file is restored after the failed write"
         );
     }
 
