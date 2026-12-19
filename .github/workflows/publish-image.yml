@@ -247,6 +247,28 @@ jobs:
           ignore-unfixed: true
           exit-code: '1'
 
+  image-readiness:
+    name: Somaris Docker image readiness
+    if: ${{ always() && github.event_name == 'pull_request' }}
+    needs: [image-changes, image-validation]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check image validation outcome
+        env:
+          PATH_CHECK_RESULT: ${{ needs.image-changes.result }}
+          IMAGE_INPUTS_CHANGED: ${{ needs.image-changes.outputs.changed }}
+          VALIDATION_RESULT: ${{ needs.image-validation.result }}
+        run: |
+          if [[ "$PATH_CHECK_RESULT" != success ]]; then
+            echo "Image path detection did not succeed." >&2
+            exit 1
+          fi
+          case "$IMAGE_INPUTS_CHANGED:$VALIDATION_RESULT" in
+            false:skipped) echo "No image inputs changed; validation not required." ;;
+            true:success) echo "Required image builds and scans succeeded." ;;
+            *) echo "Unexpected image validation outcome: $IMAGE_INPUTS_CHANGED:$VALIDATION_RESULT" >&2; exit 1 ;;
+          esac
+
   publish:
     name: Build and publish image
     if: github.event_name == 'push' && needs.image-changes.outputs.changed == 'true'
