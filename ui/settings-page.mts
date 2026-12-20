@@ -6,8 +6,7 @@ import {
   renderPageHeader,
   renderPasswordField,
   renderTextField,
-  renderFileField,
-  renderPortableConfigPreview,
+  renderPortableConfigImport,
   renderButton,
   renderSectionNavigation,
   renderServiceHealthSummary,
@@ -32,6 +31,9 @@ export function renderSettingsPage({
   portableConfigPreview = null,
   portableConfigFileName = null,
   portableConfigError = null,
+  portableConfigPreviewPending = false,
+  portableConfigCanApply = false,
+  portableConfigImporting = false,
 }: {
   themePreference: string;
   displayPreference: string;
@@ -48,6 +50,9 @@ export function renderSettingsPage({
   portableConfigPreview?:PortableConfigPreview|null;
   portableConfigFileName?:string|null;
   portableConfigError?:string|null;
+  portableConfigPreviewPending?:boolean;
+  portableConfigCanApply?:boolean;
+  portableConfigImporting?:boolean;
 }): string {
   const scanner = diagnostics?.scanner;
   const fields = demoMode
@@ -77,7 +82,7 @@ export function renderSettingsPage({
   const settingsMarkup = serverSettingsError
     ? `<section id="settings-service" class="panel settings-service-config"><h2>${demoMode?'Self-hosted service settings':'Service configuration'}</h2>${demoMode?'<p class="notice">Unavailable in the hosted demo. These service settings require a self-hosted Somaris service.</p>':''}<p class="message warn" role="alert">${escapeHtml(serverSettingsError)}</p></section>`
     : serverSettings
-      ? renderServiceSettings(serverSettings, demoMode, adminAuth, adminAuthError, portableConfigPreview, portableConfigFileName, portableConfigError)
+      ? renderServiceSettings(serverSettings, demoMode, adminAuth, adminAuthError, portableConfigPreview, portableConfigFileName, portableConfigError, portableConfigPreviewPending, portableConfigCanApply, portableConfigImporting)
       : `<section id="settings-service" class="panel settings-service-config"><h2>${demoMode?'Self-hosted service settings':'Service configuration'}</h2>${demoMode?'<p class="notice">Unavailable in the hosted demo. These settings are available with a self-hosted Somaris service.</p>':''}<p class="subtle" role="status">Loading service settings…</p></section>`;
   const sectionNavigation=renderSectionNavigation({
     label:'Settings sections',
@@ -100,6 +105,9 @@ function renderServiceSettings(
   portableConfigPreview:PortableConfigPreview|null,
   portableConfigFileName:string|null,
   portableConfigError:string|null,
+  portableConfigPreviewPending:boolean,
+  portableConfigCanApply:boolean,
+  portableConfigImporting:boolean,
 ): string {
   const rows = [
     ['simulator_enabled','Simulated blinds',settings.values.simulator_enabled,'boolean'],
@@ -133,20 +141,17 @@ function renderServiceSettings(
   const saveForm = `<form data-service-settings><div class="settings-rows">${rows.slice(0,5).map(renderRow).join('')}</div><h3>Advanced</h3><div class="settings-rows settings-advanced">${rows.slice(5).map(renderRow).join('')}</div><div class="settings-actions"><button class="button" type="submit"${!authenticated||demoMode?' disabled':''}>Save service settings</button>${authenticated&&!demoMode?'<button class="button secondary" type="button" data-action="settings-reset">Reset service settings</button><button class="button secondary" type="button" data-action="service-restart">Restart service</button>':''}</div></form>`;
   const content = demoMode
     ? `<p class="notice">Self-hosted service settings are unavailable in the hosted demo. Values below are reference only and cannot be changed here.</p><div class="settings-rows">${rows.slice(0,5).map(renderRow).join('')}</div><h3>Advanced</h3><div class="settings-rows settings-advanced">${rows.slice(5).map(renderRow).join('')}</div>`
-    : `${authPanel}${saveForm}${authenticated?renderPortableConfigTools(portableConfigPreview,portableConfigFileName,portableConfigError):''}`;
+    : `${authPanel}${saveForm}${authenticated?renderPortableConfigImport({
+      fileName:portableConfigFileName,
+      preview:portableConfigPreview,
+      error:portableConfigError,
+      previewPending:portableConfigPreviewPending,
+      canApply:portableConfigCanApply,
+      applying:portableConfigImporting,
+     }):''}`;
   const pending = settings.pending_restart.length
     ? `<p class="message warn">Restart required for: ${escapeHtml(settings.pending_restart.join(', '))}.</p>` : '';
   return `<section id="settings-service" class="panel settings-service-config"><h2>${demoMode?'Self-hosted service settings':'Service'}</h2>${content}${pending}</section>`;
-}
-
-function renderPortableConfigTools(preview:PortableConfigPreview|null,fileName:string|null,error:string|null):string {
- const field=renderFileField({
-  id:'portable-config-file',label:'Configuration file',accept:'.json,application/json',
-  dataAttribute:'data-config-import-file',hint:'Choose a Somaris JSON configuration to preview.',
- });
- const selected=fileName?`<p class="subtle">Selected: ${escapeHtml(fileName)}</p>`:'';
- const previewMarkup=preview?`${renderPortableConfigPreview(preview)}<div class="portable-config-tools__actions"><button type="button" class="button" data-config-import data-action="config-import">Apply import</button></div>`:'';
- return `<section class="portable-config-tools" aria-labelledby="portable-config-heading"><h3 id="portable-config-heading">Portable configuration</h3><p class="subtle">Export saved preferences and room names. Environment-controlled settings, demo mode, browser origins, device addresses, and account details are not included.</p><div class="portable-config-tools__actions"><button type="button" class="button secondary" data-config-export data-action="config-export">Export configuration</button></div><form data-portable-config-import novalidate>${field}<div class="portable-config-tools__actions"><button type="button" class="button secondary" data-config-preview data-action="config-preview"${fileName?'':' disabled'}>Preview import</button></div></form>${selected}${error?`<p class="message warn" role="alert">${escapeHtml(error)}</p>`:''}${previewMarkup}</section>`;
 }
 
 function renderSettingControl(key: string,label: string,kind: string,value: unknown):string {
