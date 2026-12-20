@@ -58,6 +58,7 @@ import {
   renderChoiceField,
   renderFileField,
   renderPortableConfigPreview,
+  renderPortableConfigImport,
 } from '../components.mjs';
 
 function parseMarkup(markup: string) {
@@ -404,6 +405,32 @@ test('file input and portable configuration preview reuse accessible UI primitiv
  assert.match(preview.textContent||'',/Lounge.*Family Room/);
  assert.match(preview.textContent||'',/Study/);
  assert.match(preview.textContent||'',/managed by this service's environment/i);
+});
+
+test('portable configuration import component only enables Apply for its current preview',()=>{
+ const previewValue={
+  setting_changes:[{key:'log_level',current:'info',imported:'debug',requires_restart:false}],
+  rooms_added:[],rooms_renamed:[],skipped_environment_settings:[],pending_restart:[],
+ };
+ const selected=parseMarkup(renderPortableConfigImport({
+  fileName:'second.json',preview:null,error:null,previewPending:false,canApply:false,applying:false,
+ }));
+ assert.equal(selected.querySelector('[data-config-preview]')?.hasAttribute('disabled'),false);
+ assert.equal(selected.querySelector('[data-config-import]')?.hasAttribute('disabled'),true);
+ assert.equal(selected.querySelector('.portable-config-preview'),null);
+
+ const ready=parseMarkup(renderPortableConfigImport({
+  fileName:'second.json',preview:previewValue,error:null,previewPending:false,canApply:true,applying:false,
+ }));
+ assert.equal(ready.querySelector('[data-config-import]')?.hasAttribute('disabled'),false);
+ assert.match(ready.querySelector('[data-config-preview-ready]')?.textContent||'',/Preview ready for second\.json/i);
+ assert.match(ready.querySelector('.portable-config-preview')?.textContent||'',/debug/);
+
+ const applying=parseMarkup(renderPortableConfigImport({
+  fileName:'second.json',preview:previewValue,error:null,previewPending:false,canApply:true,applying:true,
+ }));
+ assert.equal(applying.querySelector<HTMLInputElement>('[data-config-import-file]')?.disabled,true);
+ assert.equal(applying.querySelector('[data-config-import]')?.hasAttribute('disabled'),true);
 });
 
 test('panel blind controls omit percentage positioning while other views retain it', () => {

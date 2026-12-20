@@ -125,6 +125,7 @@ interface LanEnrollmentDriverOption {
 interface ButtonOptions {
   label: string;
   action?: string;
+  dataAttribute?: string;
   type?: 'button' | 'submit';
   variant?: string;
   disabled?: boolean;
@@ -385,6 +386,7 @@ export function renderDeviceCardHeader({id, label, availabilityLabel, availabili
 export function renderButton({
   label,
   action,
+  dataAttribute,
   type = 'button',
   variant = '',
   disabled = false,
@@ -407,8 +409,9 @@ export function renderButton({
   const iconContent = iconMarkup(icon);
   const labelContent = iconOnly ? '' : `<span class="button-label">${escapeHtml(label)}</span>`;
   const actionAttribute = action === undefined ? '' : ` data-action="${escapeHtml(action)}"`;
+  const safeDataAttribute=dataAttribute&&/^data-[a-z0-9-]+$/.test(dataAttribute)?` ${dataAttribute}=""`:'';
   const descriptionAttribute=describedBy?` aria-describedby="${escapeHtml(describedBy)}"`:'';
-  return `<button type="${escapeHtml(type)}" class="${classes}"${actionAttribute}${accessibility}${descriptionAttribute}${titleAttribute}${tooltipAttribute}${disabled ? ' disabled' : ''}>${iconContent}${labelContent}</button>`;
+  return `<button type="${escapeHtml(type)}" class="${classes}"${actionAttribute}${safeDataAttribute}${accessibility}${descriptionAttribute}${titleAttribute}${tooltipAttribute}${disabled ? ' disabled' : ''}>${iconContent}${labelContent}</button>`;
 }
 
 export function renderLinkButton({label, href, variant = '', icon = null, accessibleLabel}: {
@@ -469,18 +472,19 @@ export function renderPasswordField(options: TextFieldOptions): string {
   return renderInputField({...options, type:'password'});
 }
 
-export function renderFileField({id,label,accept,dataAttribute,hint}: {
+export function renderFileField({id,label,accept,dataAttribute,hint,disabled=false}: {
   id:string;
   label:string;
   accept:string;
   dataAttribute?:string;
   hint?:string;
+ disabled?:boolean;
 }):string {
   const safeId=escapeHtml(id);
   const safeDataAttribute=dataAttribute&&/^data-[a-z0-9-]+$/.test(dataAttribute)?` ${dataAttribute}`:'';
   const describedBy=hint?` aria-describedby="${safeId}-hint"`:'';
   const hintMarkup=hint?`<span class="field-hint" id="${safeId}-hint">${escapeHtml(hint)}</span>`:'';
-  return `<label class="field file-field" for="${safeId}"><span>${escapeHtml(label)}</span><input id="${safeId}" type="file" accept="${escapeHtml(accept)}"${safeDataAttribute}${describedBy}>${hintMarkup}</label>`;
+  return `<label class="field file-field" for="${safeId}"><span>${escapeHtml(label)}</span><input id="${safeId}" type="file" accept="${escapeHtml(accept)}"${safeDataAttribute}${describedBy}${disabled?' disabled':''}>${hintMarkup}</label>`;
 }
 
 export function renderPortableConfigPreview(preview:PortableConfigPreview):string {
@@ -502,6 +506,36 @@ export function renderPortableConfigPreview(preview:PortableConfigPreview):strin
   const restart=preview.pending_restart.length
     ? `<p class="message warn">Restart required to apply: ${escapeHtml(preview.pending_restart.join(', '))}.</p>`:'';
   return `<section class="portable-config-preview" aria-label="Configuration import preview"><h3>Changes to apply</h3>${changesMarkup}${skipped}${restart}</section>`;
+}
+
+export function renderPortableConfigImport({fileName,preview,error,previewPending=false,canApply=false,applying=false}: {
+ fileName:string|null;
+ preview:PortableConfigPreview|null;
+ error:string|null;
+ previewPending?:boolean;
+ canApply?:boolean;
+ applying?:boolean;
+}):string {
+  const field=renderFileField({
+    id:'portable-config-file',label:'Configuration file',accept:'.json,application/json',
+    dataAttribute:'data-config-import-file',hint:'Choose a Somaris JSON configuration to preview.',disabled:applying,
+  });
+  const selected=fileName?`<p class="subtle">Selected: ${escapeHtml(fileName)}</p>`:'';
+  const currentPreview=canApply&&preview?preview:null;
+  const previewMarkup=currentPreview
+    ? `<p class="subtle" data-config-preview-ready>Preview ready for ${escapeHtml(fileName||'the selected file')}. Review changes before applying.</p>${renderPortableConfigPreview(currentPreview)}`
+    : '';
+  const errorMarkup=error?`<p class="message warn" role="alert">${escapeHtml(error)}</p>`:'';
+  const previewAction=renderButton({
+    label:previewPending?'Preparing preview…':'Preview import',
+    action:'config-preview',dataAttribute:'data-config-preview',variant:'secondary',disabled:!fileName||previewPending||applying,
+  });
+  const applyAction=renderButton({
+    label:applying?'Applying import…':'Apply import',
+    action:'config-import',dataAttribute:'data-config-import',disabled:!canApply||applying,
+  });
+  const exportAction=renderButton({label:'Export configuration',action:'config-export',dataAttribute:'data-config-export',variant:'secondary'});
+  return `<section class="portable-config-tools" aria-labelledby="portable-config-heading"><h3 id="portable-config-heading">Portable configuration</h3><p class="subtle">Export saved preferences and room names. Environment-controlled settings, demo mode, browser origins, device addresses, and account details are not included.</p><div class="portable-config-tools__actions">${exportAction}</div><form data-portable-config-import novalidate>${field}<div class="portable-config-tools__actions">${previewAction}</div></form>${selected}${errorMarkup}${previewMarkup}<div class="portable-config-tools__actions">${applyAction}</div></section>`;
 }
 
 export function renderIconButton({label, accessibleLabel, title, action, icon, variant = '', disabled = false}: IconButtonOptions): string {

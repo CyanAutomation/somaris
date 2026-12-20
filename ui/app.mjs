@@ -4,6 +4,7 @@ import { changeAdministratorPassphrase, passphraseConfirmationError, passphraseL
 import { createLazyModule } from './lazy-module.mjs';
 import { SHELLY_LAN_DRIVERS, parseShellyOrigin, validateShellyComponentId } from './lan-enrollment.mjs';
 import { SnackbarQueue } from './snackbar.mjs';
+import { PortableConfigImportSession } from './portable-config-import.mjs';
 import { mountClock } from './clock.mjs';
 export { escapeHtml };
 const displayModes = new Set(DISPLAY_MODE_OPTIONS.map(([value]) => value));
@@ -958,12 +959,20 @@ let serverSettingsEtag = null;
 let adminAuth = null;
 let adminAuthError = null;
 let setupChecks = null;
-let portableConfigPreview = null;
-let portableConfigFileName = null;
-let portableConfigError = null;
-let portableConfigValue = null;
-let portableConfigEtag = null;
-let portableConfigFile = null;
+const portableConfigImport = new PortableConfigImportSession();
+let portableConfigImporting = false;
+const portableConfigPreviewNoticeKey = 'portable-config-preview-ready';
+function portableConfigRenderProps() {
+    const snapshot = portableConfigImport.snapshot;
+    return {
+        portableConfigPreview: snapshot.preview,
+        portableConfigFileName: snapshot.fileName,
+        portableConfigError: snapshot.error,
+        portableConfigPreviewPending: snapshot.pending,
+        portableConfigCanApply: snapshot.canApply,
+        portableConfigImporting,
+    };
+}
 function loadServerSettings(force = false) {
     if (serverSettingsLoad)
         return serverSettingsLoad;
@@ -1081,9 +1090,7 @@ function render() {
             adminAuth,
             adminAuthError,
             setupChecks,
-            portableConfigPreview,
-            portableConfigFileName,
-            portableConfigError,
+            ...portableConfigRenderProps(),
         }));
         return;
     }
@@ -1143,9 +1150,7 @@ function render() {
                     adminAuth,
                     adminAuthError,
                     setupChecks,
-                    portableConfigPreview,
-                    portableConfigFileName,
-                    portableConfigError,
+                    ...portableConfigRenderProps(),
                 }));
         void content.then(commit).catch(() => commit('<div class="notice" role="alert">This page could not be loaded. Try opening it again.</div>'));
         return;
@@ -2567,88 +2572,68 @@ async function exportPortableConfig() {
     }
 }
 async function previewPortableConfig() {
-    const file = portableConfigFile;
-    if (!file) {
-        portableConfigError = 'Choose a configuration file to preview.';
-        render();
-        return;
-    }
-    portableConfigError = null;
-    try {
-        const parsed = JSON.parse(await file.text());
-        if (!isRecord(parsed) || parsed.format !== 'somaris-config' || parsed.version !== 1) {
-            throw new Error('Choose a supported Somaris configuration file.');
-        }
-        const exportResponse = await fetch('/api/control/v1/config/export', { cache: 'no-store', credentials: 'same-origin' });
-        const exportBody = await exportResponse.json().catch(() => ({}));
-        if (!exportResponse.ok)
-            throw settingsFailure(exportBody, exportResponse.status);
-        const etag = exportResponse.headers.get('ETag');
-        if (!etag)
-            throw new Error('The service did not provide a configuration version. Refresh and try again.');
-        const response = await fetch('/api/control/v1/config/preview', {
-            method: 'POST', credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json', 'If-Match': etag },
-            body: JSON.stringify(parsed),
-        });
+    const outcome = await portableConfigImport.preview(async () => {
+        const response = await fetch('/api/control/v1/config/export', { cache: 'no-store', credentials: 'same-origin' });
         const body = await response.json().catch(() => ({}));
         if (!response.ok)
             throw settingsFailure(body, response.status);
         if (!isRecord(body) || !isRecord(body.data))
-            throw new Error('The service returned an invalid import preview.');
-        portableConfigValue = parsed;
-        portableConfigPreview = body.data;
-        portableConfigEtag = response.headers.get('ETag') || etag;
-        portableConfigFileName = file.name;
-        portableConfigError = null;
-        render();
-    }
-    catch (error) {
-        portableConfigError = `Configuration preview failed: ${errorMessage(error)}`;
-        portableConfigPreview = null;
-        portableConfigValue = null;
-        portableConfigEtag = null;
-        render();
-    }
-}
-async function applyPortableConfig() {
-    if (!portableConfigValue || !portableConfigPreview || !portableConfigEtag) {
-        portableConfigError = 'Preview the configuration before applying it.';
-        render();
-        return;
-    }
-    const button = app?.querySelector('[data-action="config-import"]');
-    if (button)
-        button.disabled = true;
-    try {
-        const response = await fetch('/api/control/v1/config/import', {
+            throw new Error('The service returned invalid configuration.');
+        return response.headers.get('ETag');
+    }, async (configuration, etag) => {
+        const response = await fetch('/api/control/v1/config/preview', {
             method: 'POST', credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json', 'If-Match': portableConfigEtag },
-            body: JSON.stringify(portableConfigValue),
+            headers: { 'Content-Type': 'application/json', 'If-Match': etag },
+            body: JSON.stringify(configuration),
         });
         const body = await response.json().catch(() => ({}));
         if (!response.ok)
             throw settingsFailure(body, response.status);
-        portableConfigPreview = null;
-        portableConfigValue = null;
-        portableConfigEtag = null;
-        portableConfigFileName = null;
-        portableConfigFile = null;
-        portableConfigError = null;
+        return { data: isRecord(body) ? body.data : null, etag: response.headers.get('ETag') };
+    }, errorMessage);
+    render();
+    if (outcome === 'ready') {
+        const fileName = portableConfigImport.snapshot.fileName || 'the selected file';
+        const message = `Configuration preview ready for ${fileName}. Review changes before applying.`;
+        const notice = { key: portableConfigPreviewNoticeKey, message, tone: 'success', duration: 8000 };
+        if (!snackbarQueue.updateByKey(portableConfigPreviewNoticeKey, notice))
+            snackbarQueue.push(notice);
+    }
+}
+async function applyPortableConfig() {
+    const currentApply = portableConfigImport.currentApply();
+    if (!currentApply) {
+        portableConfigImport.setError('Preview the selected configuration before applying it.');
+        render();
+        return;
+    }
+    portableConfigImporting = true;
+    render();
+    try {
+        const response = await fetch('/api/control/v1/config/import', {
+            method: 'POST', credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json', 'If-Match': currentApply.etag },
+            body: JSON.stringify(currentApply.configuration),
+        });
+        const body = await response.json().catch(() => ({}));
+        if (!response.ok)
+            throw settingsFailure(body, response.status);
+        portableConfigImport.clear();
+        snackbarQueue.dismissByKey(portableConfigPreviewNoticeKey);
         await Promise.all([refresh(), loadServerSettings(true)]);
         snackbarQueue.push({ message: 'Portable configuration imported.', tone: 'success' });
     }
     catch (error) {
-        portableConfigError = `Configuration import failed: ${errorMessage(error)}`;
-        if (error?.status === 412) {
-            portableConfigPreview = null;
-            portableConfigEtag = null;
-        }
+        const message = `Configuration import failed: ${errorMessage(error)}`;
+        if (error?.status === 412)
+            portableConfigImport.invalidatePreview(message);
+        else
+            portableConfigImport.setError(message);
         render();
     }
     finally {
-        if (button)
-            button.disabled = false;
+        portableConfigImporting = false;
+        render();
     }
 }
 async function restartService() {
@@ -2898,12 +2883,10 @@ if (app) {
         app.addEventListener('change', (event) => {
             const portableFile = closestHtmlElement(event.target, '[data-config-import-file]');
             if (portableFile instanceof HTMLInputElement) {
-                portableConfigFile = portableFile.files?.[0] || null;
-                portableConfigFileName = portableConfigFile?.name || null;
-                portableConfigPreview = null;
-                portableConfigValue = null;
-                portableConfigEtag = null;
-                portableConfigError = null;
+                if (portableConfigImporting)
+                    return;
+                portableConfigImport.selectFile(portableFile.files?.[0] || null);
+                snackbarQueue.dismissByKey(portableConfigPreviewNoticeKey);
                 render();
                 return;
             }
