@@ -84,6 +84,12 @@ export {escapeHtml};
 const displayModes = new Set<DisplayPreference>(DISPLAY_MODE_OPTIONS.map(([value]) => value));
 const themeModes = new Set(['auto','dark','light','high-contrast']);
 export function isThemePreference(preference:string):boolean { return themeModes.has(preference); }
+export function portableThemeFromPreference(preference:string):string {
+ return preference==='high-contrast'?'high_contrast':preference;
+}
+export function themePreferenceFromPortable(theme:string):string {
+ return theme==='high_contrast'?'high-contrast':theme;
+}
 const displayPreferenceCycle: DisplayPreference[] = DISPLAY_MODE_OPTIONS.map(([value]) => value);
 export function nextDisplayPreference(preference: string): DisplayPreference {
   const index = displayPreferenceCycle.indexOf(preference as DisplayPreference);
@@ -2388,7 +2394,7 @@ async function exportPortableConfig():Promise<void> {
   if(!response.ok)throw settingsFailure(body,response.status);
   if(!isRecord(body)||!isRecord(body.data))throw new Error('The service returned invalid configuration.');
   const configuration:Record<string,unknown>={...body.data};
-  if(version===2)configuration.ui={theme:themePreference,display_mode:displayPreference};
+  if(version===2)configuration.ui={theme:portableThemeFromPreference(themePreference),display_mode:displayPreference};
   const blob=new Blob([JSON.stringify(configuration,null,2)],{type:'application/json'});
   const url=URL.createObjectURL(blob);
   const anchor=document.createElement('a');
@@ -2430,7 +2436,7 @@ async function previewPortableConfig():Promise<void> {
    const body:unknown=await response.json().catch(()=>({}));
    if(!response.ok)throw settingsFailure(body,response.status);
    const uiChanges=[] as NonNullable<PortableConfigPreview['ui_changes']>;
-   const currentUi={theme:themePreference,display_mode:displayPreference};
+   const currentUi={theme:portableThemeFromPreference(themePreference),display_mode:displayPreference};
    for(const key of ['theme','display_mode'] as const){
     const imported=configuration.ui?.[key];
     if(imported!==undefined&&imported!==currentUi[key])uiChanges.push({key,current:currentUi[key],imported});
@@ -2472,9 +2478,10 @@ async function applyPortableConfig():Promise<void> {
    try{
     const storage=globalThis.localStorage;
     if(!storage)throw new Error('Local storage is unavailable.');
-    if(uiPreferences.theme!==undefined)storage.setItem('somaris-theme',uiPreferences.theme);
+    const theme=uiPreferences.theme===undefined?undefined:themePreferenceFromPortable(uiPreferences.theme);
+    if(theme!==undefined)storage.setItem('somaris-theme',theme);
     if(uiPreferences.display_mode!==undefined)storage.setItem('somaris-display-mode',uiPreferences.display_mode);
-    if(uiPreferences.theme!==undefined)themePreference=uiPreferences.theme;
+    if(theme!==undefined)themePreference=theme;
     if(uiPreferences.display_mode!==undefined)displayPreference=uiPreferences.display_mode;
     document.documentElement.dataset.theme=themePreference;
     applyStoredDisplayMode();

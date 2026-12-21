@@ -354,6 +354,18 @@ test('theme settings accept the supported preferences and reject unknown values'
  assert.equal(isThemePreference('unknown'),false);
 });
 
+test('portable theme values round-trip high-contrast between schema and browser preferences', async () => {
+ const {portableThemeFromPreference,themePreferenceFromPortable}=await import('../app.mjs') as unknown as {
+  portableThemeFromPreference:(preference:string)=>string;
+  themePreferenceFromPortable:(theme:string)=>string;
+ };
+ assert.equal(portableThemeFromPreference('high-contrast'),'high_contrast');
+ assert.equal(themePreferenceFromPortable('high_contrast'),'high-contrast');
+ assert.equal(themePreferenceFromPortable(portableThemeFromPreference('high-contrast')),'high-contrast');
+ assert.equal(portableThemeFromPreference('dark'),'dark');
+ assert.equal(themePreferenceFromPortable('dark'),'dark');
+});
+
 test('command dispatch decodes the device ID before sending the command', async () => {
  const {dispatchBlindCommand} = await import('../app.mjs');
  const calls: Array<[string,string]> = [];
