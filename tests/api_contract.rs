@@ -1800,6 +1800,16 @@ async fn documented_routes_are_registered_and_openapi_paths_are_complete() {
     assert!(
         contract["paths"]["/api/control/v1/config/import"]["post"]["responses"]["409"].is_object()
     );
+    for path in [
+        "/api/control/v1/config/preview",
+        "/api/control/v1/config/import",
+    ] {
+        let description = contract["paths"][path]["post"]["requestBody"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(description.contains("1 MiB"));
+        assert!(description.contains("1,000 room records"));
+    }
     assert_eq!(
         contract["components"]["schemas"]["BatchCommandRequest"]["properties"]["targets"]["items"]
             ["type"],

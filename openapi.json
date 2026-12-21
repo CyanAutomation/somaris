@@ -1999,7 +1999,7 @@
           {"name": "If-Match", "in": "header", "required": true, "description": "Strong ETag from GET /api/control/v1/config/export.", "schema": {"type": "string"}},
           {"$ref": "#/components/parameters/AdminSessionCookie"}
         ],
-        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PortableConfig"}}}},
+        "requestBody": {"required": true, "description": "Import payloads are limited to 1 MiB and 1,000 room records.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PortableConfig"}}}},
         "responses": {
           "200": {"description": "Validated changes and restart requirements.", "headers": {"ETag": {"schema": {"type": "string"}}, "Cache-Control": {"schema": {"type": "string", "const": "no-store"}}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PortableConfigPreviewEnvelope"}}}},
           "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "412": {"$ref": "#/components/responses/Error"}, "428": {"$ref": "#/components/responses/Error"}
@@ -2017,7 +2017,7 @@
           {"name": "If-Match", "in": "header", "required": true, "description": "Strong ETag from GET /api/control/v1/config/export.", "schema": {"type": "string"}},
           {"$ref": "#/components/parameters/AdminSessionCookie"}
         ],
-        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PortableConfig"}}}},
+        "requestBody": {"required": true, "description": "Import payloads are limited to 1 MiB and 1,000 room records.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PortableConfig"}}}},
         "responses": {
           "200": {"description": "Applied changes and restart requirements.", "headers": {"ETag": {"schema": {"type": "string"}}, "Cache-Control": {"schema": {"type": "string", "const": "no-store"}}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PortableConfigPreviewEnvelope"}}}},
           "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "412": {"$ref": "#/components/responses/Error"}, "428": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}

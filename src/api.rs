@@ -27,8 +27,8 @@ use crate::{
         DriverFailure, DriverFailureKind, DriverRegistry, StateChange, StateChangePublisher,
     },
     portable_config::{
-        PORTABLE_CONFIG_SUPPORTED_IMPORT_VERSIONS, PORTABLE_CONFIG_VERSION, PortableConfig,
-        PortableUiPreferences,
+        MAX_PORTABLE_CONFIG_BYTES, PORTABLE_CONFIG_SUPPORTED_IMPORT_VERSIONS,
+        PORTABLE_CONFIG_VERSION, PortableConfig, PortableUiPreferences,
     },
     rooms::{Room, RoomDirectory, RoomError, RoomId, RoomPresentation, validate_room_name},
     settings::{self, SettingsDocument},
@@ -37,7 +37,8 @@ use axum::{
     Json, Router,
     body::{Body, Bytes},
     extract::{
-        ConnectInfo, FromRequestParts, OriginalUri, Path as RoutePath, Query, State,
+        ConnectInfo, DefaultBodyLimit, FromRequestParts, OriginalUri, Path as RoutePath, Query,
+        State,
         rejection::{JsonRejection, QueryRejection},
     },
     http::{HeaderMap, HeaderValue, StatusCode, header},
@@ -2199,11 +2200,15 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/api/control/v1/config/preview",
-            post(preview_portable_config).options(preflight),
+            post(preview_portable_config)
+                .options(preflight)
+                .layer(DefaultBodyLimit::max(MAX_PORTABLE_CONFIG_BYTES)),
         )
         .route(
             "/api/control/v1/config/import",
-            post(import_portable_config).options(preflight),
+            post(import_portable_config)
+                .options(preflight)
+                .layer(DefaultBodyLimit::max(MAX_PORTABLE_CONFIG_BYTES)),
         )
         .route(
             "/api/control/v1/devices/{id}/commands",
@@ -11473,6 +11478,41 @@ mod security_hardening_tests {
                 .color,
             Some(crate::rooms::RoomColor::Blue)
         );
+    }
+
+    #[tokio::test]
+    async fn portable_config_import_routes_reject_oversized_request_bodies() {
+        let mut state = AppState::new();
+        let mut auth = AdminAuth::memory();
+        let code = auth.setup_code().unwrap().to_owned();
+        let session = auth.setup(&code, "correct horse battery staple").unwrap();
+        state.admin_auth = Arc::new(Mutex::new(auth));
+        let app = router(state);
+        let body = format!(
+            "{{\"format\":\"somaris-config\",\"version\":2,\"settings\":{{\"log_level\":\"{}\"}}}}",
+            "x".repeat(1024 * 1024)
+        );
+        for uri in [
+            "/api/control/v1/config/preview",
+            "/api/control/v1/config/import",
+        ] {
+            let mut builder = Request::builder()
+                .method(axum::http::Method::POST)
+                .uri(uri)
+                .header(header::CONTENT_TYPE, "application/json");
+            for (name, value) in same_origin_headers(&session) {
+                builder = builder.header(name, value);
+            }
+            let request = builder.body(Body::from(body.clone())).unwrap();
+
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let error: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(error["error"]["code"], "invalid_request_body");
+        }
     }
 
     #[tokio::test]

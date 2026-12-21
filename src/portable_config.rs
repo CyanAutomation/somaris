@@ -8,6 +8,8 @@ use crate::{rooms::Room, settings::SettingsDocument};
 pub const PORTABLE_CONFIG_FORMAT: &str = "somaris-config";
 pub const PORTABLE_CONFIG_VERSION: u32 = 2;
 pub const PORTABLE_CONFIG_SUPPORTED_IMPORT_VERSIONS: &[u32] = &[1, 2];
+pub const MAX_PORTABLE_CONFIG_BYTES: usize = 1024 * 1024;
+pub const MAX_PORTABLE_CONFIG_ROOMS: usize = 1_000;
 
 /// Portable settings deliberately omit deployment and device-specific values.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,7 +90,7 @@ struct PortableConfigV1 {
     version: u32,
     #[serde(default)]
     settings: PortableSettings,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_bounded_rooms")]
     rooms: Vec<PortableRoomV1>,
 }
 
@@ -99,7 +101,7 @@ struct PortableConfigV2 {
     version: u32,
     #[serde(default)]
     settings: PortableSettings,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_bounded_rooms")]
     rooms: Vec<Room>,
     #[serde(default)]
     ui: Option<PortableUiPreferences>,
@@ -110,6 +112,20 @@ struct PortableConfigV2 {
 struct PortableRoomV1 {
     id: crate::rooms::RoomId,
     name: String,
+}
+
+fn deserialize_bounded_rooms<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    let rooms = Vec::<T>::deserialize(deserializer)?;
+    if rooms.len() > MAX_PORTABLE_CONFIG_ROOMS {
+        return Err(serde::de::Error::custom(
+            "configuration contains too many rooms",
+        ));
+    }
+    Ok(rooms)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -134,7 +150,16 @@ pub struct SettingsImport {
 
 impl PortableConfig {
     pub fn parse(value: Value) -> Result<Self, String> {
-        let header: PortableConfigHeader = serde_json::from_value(value.clone()).map_err(|_| {
+        let bytes = serde_json::to_vec(&value)
+            .map_err(|_| "Configuration file must be valid JSON.".to_owned())?;
+        Self::parse_bytes(&bytes)
+    }
+
+    pub fn parse_bytes(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.len() > MAX_PORTABLE_CONFIG_BYTES {
+            return Err("Configuration file exceeds the 1 MiB import limit.".to_owned());
+        }
+        let header: PortableConfigHeader = serde_json::from_slice(bytes).map_err(|_| {
             "Configuration file must include a format and schema version.".to_owned()
         })?;
         if header.format != PORTABLE_CONFIG_FORMAT {
@@ -143,7 +168,7 @@ impl PortableConfig {
 
         match header.version {
             1 => {
-                let parsed: PortableConfigV1 = serde_json::from_value(value).map_err(|_| {
+                let parsed: PortableConfigV1 = serde_json::from_slice(bytes).map_err(|_| {
                     "The version 1 configuration contains unsupported or invalid fields.".to_owned()
                 })?;
                 if parsed.format != PORTABLE_CONFIG_FORMAT || parsed.version != 1 {
@@ -169,7 +194,7 @@ impl PortableConfig {
                 })
             }
             2 => {
-                let parsed: PortableConfigV2 = serde_json::from_value(value).map_err(|_| {
+                let parsed: PortableConfigV2 = serde_json::from_slice(bytes).map_err(|_| {
                     "The version 2 configuration contains unsupported or invalid fields.".to_owned()
                 })?;
                 if parsed.format != PORTABLE_CONFIG_FORMAT || parsed.version != 2 {
@@ -465,6 +490,41 @@ mod tests {
         .unwrap_err();
         assert!(error.contains("schema version 3"));
         assert!(error.contains("versions 1 and 2"));
+    }
+
+    #[test]
+    fn portable_config_rejects_oversized_json_before_schema_deserialization() {
+        let value = json!({
+            "format":"somaris-config",
+            "version":2,
+            "settings":{"log_level":"x".repeat(1024 * 1024 + 1)}
+        });
+
+        assert!(PortableConfig::parse(value).is_err());
+    }
+
+    #[test]
+    fn portable_config_rejects_room_lists_over_the_import_limit() {
+        let room = json!({
+            "id":"c7c1972a-9eb8-4bd5-b0bd-21feac1d8255",
+            "name":"Office"
+        });
+        for version in [1, 2] {
+            let accepted = PortableConfig::parse(json!({
+                "format":"somaris-config",
+                "version":version,
+                "rooms":vec![room.clone(); 1000]
+            }))
+            .unwrap();
+            assert_eq!(accepted.rooms.len(), 1000);
+
+            let rejected = PortableConfig::parse(json!({
+                "format":"somaris-config",
+                "version":version,
+                "rooms":vec![room.clone(); 1001]
+            }));
+            assert!(rejected.is_err());
+        }
     }
 
     #[test]
