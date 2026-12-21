@@ -35,6 +35,54 @@ impl std::fmt::Display for RoomId {
 pub struct Room {
     pub id: RoomId,
     pub name: String,
+    #[serde(default, skip_serializing_if = "RoomPresentation::is_empty")]
+    pub presentation: RoomPresentation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoomColor {
+    Slate,
+    Blue,
+    Green,
+    Amber,
+    Rose,
+    Violet,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoomIcon {
+    Home,
+    Rooms,
+    Activity,
+    Service,
+    Display,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RoomPresentation {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_order: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<RoomColor>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<RoomIcon>,
+}
+
+impl RoomPresentation {
+    pub fn is_empty(&self) -> bool {
+        self.display_order.is_none() && self.color.is_none() && self.icon.is_none()
+    }
+
+    fn merge(&self, incoming: &Self) -> Self {
+        Self {
+            display_order: incoming.display_order.or(self.display_order),
+            color: incoming.color.or(self.color),
+            icon: incoming.icon.or(self.icon),
+        }
+    }
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -66,6 +114,7 @@ impl RoomDirectory {
         let room = Room {
             id: RoomId::new(),
             name,
+            presentation: RoomPresentation::default(),
         };
         self.rooms.insert(room.id, room.clone());
         Ok(room)
@@ -108,8 +157,18 @@ impl RoomDirectory {
     pub fn list(&self) -> Vec<Room> {
         let mut rooms = self.rooms.values().cloned().collect::<Vec<_>>();
         rooms.sort_by(|left, right| {
-            room_key(&left.name)
-                .cmp(&room_key(&right.name))
+            left.presentation
+                .display_order
+                .map(u32::from)
+                .unwrap_or(u32::MAX)
+                .cmp(
+                    &right
+                        .presentation
+                        .display_order
+                        .map(u32::from)
+                        .unwrap_or(u32::MAX),
+                )
+                .then_with(|| room_key(&left.name).cmp(&room_key(&right.name)))
                 .then_with(|| left.name.cmp(&right.name))
         });
         rooms
@@ -127,7 +186,19 @@ impl RoomDirectory {
             {
                 return Err(RoomError::NameConflict);
             }
-            candidate.rooms.insert(room.id, Room { id: room.id, name });
+            let presentation = candidate
+                .rooms
+                .get(&room.id)
+                .map(|current| current.presentation.merge(&room.presentation))
+                .unwrap_or_else(|| room.presentation.clone());
+            candidate.rooms.insert(
+                room.id,
+                Room {
+                    id: room.id,
+                    name,
+                    presentation,
+                },
+            );
         }
         *self = candidate;
         Ok(())
@@ -148,7 +219,7 @@ pub fn room_key(room: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Room, RoomDirectory, RoomError, RoomId};
+    use super::{Room, RoomColor, RoomDirectory, RoomError, RoomIcon, RoomId, RoomPresentation};
 
     #[test]
     fn creates_empty_rooms_with_stable_ids_and_case_insensitive_names() {
@@ -181,10 +252,12 @@ mod tests {
         let conflicting = Room {
             id: RoomId::new(),
             name: "office".to_owned(),
+            presentation: RoomPresentation::default(),
         };
         let additional = Room {
             id: RoomId::new(),
             name: "Guest Room".to_owned(),
+            presentation: RoomPresentation::default(),
         };
         assert_eq!(
             rooms.merge_imported(&[additional.clone(), conflicting]),
@@ -195,5 +268,56 @@ mod tests {
             .merge_imported(std::slice::from_ref(&additional))
             .unwrap();
         assert!(rooms.get(additional.id).is_some());
+    }
+
+    #[test]
+    fn room_presentation_merges_by_field_and_orders_before_name() {
+        let mut rooms = RoomDirectory::new();
+        let first = rooms.create("Study").unwrap();
+        let second = rooms.create("Bedroom").unwrap();
+        let existing_first = Room {
+            presentation: RoomPresentation {
+                display_order: Some(2),
+                color: Some(RoomColor::Blue),
+                icon: Some(RoomIcon::Home),
+            },
+            ..first.clone()
+        };
+        rooms.merge_imported(&[existing_first]).unwrap();
+        rooms
+            .merge_imported(&[Room {
+                id: first.id,
+                name: "Study renamed".into(),
+                presentation: RoomPresentation {
+                    display_order: Some(0),
+                    color: None,
+                    icon: None,
+                },
+            }])
+            .unwrap();
+
+        let updated = rooms.get(first.id).unwrap();
+        assert_eq!(updated.presentation.display_order, Some(0));
+        assert_eq!(updated.presentation.color, Some(RoomColor::Blue));
+        assert_eq!(updated.presentation.icon, Some(RoomIcon::Home));
+        rooms
+            .merge_imported(&[Room {
+                id: first.id,
+                name: "Study renamed".into(),
+                presentation: RoomPresentation::default(),
+            }])
+            .unwrap();
+        assert_eq!(
+            rooms.get(first.id).unwrap().presentation,
+            RoomPresentation {
+                display_order: Some(0),
+                color: Some(RoomColor::Blue),
+                icon: Some(RoomIcon::Home),
+            }
+        );
+        assert_eq!(
+            rooms.list().iter().map(|room| room.id).collect::<Vec<_>>(),
+            vec![first.id, second.id]
+        );
     }
 }

@@ -1,11 +1,13 @@
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::{rooms::Room, settings::SettingsDocument};
 
 pub const PORTABLE_CONFIG_FORMAT: &str = "somaris-config";
-pub const PORTABLE_CONFIG_VERSION: u32 = 1;
+pub const PORTABLE_CONFIG_VERSION: u32 = 2;
+pub const PORTABLE_CONFIG_SUPPORTED_IMPORT_VERSIONS: &[u32] = &[1, 2];
 
 /// Portable settings deliberately omit deployment and device-specific values.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +34,33 @@ pub struct PortableSettings {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PortableTheme {
+    Auto,
+    Dark,
+    Light,
+    HighContrast,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PortableDisplayMode {
+    Auto,
+    Mobile,
+    Panel,
+    Desktop,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PortableUiPreferences {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme: Option<PortableTheme>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_mode: Option<PortableDisplayMode>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PortableConfig {
     pub format: String,
@@ -40,6 +69,61 @@ pub struct PortableConfig {
     pub settings: PortableSettings,
     #[serde(default)]
     pub rooms: Vec<Room>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ui: Option<PortableUiPreferences>,
+    #[serde(skip_serializing)]
+    source_version: u32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct PortableConfigHeader {
+    format: String,
+    version: u32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PortableConfigV1 {
+    format: String,
+    version: u32,
+    #[serde(default)]
+    settings: PortableSettings,
+    #[serde(default)]
+    rooms: Vec<PortableRoomV1>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PortableConfigV2 {
+    format: String,
+    version: u32,
+    #[serde(default)]
+    settings: PortableSettings,
+    #[serde(default)]
+    rooms: Vec<Room>,
+    #[serde(default)]
+    ui: Option<PortableUiPreferences>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PortableRoomV1 {
+    id: crate::rooms::RoomId,
+    name: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PortableConfigV1Export {
+    pub format: String,
+    pub version: u32,
+    pub settings: PortableSettings,
+    pub rooms: Vec<PortableRoomV1Export>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PortableRoomV1Export {
+    pub id: crate::rooms::RoomId,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -49,6 +133,65 @@ pub struct SettingsImport {
 }
 
 impl PortableConfig {
+    pub fn parse(value: Value) -> Result<Self, String> {
+        let header: PortableConfigHeader = serde_json::from_value(value.clone()).map_err(|_| {
+            "Configuration file must include a format and schema version.".to_owned()
+        })?;
+        if header.format != PORTABLE_CONFIG_FORMAT {
+            return Err("This is not a Somaris configuration file.".to_owned());
+        }
+
+        match header.version {
+            1 => {
+                let parsed: PortableConfigV1 = serde_json::from_value(value).map_err(|_| {
+                    "The version 1 configuration contains unsupported or invalid fields.".to_owned()
+                })?;
+                if parsed.format != PORTABLE_CONFIG_FORMAT || parsed.version != 1 {
+                    return Err(
+                        "This is not a valid version 1 Somaris configuration file.".to_owned()
+                    );
+                }
+                Ok(Self {
+                    format: PORTABLE_CONFIG_FORMAT.to_owned(),
+                    version: PORTABLE_CONFIG_VERSION,
+                    settings: parsed.settings,
+                    rooms: parsed
+                        .rooms
+                        .into_iter()
+                        .map(|room| Room {
+                            id: room.id,
+                            name: room.name,
+                            presentation: Default::default(),
+                        })
+                        .collect(),
+                    ui: None,
+                    source_version: 1,
+                })
+            }
+            2 => {
+                let parsed: PortableConfigV2 = serde_json::from_value(value).map_err(|_| {
+                    "The version 2 configuration contains unsupported or invalid fields.".to_owned()
+                })?;
+                if parsed.format != PORTABLE_CONFIG_FORMAT || parsed.version != 2 {
+                    return Err(
+                        "This is not a valid version 2 Somaris configuration file.".to_owned()
+                    );
+                }
+                Ok(Self {
+                    format: PORTABLE_CONFIG_FORMAT.to_owned(),
+                    version: PORTABLE_CONFIG_VERSION,
+                    settings: parsed.settings,
+                    rooms: parsed.rooms,
+                    ui: parsed.ui,
+                    source_version: 2,
+                })
+            }
+            version => Err(format!(
+                "Unsupported Somaris configuration schema version {version}; this service supports versions 1 and 2."
+            )),
+        }
+    }
+
     pub fn from_saved(
         document: &SettingsDocument,
         environment: &HashMap<String, String>,
@@ -80,20 +223,29 @@ impl PortableConfig {
                 queue_wait_timeout_seconds: saved_if_unmanaged!(queue_wait_timeout_seconds),
             },
             rooms,
+            ui: None,
+            source_version: PORTABLE_CONFIG_VERSION,
         }
     }
 
-    pub fn validate_header(&self) -> Result<(), String> {
-        if self.format != PORTABLE_CONFIG_FORMAT {
-            return Err("This is not a Somaris configuration file.".to_owned());
+    pub fn source_version(&self) -> u32 {
+        self.source_version
+    }
+
+    pub fn as_v1_export(&self) -> PortableConfigV1Export {
+        PortableConfigV1Export {
+            format: PORTABLE_CONFIG_FORMAT.to_owned(),
+            version: 1,
+            settings: self.settings.clone(),
+            rooms: self
+                .rooms
+                .iter()
+                .map(|room| PortableRoomV1Export {
+                    id: room.id,
+                    name: room.name.clone(),
+                })
+                .collect(),
         }
-        if self.version != PORTABLE_CONFIG_VERSION {
-            return Err(format!(
-                "Unsupported Somaris configuration version {}; this service supports version {}",
-                self.version, PORTABLE_CONFIG_VERSION
-            ));
-        }
-        Ok(())
     }
 
     pub fn apply_saved_settings(
@@ -101,7 +253,6 @@ impl PortableConfig {
         document: &SettingsDocument,
         environment: &HashMap<String, String>,
     ) -> Result<SettingsImport, String> {
-        self.validate_header()?;
         let mut candidate = document.clone();
         let mut skipped = Vec::new();
         macro_rules! apply_if_unmanaged {
@@ -139,9 +290,13 @@ impl PortableConfig {
 mod tests {
     use std::collections::HashMap;
 
-    use serde_json::json;
+    use serde_json::{Value, json};
 
-    use crate::{portable_config::PortableConfig, settings::SettingsDocument};
+    use crate::{
+        portable_config::PortableConfig,
+        rooms::{RoomColor, RoomIcon},
+        settings::SettingsDocument,
+    };
 
     #[test]
     fn export_contains_only_saved_allowlisted_settings_and_room_records() {
@@ -156,6 +311,7 @@ mod tests {
         .unwrap();
         let config = PortableConfig::from_saved(&document, &HashMap::new(), Vec::new());
         let value = serde_json::to_value(config).unwrap();
+        assert_eq!(value["version"], 2);
         assert_eq!(value["settings"]["simulator_enabled"], false);
         assert_eq!(value["settings"]["log_level"], "debug");
         assert!(value["settings"].get("allowed_origins").is_none());
@@ -191,14 +347,14 @@ mod tests {
             json!({"format":"somaris-config","version":1,"settings":{"allowed_origins":["http://10.0.0.1"]}}),
             json!({"format":"somaris-config","version":1,"rooms":[{"id":"c7c1972a-9eb8-4bd5-b0bd-21feac1d8255","name":"Office","ip_address":"10.0.0.2"}]}),
         ] {
-            assert!(serde_json::from_value::<PortableConfig>(value).is_err());
+            assert!(PortableConfig::parse(value).is_err());
             assert!(baseline.is_empty());
         }
     }
 
     #[test]
     fn import_skips_destination_environment_values_and_validates_all_saved_values() {
-        let config: PortableConfig = serde_json::from_value(json!({
+        let config = PortableConfig::parse(json!({
             "format":"somaris-config",
             "version":1,
             "settings":{"simulator_enabled":false,"queue_max_outstanding":2000}
@@ -210,7 +366,7 @@ mod tests {
             .unwrap_err();
         assert!(result.contains("queue_max_outstanding"));
 
-        let valid: PortableConfig = serde_json::from_value(json!({
+        let valid = PortableConfig::parse(json!({
             "format":"somaris-config",
             "version":1,
             "settings":{"simulator_enabled":false,"queue_max_outstanding":200}
@@ -225,5 +381,104 @@ mod tests {
         );
         assert_eq!(imported.candidate.simulator_enabled, None);
         assert_eq!(imported.candidate.queue_max_outstanding, Some(200));
+    }
+
+    #[test]
+    fn v1_and_v2_schemas_normalize_and_keep_their_schema_specific_fields() {
+        let v1 = PortableConfig::parse(json!({
+            "format":"somaris-config",
+            "version":1,
+            "settings":{"log_level":"warn"},
+            "rooms":[{"id":"c7c1972a-9eb8-4bd5-b0bd-21feac1d8255","name":"Office"}]
+        }))
+        .unwrap();
+        assert_eq!(v1.source_version(), 1);
+        assert_eq!(v1.version, 2);
+        assert!(v1.ui.is_none());
+        assert_eq!(v1.rooms[0].name, "Office");
+
+        let v2 = PortableConfig::parse(json!({
+            "format":"somaris-config",
+            "version":2,
+            "ui":{"theme":"high_contrast","display_mode":"panel"},
+            "rooms":[{"id":"c7c1972a-9eb8-4bd5-b0bd-21feac1d8255","name":"Office","presentation":{"display_order":4,"color":"blue","icon":"home"}}]
+        }))
+        .unwrap();
+        assert_eq!(v2.source_version(), 2);
+        assert_eq!(
+            v2.ui.as_ref().unwrap().theme,
+            Some(crate::portable_config::PortableTheme::HighContrast)
+        );
+        assert_eq!(
+            v2.ui.as_ref().unwrap().display_mode,
+            Some(crate::portable_config::PortableDisplayMode::Panel)
+        );
+        assert_eq!(v2.rooms[0].presentation.display_order, Some(4));
+        assert_eq!(v2.rooms[0].presentation.color, Some(RoomColor::Blue));
+        assert_eq!(v2.rooms[0].presentation.icon, Some(RoomIcon::Home));
+        let v1_export = serde_json::to_value(v2.as_v1_export()).unwrap();
+        assert!(v1_export["rooms"][0].get("presentation").is_none());
+        assert!(PortableConfig::parse(json!({
+            "format":"somaris-config","version":1,
+            "rooms":[{"id":"c7c1972a-9eb8-4bd5-b0bd-21feac1d8255","name":"Office","presentation":{"color":"blue"}}]
+        })).is_err());
+    }
+
+    #[test]
+    fn golden_config_fixtures_cover_v1_v2_and_invalid_room_metadata() {
+        let v1_minimal: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/portable-config/v1-minimal.json"
+        ))
+        .unwrap();
+        let v1_populated: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/portable-config/v1-populated.json"
+        ))
+        .unwrap();
+        let v2_example: Value =
+            serde_json::from_str(include_str!("../examples/portable-config-v2.json")).unwrap();
+        let invalid_room_metadata: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/portable-config/v2-invalid-room-field.json"
+        ))
+        .unwrap();
+
+        assert_eq!(
+            PortableConfig::parse(v1_minimal).unwrap().source_version(),
+            1
+        );
+        let populated_v1 = PortableConfig::parse(v1_populated).unwrap();
+        assert_eq!(populated_v1.source_version(), 1);
+        assert_eq!(populated_v1.rooms[0].name, "Office");
+        let populated_v2 = PortableConfig::parse(v2_example).unwrap();
+        assert_eq!(populated_v2.source_version(), 2);
+        assert_eq!(populated_v2.rooms.len(), 2);
+        assert_eq!(populated_v2.rooms[0].presentation.display_order, Some(0));
+        assert!(PortableConfig::parse(invalid_room_metadata).is_err());
+    }
+
+    #[test]
+    fn unsupported_schema_versions_name_the_supported_versions() {
+        let error = PortableConfig::parse(json!({
+            "format":"somaris-config",
+            "version":3,
+            "settings":{"future_setting":true}
+        }))
+        .unwrap_err();
+        assert!(error.contains("schema version 3"));
+        assert!(error.contains("versions 1 and 2"));
+    }
+
+    #[test]
+    fn schema_versions_remain_strict_and_validate_ui_enums() {
+        for value in [
+            json!({"format":"somaris-config","version":1,"ui":{"theme":"dark"}}),
+            json!({"format":"somaris-config","version":2,"ui":{"theme":"ultraviolet"}}),
+            json!({"format":"somaris-config","version":2,"ui":{"theme":"dark","future":true}}),
+            json!({"format":"somaris-config","version":2,"future":true}),
+            json!({"format":"somaris-config","version":2,"rooms":[{"id":"c7c1972a-9eb8-4bd5-b0bd-21feac1d8255","name":"Office","presentation":{"color":"chartreuse"}}]}),
+            json!({"format":"somaris-config","version":2,"rooms":[{"id":"c7c1972a-9eb8-4bd5-b0bd-21feac1d8255","name":"Office","presentation":{"display_order":65536}}]}),
+            json!({"format":"somaris-config","version":2,"rooms":[{"id":"c7c1972a-9eb8-4bd5-b0bd-21feac1d8255","name":"Office","presentation":{"future":true}}]}),
+        ] {
+            assert!(PortableConfig::parse(value).is_err());
+        }
     }
 }

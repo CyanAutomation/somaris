@@ -60,11 +60,18 @@ export interface RoomSummary {
   id?: string;
   name: string;
   blind_count: number;
+  presentation?: RoomPresentation;
+}
+
+export interface RoomPresentation {
+  display_order?: number;
+  color?: 'slate'|'blue'|'green'|'amber'|'rose'|'violet';
+  icon?: 'home'|'rooms'|'activity'|'service'|'display';
 }
 
 export interface PortableConfiguration {
   format: 'somaris-config';
-  version: 1;
+  version: number;
   settings: {
     simulator_enabled?: boolean;
     log_level?: string;
@@ -76,15 +83,24 @@ export interface PortableConfiguration {
     adapter_scan_window_ms?: number;
     queue_wait_timeout_seconds?: number;
   };
-  rooms: Array<{id:string;name:string}>;
+  rooms: Array<{id:string;name:string;presentation?:RoomPresentation}>;
+  ui?: {
+    theme?: 'auto'|'dark'|'light'|'high_contrast';
+    display_mode?: DisplayPreference;
+  };
 }
 
 export interface PortableConfigPreview {
+  source_schema_version?:number;
+  configuration_sha256?:string;
   setting_changes: Array<{key:string;current:unknown;imported:unknown;requires_restart:boolean}>;
-  rooms_added: Array<{id:string;name:string}>;
+  rooms_added: Array<{id:string;name:string;presentation?:RoomPresentation}>;
   rooms_renamed: Array<{id:string;current_name:string;imported_name:string}>;
+  rooms_presentation_changed?:Array<{id:string;name:string;changes:Array<{key:string;current:unknown;imported:unknown}>}>;
   skipped_environment_settings: string[];
   pending_restart: string[];
+  ui_preferences?:PortableConfiguration['ui'];
+  ui_changes?:Array<{key:string;current:string;imported:string}>;
 }
 
 export interface Observation {

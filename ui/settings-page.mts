@@ -30,6 +30,7 @@ export function renderSettingsPage({
   setupChecks,
   portableConfigPreview = null,
   portableConfigFileName = null,
+  portableConfigSourceUrl = '',
   portableConfigError = null,
   portableConfigPreviewPending = false,
   portableConfigCanApply = false,
@@ -49,6 +50,7 @@ export function renderSettingsPage({
   setupChecks: SetupChecks | null;
   portableConfigPreview?:PortableConfigPreview|null;
   portableConfigFileName?:string|null;
+  portableConfigSourceUrl?:string;
   portableConfigError?:string|null;
   portableConfigPreviewPending?:boolean;
   portableConfigCanApply?:boolean;
@@ -82,7 +84,7 @@ export function renderSettingsPage({
   const settingsMarkup = serverSettingsError
     ? `<section id="settings-service" class="panel settings-service-config"><h2>${demoMode?'Self-hosted service settings':'Service configuration'}</h2>${demoMode?'<p class="notice">Unavailable in the hosted demo. These service settings require a self-hosted Somaris service.</p>':''}<p class="message warn" role="alert">${escapeHtml(serverSettingsError)}</p></section>`
     : serverSettings
-      ? renderServiceSettings(serverSettings, demoMode, adminAuth, adminAuthError, portableConfigPreview, portableConfigFileName, portableConfigError, portableConfigPreviewPending, portableConfigCanApply, portableConfigImporting)
+      ? renderServiceSettings(serverSettings, demoMode, adminAuth, adminAuthError, portableConfigPreview, portableConfigFileName, portableConfigSourceUrl, portableConfigError, portableConfigPreviewPending, portableConfigCanApply, portableConfigImporting)
       : `<section id="settings-service" class="panel settings-service-config"><h2>${demoMode?'Self-hosted service settings':'Service configuration'}</h2>${demoMode?'<p class="notice">Unavailable in the hosted demo. These settings are available with a self-hosted Somaris service.</p>':''}<p class="subtle" role="status">Loading service settings…</p></section>`;
   const sectionNavigation=renderSectionNavigation({
     label:'Settings sections',
@@ -104,6 +106,7 @@ function renderServiceSettings(
   adminAuthError: string | null,
   portableConfigPreview:PortableConfigPreview|null,
   portableConfigFileName:string|null,
+  portableConfigSourceUrl:string,
   portableConfigError:string|null,
   portableConfigPreviewPending:boolean,
   portableConfigCanApply:boolean,
@@ -143,6 +146,7 @@ function renderServiceSettings(
     ? `<p class="notice">Self-hosted service settings are unavailable in the hosted demo. Values below are reference only and cannot be changed here.</p><div class="settings-rows">${rows.slice(0,5).map(renderRow).join('')}</div><h3>Advanced</h3><div class="settings-rows settings-advanced">${rows.slice(5).map(renderRow).join('')}</div>`
     : `${authPanel}${saveForm}${authenticated?renderPortableConfigImport({
       fileName:portableConfigFileName,
+      sourceUrl:portableConfigSourceUrl,
       preview:portableConfigPreview,
       error:portableConfigError,
       previewPending:portableConfigPreviewPending,

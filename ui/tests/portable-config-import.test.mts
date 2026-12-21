@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {PortableConfigImportSession} from '../portable-config-import.mjs';
+import {PortableConfigImportSession, createGitHubRawConfigSource} from '../portable-config-import.mjs';
 import type {PortableConfigPreview, PortableConfiguration} from '../types.mjs';
 import type {PortableConfigImportFile} from '../portable-config-import.mjs';
 
@@ -106,4 +106,69 @@ test('an old preview error cannot override the newer file state',async()=>{
  assert.equal(await firstAttempt,'stale');
  assert.equal(session.snapshot.error,null);
  assert.equal(session.snapshot.canApply,false);
+});
+
+test('a version 2 file is previewed and its exact parsed configuration is retained for apply',async()=>{
+ const session=new PortableConfigImportSession();
+ const configuration={
+  format:'somaris-config',version:2,settings:{log_level:'debug'},rooms:[],
+  ui:{theme:'dark',display_mode:'panel'},
+ } as const;
+ session.selectFile(file('somaris-config-v2.json',configuration as unknown as PortableConfiguration));
+ assert.equal(await session.preview(
+  async()=>'etag-v2',
+  async imported=>({data:previewFor('debug'),etag:'etag-v2-preview'}),
+  error=>String(error),
+ ),'ready');
+ assert.deepEqual(session.currentApply()?.configuration,configuration);
+});
+
+test('GitHub raw source accepts only public raw HTTPS URLs and fetches without credentials or redirects',async()=>{
+ let receivedUrl='';
+ let receivedOptions:RequestInit|undefined;
+ const source=createGitHubRawConfigSource(
+  'https://raw.githubusercontent.com/example/somaris-config/0123456789abcdef/config.json',
+  async(input,init)=>{
+   receivedUrl=String(input);
+   receivedOptions=init;
+   return new Response('{"format":"somaris-config","version":2}',{
+    status:200,headers:{'Content-Type':'text/plain','Content-Length':'42'},
+   });
+  },
+ );
+ assert.equal(source.name,'https://raw.githubusercontent.com/example/somaris-config/0123456789abcdef/config.json');
+ assert.equal(await source.text(),'{"format":"somaris-config","version":2}');
+ assert.equal(receivedUrl,source.name);
+ assert.equal(receivedOptions?.mode,'cors');
+ assert.equal(receivedOptions?.credentials,'omit');
+ assert.equal(receivedOptions?.redirect,'error');
+ assert.equal(receivedOptions?.referrerPolicy,'no-referrer');
+});
+
+test('GitHub raw source rejects local, insecure, credentialed, and query-bearing URLs before fetching',()=>{
+ for(const url of [
+  'http://raw.githubusercontent.com/example/repo/main/config.json',
+  'https://github.com/example/repo/blob/main/config.json',
+  'https://user@raw.githubusercontent.com/example/repo/main/config.json',
+  'https://raw.githubusercontent.com/example/repo/main/config.json?token=secret',
+  'https://raw.githubusercontent.com.example.invalid/example/repo/main/config.json',
+ ]){
+  assert.throws(()=>createGitHubRawConfigSource(url,async()=>new Response('{}')));
+ }
+});
+
+test('GitHub raw source enforces the response size bound',async()=>{
+ const source=createGitHubRawConfigSource(
+  'https://raw.githubusercontent.com/example/repo/main/config.json',
+  async()=>new Response('x'.repeat(1_048_577),{status:200}),
+ );
+ await assert.rejects(source.text(),/exceeds 1 MiB/i);
+});
+
+test('GitHub raw source rejects an HTML response before parsing it as configuration',async()=>{
+ const source=createGitHubRawConfigSource(
+  'https://raw.githubusercontent.com/example/repo/main/config.json',
+  async()=>new Response('<html>Not found</html>',{headers:{'content-type':'text/html; charset=utf-8'}}),
+ );
+ await assert.rejects(source.text(),/did not return a JSON or plain-text file/i);
 });

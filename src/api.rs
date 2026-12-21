@@ -26,8 +26,11 @@ use crate::{
         BlindCommand, BlindDriver, BlindMotion, BlindObservation, DeviceCapabilities,
         DriverFailure, DriverFailureKind, DriverRegistry, StateChange, StateChangePublisher,
     },
-    portable_config::PortableConfig,
-    rooms::{Room, RoomDirectory, RoomError, RoomId, validate_room_name},
+    portable_config::{
+        PORTABLE_CONFIG_SUPPORTED_IMPORT_VERSIONS, PORTABLE_CONFIG_VERSION, PortableConfig,
+        PortableUiPreferences,
+    },
+    rooms::{Room, RoomDirectory, RoomError, RoomId, RoomPresentation, validate_room_name},
     settings::{self, SettingsDocument},
 };
 use axum::{
@@ -2191,6 +2194,10 @@ pub fn router(state: AppState) -> Router {
             get(export_portable_config).options(preflight),
         )
         .route(
+            "/api/control/v1/config/capabilities",
+            get(portable_config_capabilities).options(preflight),
+        )
+        .route(
             "/api/control/v1/config/preview",
             post(preview_portable_config).options(preflight),
         )
@@ -3844,6 +3851,8 @@ struct RoomSummary {
     id: RoomId,
     name: String,
     blind_count: u64,
+    #[serde(skip_serializing_if = "RoomPresentation::is_empty")]
+    presentation: RoomPresentation,
 }
 
 #[derive(Debug, Serialize)]
@@ -4148,6 +4157,19 @@ fn parse_json<T: DeserializeOwned>(
             )))
         }
     }
+}
+
+fn parse_portable_config_json(
+    payload: Result<Json<Value>, JsonRejection>,
+) -> Result<PortableConfig, Box<Response>> {
+    let value = parse_json(payload)?;
+    PortableConfig::parse(value).map_err(|message| {
+        Box::new(error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_portable_config",
+            &message,
+        ))
+    })
 }
 
 fn conditional_json<T: Serialize, R: Serialize>(
@@ -5595,6 +5617,7 @@ async fn remove_room(
                     id: removed.id,
                     name: removed.name,
                     blind_count: unassigned_count,
+                    presentation: removed.presentation,
                 },
                 updated_count: unassigned_count,
                 unassigned_count,
@@ -5639,6 +5662,7 @@ fn room_summary(room: &Room, enrollments: &HashMap<String, Enrollment>) -> RoomS
             .values()
             .filter(|enrollment| enrollment.room_id == Some(room.id))
             .count() as u64,
+        presentation: room.presentation.clone(),
     }
 }
 
@@ -6858,11 +6882,30 @@ async fn get_settings(State(state): State<AppState>, headers: HeaderMap) -> Resp
 
 #[derive(Debug, Clone, Serialize)]
 struct PortableConfigPreview {
+    source_schema_version: u32,
+    configuration_sha256: String,
     setting_changes: Vec<PortableSettingChange>,
     rooms_added: Vec<Room>,
     rooms_renamed: Vec<PortableRoomRename>,
+    rooms_presentation_changed: Vec<PortableRoomPresentationChange>,
     skipped_environment_settings: Vec<String>,
     pending_restart: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ui_preferences: Option<PortableUiPreferences>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct PortableRoomPresentationChange {
+    id: RoomId,
+    name: String,
+    changes: Vec<PortableRoomPresentationFieldChange>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct PortableRoomPresentationFieldChange {
+    key: String,
+    current: Value,
+    imported: Value,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -6888,6 +6931,19 @@ struct PreparedPortableImport {
 }
 
 const MAX_PORTABLE_IMPORT_STAGE_ATTEMPTS: usize = 3;
+
+#[derive(Debug, Deserialize)]
+struct PortableConfigExportQuery {
+    #[serde(default)]
+    version: Option<u32>,
+}
+
+#[derive(Serialize)]
+struct PortableConfigCapabilities {
+    export_version: u32,
+    supported_import_versions: &'static [u32],
+    features: Vec<&'static str>,
+}
 
 enum PortableImportError {
     Invalid(String),
@@ -6949,7 +7005,11 @@ fn record_portable_import_activity(inner: &mut Inner, preview: &PortableConfigPr
     }
 }
 
-async fn export_portable_config(RequestState(state): RequestState, headers: HeaderMap) -> Response {
+async fn export_portable_config(
+    RequestState(state): RequestState,
+    headers: HeaderMap,
+    Query(query): Query<PortableConfigExportQuery>,
+) -> Response {
     if state.demo_mode {
         return error_response(
             StatusCode::NOT_FOUND,
@@ -6968,19 +7028,63 @@ async fn export_portable_config(RequestState(state): RequestState, headers: Head
     let inner = state.inner.lock().await;
     let config =
         PortableConfig::from_saved(&document, &state.settings_environment, inner.rooms.list());
-    portable_config_json(config.clone(), settings_etag(&config))
+    let etag = settings_etag(&config);
+    match query.version.unwrap_or(PORTABLE_CONFIG_VERSION) {
+        1 => portable_config_json(config.as_v1_export(), etag),
+        PORTABLE_CONFIG_VERSION => portable_config_json(config, etag),
+        version => error_response(
+            StatusCode::BAD_REQUEST,
+            "unsupported_config_export_version",
+            &format!(
+                "Cannot export schema version {version}; this service exports versions 1 and {PORTABLE_CONFIG_VERSION}."
+            ),
+        ),
+    }
+}
+
+async fn portable_config_capabilities(
+    RequestState(state): RequestState,
+    headers: HeaderMap,
+) -> Response {
+    if state.demo_mode {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "config_unavailable",
+            "Portable configuration is unavailable in demo mode.",
+        );
+    }
+    if !is_admin_authenticated(&state, &headers).await {
+        return error_response(
+            StatusCode::UNAUTHORIZED,
+            "admin_auth_required",
+            "Sign in as the Somaris administrator to view configuration capabilities.",
+        );
+    }
+    let mut response = Json(envelope(
+        PortableConfigCapabilities {
+            export_version: PORTABLE_CONFIG_VERSION,
+            supported_import_versions: PORTABLE_CONFIG_SUPPORTED_IMPORT_VERSIONS,
+            features: vec!["browser_ui_preferences", "room_presentation"],
+        },
+        None,
+    ))
+    .into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 async fn preview_portable_config(
     RequestState(state): RequestState,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
-    payload: Result<Json<PortableConfig>, JsonRejection>,
+    payload: Result<Json<Value>, JsonRejection>,
 ) -> Response {
     if let Some(response) = authorize_portable_config_mutation(&state, &headers, &uri).await {
         return response;
     }
-    let config = match parse_json(payload) {
+    let config = match parse_portable_config_json(payload) {
         Ok(config) => config,
         Err(response) => return *response,
     };
@@ -7013,12 +7117,12 @@ async fn import_portable_config(
     RequestState(state): RequestState,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
-    payload: Result<Json<PortableConfig>, JsonRejection>,
+    payload: Result<Json<Value>, JsonRejection>,
 ) -> Response {
     if let Some(response) = authorize_portable_config_mutation(&state, &headers, &uri).await {
         return response;
     }
-    let config = match parse_json(payload) {
+    let config = match parse_portable_config_json(payload) {
         Ok(config) => config,
         Err(response) => return *response,
     };
@@ -7312,27 +7416,79 @@ fn prepare_portable_import(
         .collect::<Vec<_>>();
     let mut rooms_added = Vec::new();
     let mut rooms_renamed = Vec::new();
+    let mut rooms_presentation_changed = Vec::new();
     for imported in &config.rooms {
         match current_rooms.get(imported.id) {
             None => rooms_added.push(imported.clone()),
-            Some(current) if current.name != imported.name => {
-                rooms_renamed.push(PortableRoomRename {
-                    id: imported.id,
-                    current_name: current.name.clone(),
-                    imported_name: imported.name.clone(),
-                })
+            Some(current) => {
+                if current.name != imported.name {
+                    rooms_renamed.push(PortableRoomRename {
+                        id: imported.id,
+                        current_name: current.name.clone(),
+                        imported_name: imported.name.clone(),
+                    });
+                }
+                let mut changes = Vec::new();
+                let merged_presentation = &rooms
+                    .get(imported.id)
+                    .expect("room exists after merge")
+                    .presentation;
+                for (key, current, imported) in [
+                    (
+                        "display_order",
+                        serde_json::to_value(current.presentation.display_order)
+                            .unwrap_or(Value::Null),
+                        serde_json::to_value(merged_presentation.display_order)
+                            .unwrap_or(Value::Null),
+                    ),
+                    (
+                        "color",
+                        serde_json::to_value(current.presentation.color).unwrap_or(Value::Null),
+                        serde_json::to_value(merged_presentation.color).unwrap_or(Value::Null),
+                    ),
+                    (
+                        "icon",
+                        serde_json::to_value(current.presentation.icon).unwrap_or(Value::Null),
+                        serde_json::to_value(merged_presentation.icon).unwrap_or(Value::Null),
+                    ),
+                ] {
+                    if imported != current {
+                        changes.push(PortableRoomPresentationFieldChange {
+                            key: key.to_owned(),
+                            current,
+                            imported,
+                        });
+                    }
+                }
+                if !changes.is_empty() {
+                    rooms_presentation_changed.push(PortableRoomPresentationChange {
+                        id: imported.id,
+                        name: rooms
+                            .get(imported.id)
+                            .expect("room exists after merge")
+                            .name
+                            .clone(),
+                        changes,
+                    });
+                }
             }
-            Some(_) => {}
         }
     }
     rooms_added.sort_by(|left, right| left.name.cmp(&right.name));
     rooms_renamed.sort_by(|left, right| left.current_name.cmp(&right.current_name));
+    rooms_presentation_changed.sort_by(|left, right| left.name.cmp(&right.name));
     let preview = PortableConfigPreview {
+        source_schema_version: config.source_version(),
+        configuration_sha256: hex::encode(Sha256::digest(
+            serde_json::to_vec(config).unwrap_or_default(),
+        )),
         setting_changes,
         rooms_added,
         rooms_renamed,
+        rooms_presentation_changed,
         skipped_environment_settings: settings_import.skipped_environment_settings,
         pending_restart: settings.pending_restart.clone(),
+        ui_preferences: config.ui.clone(),
     };
     Ok(PreparedPortableImport {
         document: settings_import.candidate,
@@ -11059,6 +11215,7 @@ mod security_hardening_tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
+        assert_eq!(export["data"]["version"], 2);
         assert!(export["data"]["settings"].get("allowed_origins").is_none());
         assert!(
             export["data"]["settings"]
@@ -11069,23 +11226,72 @@ mod security_hardening_tests {
         assert!(export.to_string().find("private-name").is_none());
         let etag = export_headers[header::ETAG].to_str().unwrap();
 
+        let (status, _, legacy_export) = call_json(
+            &app,
+            axum::http::Method::GET,
+            "/api/control/v1/config/export?version=1",
+            &headers,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(legacy_export["data"]["version"], 1);
+        assert!(legacy_export["data"].get("ui").is_none());
+
+        let (status, _, capabilities) = call_json(
+            &app,
+            axum::http::Method::GET,
+            "/api/control/v1/config/capabilities",
+            &headers,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(capabilities["data"]["export_version"], 2);
+        assert_eq!(
+            capabilities["data"]["supported_import_versions"],
+            serde_json::json!([1, 2])
+        );
+        assert_eq!(
+            capabilities["data"]["features"],
+            serde_json::json!(["browser_ui_preferences", "room_presentation"])
+        );
+
         let added_room_id = RoomId::new();
-        let portable = serde_json::json!({
+        let portable_v1 = serde_json::json!({
             "format":"somaris-config",
             "version":1,
+            "settings":{"log_level":"warn"},
+            "rooms":[]
+        });
+        let mut preview_headers = headers.clone();
+        preview_headers.push(("if-match", etag));
+        let (status, _, preview_v1) = call_json(
+            &app,
+            axum::http::Method::POST,
+            "/api/control/v1/config/preview",
+            &preview_headers,
+            Some(portable_v1),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{preview_v1}");
+        assert_eq!(preview_v1["data"]["source_schema_version"], 1);
+
+        let portable = serde_json::json!({
+            "format":"somaris-config",
+            "version":2,
             "settings":{
                 "simulator_enabled":false,
                 "queue_max_outstanding":20,
                 "queue_max_queued_per_device":10,
                 "adapter_concurrency":2
             },
+            "ui":{"theme":"dark","display_mode":"panel"},
             "rooms":[
-                {"id":assigned_room.id,"name":"Family Room"},
+                {"id":assigned_room.id,"name":"Family Room","presentation":{"display_order":3,"color":"blue","icon":"home"}},
                 {"id":added_room_id,"name":"Study"}
             ]
         });
-        let mut preview_headers = headers.clone();
-        preview_headers.push(("if-match", etag));
         let (status, _, preview) = call_json(
             &app,
             axum::http::Method::POST,
@@ -11095,7 +11301,24 @@ mod security_hardening_tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{preview}");
+        assert_eq!(preview["data"]["source_schema_version"], 2);
+        assert_eq!(preview["data"]["ui_preferences"]["theme"], "dark");
+        assert_eq!(
+            preview["data"]["configuration_sha256"]
+                .as_str()
+                .unwrap()
+                .len(),
+            64
+        );
         assert_eq!(preview["data"]["rooms_added"][0]["name"], "Study");
+        assert_eq!(
+            preview["data"]["rooms_presentation_changed"][0]["name"],
+            "Family Room"
+        );
+        assert_eq!(
+            preview["data"]["rooms_presentation_changed"][0]["changes"][0]["key"],
+            "display_order"
+        );
         assert_eq!(
             preview["data"]["rooms_renamed"][0]["imported_name"],
             "Family Room"
@@ -11121,6 +11344,10 @@ mod security_hardening_tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{imported}");
+        assert_eq!(
+            imported["data"]["rooms_presentation_changed"][0]["name"],
+            "Family Room"
+        );
         let document = state.settings_document.read().await;
         assert_eq!(document.queue_max_outstanding, Some(20));
         assert_eq!(document.simulator_enabled, Some(false));
@@ -11135,12 +11362,37 @@ mod security_hardening_tests {
             inner.enrollments[&enrollment_id].room_id,
             Some(assigned_room.id)
         );
+        assert_eq!(
+            inner
+                .rooms
+                .get(assigned_room.id)
+                .unwrap()
+                .presentation
+                .color,
+            Some(crate::rooms::RoomColor::Blue)
+        );
         assert!(inner.rooms.get(added_room_id).is_some());
         assert!(
             inner.commands.is_empty(),
             "configuration import must never queue a blind command"
         );
         drop(inner);
+
+        let (status, _, compatibility_export) = call_json(
+            &app,
+            axum::http::Method::GET,
+            "/api/control/v1/config/export?version=1",
+            &headers,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{compatibility_export}");
+        assert_eq!(compatibility_export["data"]["version"], 1);
+        assert!(
+            compatibility_export["data"]["rooms"][0]
+                .get("presentation")
+                .is_none()
+        );
 
         let (status, _, stale) = call_json(
             &app,
@@ -11152,6 +11404,75 @@ mod security_hardening_tests {
         .await;
         assert_eq!(status, StatusCode::PRECONDITION_FAILED);
         assert_eq!(stale["error"]["code"], "settings_changed");
+
+        let (status, _, unsupported) = call_json(
+            &app,
+            axum::http::Method::POST,
+            "/api/control/v1/config/preview",
+            &preview_headers,
+            Some(serde_json::json!({"format":"somaris-config","version":3})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(unsupported["error"]["code"], "invalid_portable_config");
+        assert!(
+            unsupported["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("versions 1 and 2")
+        );
+
+        let (status, current_export_headers, _) = call_json(
+            &app,
+            axum::http::Method::GET,
+            "/api/control/v1/config/export",
+            &headers,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let current_etag = current_export_headers[header::ETAG].to_str().unwrap();
+        let mut v1_headers = headers.clone();
+        v1_headers.push(("if-match", current_etag));
+        let v1_round_trip = serde_json::json!({
+            "format":"somaris-config",
+            "version":1,
+            "rooms":[{"id":assigned_room.id,"name":"Family Room"}]
+        });
+        let (status, _, v1_preview) = call_json(
+            &app,
+            axum::http::Method::POST,
+            "/api/control/v1/config/preview",
+            &v1_headers,
+            Some(v1_round_trip.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{v1_preview}");
+        assert!(
+            v1_preview["data"]["rooms_presentation_changed"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        let (status, _, _) = call_json(
+            &app,
+            axum::http::Method::POST,
+            "/api/control/v1/config/import",
+            &v1_headers,
+            Some(v1_round_trip),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let inner = state.inner.lock().await;
+        assert_eq!(
+            inner
+                .rooms
+                .get(assigned_room.id)
+                .unwrap()
+                .presentation
+                .color,
+            Some(crate::rooms::RoomColor::Blue)
+        );
     }
 
     #[tokio::test]

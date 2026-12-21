@@ -263,24 +263,41 @@ export function renderPortableConfigPreview(preview) {
         return `<li><strong>${escapeHtml(label)}</strong><span>${escapeHtml(current)} → ${escapeHtml(imported)}</span>${change.requires_restart ? '<span class="message warn">Restart required</span>' : ''}</li>`;
     }).join('');
     const roomChanges = [
-        ...preview.rooms_added.map(room => `Added room · ${room.name}`),
+        ...preview.rooms_added.map(room => {
+            const details = room.presentation ? Object.entries(room.presentation).map(([key, value]) => `${key.replaceAll('_', ' ')}: ${portablePreviewValue(value)}`).join(', ') : '';
+            return `Added room · ${room.name}${details ? ` · ${details}` : ''}`;
+        }),
         ...preview.rooms_renamed.map(room => `Renamed room · ${room.current_name} → ${room.imported_name}`),
+        ...(preview.rooms_presentation_changed || []).map(room => {
+            const details = room.changes.map(change => `${change.key.replaceAll('_', ' ')}: ${portablePreviewValue(change.current)} → ${portablePreviewValue(change.imported)}`).join(', ');
+            return `Updated room appearance · ${room.name}${details ? ` · ${details}` : ''}`;
+        }),
     ];
-    const changesMarkup = settingChanges || roomChanges.length
-        ? `<ul class="portable-config-preview__changes">${settingChanges}${roomChanges.map(change => `<li>${escapeHtml(change)}</li>`).join('')}</ul>`
+    const uiChanges = (preview.ui_changes || []).map(change => `<li><strong>${escapeHtml(change.key.replaceAll('_', ' '))}</strong><span>${escapeHtml(change.current)} → ${escapeHtml(change.imported)}</span><span>Saved on this device</span></li>`).join('');
+    const changesMarkup = settingChanges || roomChanges.length || uiChanges
+        ? `<ul class="portable-config-preview__changes">${settingChanges}${roomChanges.map(change => `<li>${escapeHtml(change)}</li>`).join('')}${uiChanges}</ul>`
         : '<p class="subtle">No changes detected.</p>';
     const skipped = preview.skipped_environment_settings.length
         ? `<p class="notice">${preview.skipped_environment_settings.map(key => `${escapeHtml(key.replaceAll('_', ' '))} is managed by this service's environment and will be left unchanged.`).join(' ')}</p>` : '';
     const restart = preview.pending_restart.length
         ? `<p class="message warn">Restart required to apply: ${escapeHtml(preview.pending_restart.join(', '))}.</p>` : '';
-    return `<section class="portable-config-preview" aria-label="Configuration import preview"><h3>Changes to apply</h3>${changesMarkup}${skipped}${restart}</section>`;
+    const schema = preview.source_schema_version ? `<p class="subtle">Schema version ${preview.source_schema_version}${preview.configuration_sha256 ? ` · SHA-256 ${escapeHtml(preview.configuration_sha256)}` : ''}</p>` : '';
+    return `<section class="portable-config-preview" aria-label="Configuration import preview"><h3>Changes to apply</h3>${schema}<p class="subtle">Import merges settings and rooms. Omitted values stay as they are.</p>${changesMarkup}${skipped}${restart}</section>`;
 }
-export function renderPortableConfigImport({ fileName, preview, error, previewPending = false, canApply = false, applying = false }) {
+function portablePreviewValue(value) {
+    if (value === null)
+        return 'not set';
+    return typeof value === 'string' ? value : JSON.stringify(value) ?? String(value);
+}
+export function renderPortableConfigImport({ fileName, sourceUrl = '', preview, error, previewPending = false, canApply = false, applying = false }) {
     const field = renderFileField({
         id: 'portable-config-file', label: 'Configuration file', accept: '.json,application/json',
         dataAttribute: 'data-config-import-file', hint: 'Choose a Somaris JSON configuration to preview.', disabled: applying,
     });
-    const selected = fileName ? `<p class="subtle">Selected: ${escapeHtml(fileName)}</p>` : '';
+    const remoteField = `<label class="field" for="portable-config-url"><span>GitHub raw configuration URL</span><input id="portable-config-url" name="configuration_url" type="url" value="${escapeHtml(sourceUrl)}" autocomplete="url" autocorrect="off" autocapitalize="none" spellcheck="false" data-config-import-url aria-describedby="portable-config-url-hint"${applying ? ' disabled' : ''}><span class="field-hint" id="portable-config-url-hint">Use a public HTTPS raw.githubusercontent.com file URL. A commit-pinned URL is repeatable.</span></label>`;
+    const selected = fileName
+        ? `<p class="subtle" data-config-selected>Selected: ${escapeHtml(fileName)}</p>`
+        : '<p class="subtle" data-config-selected hidden></p>';
     const currentPreview = canApply && preview ? preview : null;
     const previewMarkup = currentPreview
         ? `<p class="subtle" data-config-preview-ready>Preview ready for ${escapeHtml(fileName || 'the selected file')}. Review changes before applying.</p>${renderPortableConfigPreview(currentPreview)}`
@@ -295,7 +312,8 @@ export function renderPortableConfigImport({ fileName, preview, error, previewPe
         action: 'config-import', dataAttribute: 'data-config-import', disabled: !canApply || applying,
     });
     const exportAction = renderButton({ label: 'Export configuration', action: 'config-export', dataAttribute: 'data-config-export', variant: 'secondary' });
-    return `<section class="portable-config-tools" aria-labelledby="portable-config-heading"><h3 id="portable-config-heading">Portable configuration</h3><p class="subtle">Export saved preferences and room names. Environment-controlled settings, demo mode, browser origins, device addresses, and account details are not included.</p><div class="portable-config-tools__actions">${exportAction}</div><form data-portable-config-import novalidate>${field}<div class="portable-config-tools__actions">${previewAction}</div></form>${selected}${errorMarkup}${previewMarkup}<div class="portable-config-tools__actions">${applyAction}</div></section>`;
+    const exportVersion = `<label class="field" for="portable-config-export-version"><span>Export compatibility</span><select id="portable-config-export-version" name="export_version" data-config-export-version><option value="2" selected>Current schema (v2)</option><option value="1">Older Somaris (v1, omits room and browser appearance)</option></select></label>`;
+    return `<section class="portable-config-tools" aria-labelledby="portable-config-heading"><h3 id="portable-config-heading">Portable configuration</h3><p class="subtle">Export allowlisted service preferences and room names. V2 can include room display and browser appearance preferences. Environment-controlled settings, browser origins, device addresses, and account details are excluded.</p><div class="portable-config-tools__actions">${exportVersion}${exportAction}</div><form data-portable-config-import novalidate>${field}${remoteField}<div class="portable-config-tools__actions">${previewAction}</div></form>${selected}${errorMarkup}${previewMarkup}<div class="portable-config-tools__actions">${applyAction}</div></section>`;
 }
 export function renderIconButton({ label, accessibleLabel, title, action, icon, variant = '', disabled = false }) {
     return renderButton({
@@ -424,15 +442,28 @@ export function renderAddBlindButton({ variant = '' } = {}) {
 export function renderRoomGroup({ room }) {
     return `<section class="room-group" data-room-group="${escapeHtml(room)}" aria-label="${escapeHtml(room)} room"><h3 class="room-heading">${escapeHtml(room)}</h3></section>`;
 }
-export function renderRoomSection({ room, cardsMarkup }) {
-    const safeRoom = escapeHtml(room);
-    return `<section class="room-group" data-room-group="${safeRoom}" aria-label="${safeRoom} room"><h3 class="room-heading">${safeRoom}</h3><div class="grid room-group__grid">${cardsMarkup}</div></section>`;
+const roomColors = new Set(['slate', 'blue', 'green', 'amber', 'rose', 'violet']);
+const roomIcons = new Set(['home', 'rooms', 'activity', 'service', 'display']);
+function roomPresentationAttributes(presentation) {
+    const color = presentation?.color && roomColors.has(presentation.color) ? presentation.color : '';
+    const order = Number.isInteger(presentation?.display_order) && presentation.display_order >= 0 && presentation.display_order <= 65535
+        ? String(presentation.display_order) : '';
+    const iconName = presentation?.icon && roomIcons.has(presentation.icon) ? presentation.icon : '';
+    const attributes = `${color ? ` data-room-color="${color}"` : ''}${order !== '' ? ` data-room-order="${order}"` : ''}`;
+    const icon = iconName ? `<span class="room-heading__icon">${iconMarkup(iconName)}</span>` : '';
+    return { attributes, icon };
 }
-export function renderRoomManagementCard({ name, blindCount, actionsMarkup = '', managementMarkup = '' }) {
+export function renderRoomSection({ room, cardsMarkup, presentation }) {
+    const safeRoom = escapeHtml(room);
+    const metadata = roomPresentationAttributes(presentation);
+    return `<section class="room-group" data-room-group="${safeRoom}" aria-label="${safeRoom} room"><h3 class="room-heading"${metadata.attributes}>${metadata.icon}<span class="room-heading__label">${safeRoom}</span></h3><div class="grid room-group__grid">${cardsMarkup}</div></section>`;
+}
+export function renderRoomManagementCard({ name, blindCount, actionsMarkup = '', managementMarkup = '', presentation }) {
     const count = Number.isFinite(blindCount) ? Math.max(0, Math.floor(blindCount)) : 0;
     const countLabel = `${count} ${count === 1 ? 'blind' : 'blinds'}`;
     const headingId = `room-management-${encodeURIComponent(name)}`;
-    return `<section class="room-management-card" data-room-management="${escapeHtml(name)}" aria-labelledby="${escapeHtml(headingId)}"><div class="room-management-card__header"><div class="room-management-card__summary"><h2 id="${escapeHtml(headingId)}">${escapeHtml(name)}</h2><span class="count" data-room-management-count>${countLabel}</span></div>${actionsMarkup ? `<div class="room-management-card__actions">${actionsMarkup}</div>` : ''}</div>${managementMarkup}</section>`;
+    const metadata = roomPresentationAttributes(presentation);
+    return `<section class="room-management-card" data-room-management="${escapeHtml(name)}" aria-labelledby="${escapeHtml(headingId)}"><div class="room-management-card__header"><div class="room-management-card__summary"><h2 class="room-management-card__title"${metadata.attributes} id="${escapeHtml(headingId)}">${metadata.icon}<span>${escapeHtml(name)}</span></h2><span class="count" data-room-management-count>${countLabel}</span></div>${actionsMarkup ? `<div class="room-management-card__actions">${actionsMarkup}</div>` : ''}</div>${managementMarkup}</section>`;
 }
 export function renderRoomBlindList({ roomName, labels }) {
     const room = escapeHtml(roomName);
