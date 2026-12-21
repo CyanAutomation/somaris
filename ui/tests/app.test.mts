@@ -64,7 +64,7 @@ test('service worker reloads only after a user-requested waiting worker activati
 
 test('static app changes advance the offline shell cache version',()=>{
  const worker=readFileSync(new URL('../sw.js',import.meta.url),'utf8');
- assert.match(worker,/const CACHE_NAME = 'somaris-shell-v8'/);
+ assert.match(worker,/const CACHE_NAME = 'somaris-shell-v9'/);
  assert.match(worker,/\/ui\/portable-config-import\.mjs/);
  assert.match(worker,/\/ui\/lan-enrollment\.mjs/);
 });
@@ -116,8 +116,8 @@ test('field validation describes visible errors and preserves helper text',()=>{
 
 test('room names and counts are normalized, sorted, and deduplicated without case',async()=>{
  const {roomNamesFromDevices,roomSummariesFromDevices,validateRoomName}=await import('../app.mjs') as unknown as {
-  roomNamesFromDevices:(devices:ManagedDevice[],savedRooms?:{id?:string;name:string;blind_count:number}[])=>string[];
-  roomSummariesFromDevices:(devices:ManagedDevice[],savedRooms?:{id?:string;name:string;blind_count:number}[])=>{id?:string;name:string;blind_count:number}[];
+  roomNamesFromDevices:(devices:ManagedDevice[],savedRooms?:{id?:string;name:string;blind_count:number;presentation?:{display_order?:number;color?:string;icon?:string}}[])=>string[];
+  roomSummariesFromDevices:(devices:ManagedDevice[],savedRooms?:{id?:string;name:string;blind_count:number;presentation?:{display_order?:number;color?:string;icon?:string}}[])=>{id?:string;name:string;blind_count:number;presentation?:{display_order?:number;color?:string;icon?:string}}[];
   validateRoomName:(value:string)=>string;
  };
  assert.equal(validateRoomName('  '),'Enter a room name.');
@@ -143,6 +143,13 @@ test('room names and counts are normalized, sorted, and deduplicated without cas
   {id:'room-empty',name:'Empty Room',blind_count:0},
   {id:'room-nursery',name:'Nursery',blind_count:1},
  ]);
+ const ordered=roomSummariesFromDevices([],([
+  {id:'bedroom-id',name:'Bedroom',blind_count:0,presentation:{display_order:1,color:'blue'}},
+  {id:'study-id',name:'Study',blind_count:0,presentation:{display_order:1}},
+  {id:'living-id',name:'Living Room',blind_count:0,presentation:{display_order:0,icon:'home'}},
+ ]));
+ assert.deepEqual(ordered.map(room=>room.name),['Living Room','Bedroom','Study']);
+ assert.deepEqual(ordered[0]?.presentation,{display_order:0,icon:'home'});
 });
 
 test('dashboard room headings keep the room labels but no longer expose management actions',()=>{
@@ -345,6 +352,18 @@ test('theme settings accept the supported preferences and reject unknown values'
  // Contract: UI-PREF-01 in docs/test-contracts.md.
  assert.deepEqual(['auto','dark','light','high-contrast'].map(isThemePreference),[true,true,true,true]);
  assert.equal(isThemePreference('unknown'),false);
+});
+
+test('portable theme values round-trip high-contrast between schema and browser preferences', async () => {
+ const {portableThemeFromPreference,themePreferenceFromPortable}=await import('../app.mjs') as unknown as {
+  portableThemeFromPreference:(preference:string)=>string;
+  themePreferenceFromPortable:(theme:string)=>string;
+ };
+ assert.equal(portableThemeFromPreference('high-contrast'),'high_contrast');
+ assert.equal(themePreferenceFromPortable('high_contrast'),'high-contrast');
+ assert.equal(themePreferenceFromPortable(portableThemeFromPreference('high-contrast')),'high-contrast');
+ assert.equal(portableThemeFromPreference('dark'),'dark');
+ assert.equal(themePreferenceFromPortable('dark'),'dark');
 });
 
 test('command dispatch decodes the device ID before sending the command', async () => {

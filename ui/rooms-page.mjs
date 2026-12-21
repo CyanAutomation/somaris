@@ -11,7 +11,17 @@ export function renderRoomsPage({ rooms, devices = [], editingRoomName, confirmi
     const manageableRooms = rooms
         .filter(room => room.name.trim() && room.name.toLowerCase() !== 'unassigned')
         .slice()
-        .sort((left, right) => left.name.localeCompare(right.name, undefined, { sensitivity: 'base' }));
+        .sort((left, right) => {
+        const leftOrder = left.presentation?.display_order;
+        const rightOrder = right.presentation?.display_order;
+        if (leftOrder !== undefined && rightOrder === undefined)
+            return -1;
+        if (leftOrder === undefined && rightOrder !== undefined)
+            return 1;
+        if (leftOrder !== undefined && rightOrder !== undefined && leftOrder !== rightOrder)
+            return leftOrder - rightOrder;
+        return left.name.localeCompare(right.name, undefined, { sensitivity: 'base' });
+    });
     const createForm = creatingRoom ? renderRoomCreateForm() : '';
     if (!manageableRooms.length && !creatingRoom) {
         return `${header}${renderEmptyState({
@@ -68,6 +78,7 @@ export function renderRoomsPage({ rooms, devices = [], editingRoomName, confirmi
         return renderRoomManagementCard({
             name: room.name,
             blindCount: room.blind_count,
+            presentation: room.presentation,
             actionsMarkup,
             managementMarkup: `${managementMarkup}${renderRoomBlindList({ roomName: room.name, labels: assignedBlinds })}`,
         });

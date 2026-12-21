@@ -377,8 +377,12 @@ test('page header and room management card compose shared accessible primitives'
     name:'Living Room',
     blindCount:2,
     actionsMarkup:'<button>Rename</button>',
+    presentation:{display_order:4,color:'green',icon:'rooms'},
   }));
   assert.equal(room.querySelector('h2')?.textContent, 'Living Room');
+  assert.equal(room.querySelector('h2')?.getAttribute('data-room-order'),'4');
+  assert.equal(room.querySelector('h2')?.getAttribute('data-room-color'),'green');
+  assert.equal(room.querySelector('h2 [data-icon="rooms"]')?.getAttribute('aria-hidden'),'true');
   assert.equal(room.querySelector('[data-room-management-count]')?.textContent, '2 blinds');
   assert.equal(room.querySelector('.room-management-card__actions button')?.textContent, 'Rename');
   assert.equal(room.querySelector('[aria-labelledby]')?.getAttribute('aria-labelledby'), room.querySelector('h2')?.getAttribute('id'));
@@ -396,14 +400,17 @@ test('file input and portable configuration preview reuse accessible UI primitiv
  assert.equal(field.querySelector('#portable-config-file-hint')?.textContent,'Choose a Somaris JSON file.');
  const preview=parseMarkup(renderPortableConfigPreview({
   setting_changes:[{key:'adapter_concurrency',current:1,imported:2,requires_restart:true}],
-  rooms_added:[{id:'room-new',name:'Study'}],
+  rooms_added:[{id:'room-new',name:'Study',presentation:{display_order:2,color:'green',icon:'home'}}],
   rooms_renamed:[{id:'room-old',current_name:'Lounge',imported_name:'Family Room'}],
+  rooms_presentation_changed:[{id:'room-old',name:'Family Room',changes:[{key:'color',current:null,imported:'blue'}]}],
   skipped_environment_settings:['simulator_enabled'],pending_restart:['adapter_concurrency'],
  }));
  assert.match(preview.textContent||'',/adapter_concurrency/i);
  assert.match(preview.textContent||'',/Restart required/i);
  assert.match(preview.textContent||'',/Lounge.*Family Room/);
  assert.match(preview.textContent||'',/Study/);
+ assert.match(preview.textContent||'',/display order: 2.*color: green.*icon: home/);
+ assert.match(preview.textContent||'',/Updated room appearance.*Family Room.*color: not set.*blue/);
  assert.match(preview.textContent||'',/managed by this service's environment/i);
 });
 
@@ -431,6 +438,31 @@ test('portable configuration import component only enables Apply for its current
  }));
  assert.equal(applying.querySelector<HTMLInputElement>('[data-config-import-file]')?.disabled,true);
  assert.equal(applying.querySelector('[data-config-import]')?.hasAttribute('disabled'),true);
+});
+
+test('portable configuration import exposes GitHub URL and compatibility export controls',()=>{
+ const markup=parseMarkup(renderPortableConfigImport({fileName:null,sourceUrl:'https://raw.githubusercontent.com/example/repo/abc/config.json',preview:null,error:null}));
+ const url=markup.querySelector<HTMLInputElement>('[data-config-import-url]');
+ const exportVersion=markup.querySelector<HTMLSelectElement>('[data-config-export-version]');
+ assert.equal(url?.type,'url');
+ assert.equal(url?.value,'https://raw.githubusercontent.com/example/repo/abc/config.json');
+ assert.equal(url?.getAttribute('aria-describedby'),'portable-config-url-hint');
+ assert.equal(exportVersion?.name,'export_version');
+ assert.equal(exportVersion?.value,'2');
+ assert.match(markup.textContent||'',/commit-pinned URL is repeatable/i);
+ assert.match(markup.textContent||'',/Older Somaris \(v1, omits room and browser appearance\)/i);
+});
+
+test('portable configuration preview explains merge behavior and labels imported device appearance preferences',()=>{
+ const preview=parseMarkup(renderPortableConfigPreview({
+  source_schema_version:2,configuration_sha256:'abc123',
+  setting_changes:[],rooms_added:[],rooms_renamed:[],skipped_environment_settings:[],pending_restart:[],
+  ui_changes:[{key:'display_mode',current:'auto',imported:'panel'}],
+ }));
+ assert.match(preview.textContent||'',/Schema version 2/);
+ assert.match(preview.textContent||'',/SHA-256 abc123/);
+ assert.match(preview.textContent||'',/omitted values stay as they are/i);
+ assert.match(preview.textContent||'',/display mode.*auto.*panel.*Saved on this device/i);
 });
 
 test('panel blind controls omit percentage positioning while other views retain it', () => {
@@ -1122,6 +1154,16 @@ test('dashboard room group is a presentation component without management contro
   assert.match(group.querySelector('[data-room-group]')?.getAttribute('data-room-group') || '', /Unassigned/);
   assert.equal(group.querySelector('[data-action]'), null);
   assert.equal(group.querySelector('.room-group__actions'), null);
+});
+
+test('room section renders allowlisted imported color and icon metadata',()=>{
+ const room=parseMarkup(renderRoomSection({
+  room:'Study',cardsMarkup:'',presentation:{display_order:2,color:'blue',icon:'home'},
+ }));
+ assert.equal(room.querySelector('[data-room-group]')?.getAttribute('aria-label'),'Study room');
+ assert.equal(room.querySelector('[data-room-color="blue"]')?.textContent,'Study');
+ assert.equal(room.querySelector('[data-icon="home"]')?.getAttribute('aria-hidden'),'true');
+ assert.equal(room.querySelector('[data-room-order]')?.getAttribute('data-room-order'),'2');
 });
 
 test('panel home omits supporting sections while regular view retains activity and service', () => {

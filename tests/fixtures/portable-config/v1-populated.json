@@ -1,0 +1,21 @@
+{
+  "format": "somaris-config",
+  "version": 1,
+  "settings": {
+    "simulator_enabled": false,
+    "log_level": "warn",
+    "history_api_enabled": true,
+    "history_retention": 4000,
+    "queue_max_outstanding": 32,
+    "queue_max_queued_per_device": 4,
+    "adapter_concurrency": 3,
+    "adapter_scan_window_ms": 1500,
+    "queue_wait_timeout_seconds": 60
+  },
+  "rooms": [
+    {
+      "id": "33333333-3333-4333-8333-333333333333",
+      "name": "Office"
+    }
+  ]
+}

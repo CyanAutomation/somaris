@@ -48,7 +48,7 @@ import {changeAdministratorPassphrase,passphraseConfirmationError,passphraseLeng
 import {createLazyModule} from './lazy-module.mjs';
 import {SHELLY_LAN_DRIVERS, parseShellyOrigin, validateShellyComponentId, type ShellyDriverConfig, type ShellyDriverId} from './lan-enrollment.mjs';
 import {SnackbarQueue} from './snackbar.mjs';
-import {PortableConfigImportSession} from './portable-config-import.mjs';
+import {PortableConfigImportSession, createGitHubRawConfigSource} from './portable-config-import.mjs';
 import {mountClock} from './clock.mjs';
 import type {
   ActivityEntry,
@@ -69,6 +69,7 @@ import type {
   Notification,
   Observation,
   ObservationIdentity,
+  PortableConfigPreview,
   RefreshTarget,
   RoomSummary,
   SettingsSnapshot,
@@ -83,6 +84,12 @@ export {escapeHtml};
 const displayModes = new Set<DisplayPreference>(DISPLAY_MODE_OPTIONS.map(([value]) => value));
 const themeModes = new Set(['auto','dark','light','high-contrast']);
 export function isThemePreference(preference:string):boolean { return themeModes.has(preference); }
+export function portableThemeFromPreference(preference:string):string {
+ return preference==='high-contrast'?'high_contrast':preference;
+}
+export function themePreferenceFromPortable(theme:string):string {
+ return theme==='high_contrast'?'high-contrast':theme;
+}
 const displayPreferenceCycle: DisplayPreference[] = DISPLAY_MODE_OPTIONS.map(([value]) => value);
 export function nextDisplayPreference(preference: string): DisplayPreference {
   const index = displayPreferenceCycle.indexOf(preference as DisplayPreference);
@@ -387,6 +394,7 @@ export function roomSummariesFromDevices(devices: Pick<ManagedDevice,'enrollment
   const key=room.id||`legacy:${room.name.toLowerCase()}`;
   const summary:RoomSummary={name:room.name,blind_count:0};
   if(room.id)summary.id=room.id;
+  if(room.presentation)summary.presentation={...room.presentation};
   rooms.set(key,summary);
   roomNames.set(room.name.trim().toLowerCase(),key);
  }
@@ -404,7 +412,14 @@ export function roomSummariesFromDevices(devices: Pick<ManagedDevice,'enrollment
    roomNames.set(name.toLowerCase(),key);
   }
  }
- return [...rooms.values()].sort((left,right)=>left.name.localeCompare(right.name,undefined,{sensitivity:'base'}));
+ return [...rooms.values()].sort((left,right)=>{
+  const leftOrder=left.presentation?.display_order;
+  const rightOrder=right.presentation?.display_order;
+  if(leftOrder!==undefined&&rightOrder===undefined)return -1;
+  if(leftOrder===undefined&&rightOrder!==undefined)return 1;
+  if(leftOrder!==undefined&&rightOrder!==undefined&&leftOrder!==rightOrder)return leftOrder-rightOrder;
+  return left.name.localeCompare(right.name,undefined,{sensitivity:'base'});
+ });
 }
 export function renderDashboardRoomHeading(room: string): string {
  return renderRoomGroup({room});
@@ -765,7 +780,7 @@ function home() {
   ? state.managed.find(device=>device.enrollment.id===selectedMobileBlindId)||state.managed[0]||null
   : null;
  if(mobileDevice)selectedMobileBlindId=mobileDevice.enrollment.id;
- const roomMap=new Map<string,{room:string;devices:ManagedDevice[]}>();
+ const roomMap=new Map<string,{room:string;devices:ManagedDevice[];presentation?:RoomSummary['presentation']}>();
  const unassigned:ManagedDevice[]=[];
  if(!panelMode){
   for(const device of state.managed){
@@ -773,18 +788,30 @@ function home() {
    if(!room){unassigned.push(device);continue;}
    const key=room.toLowerCase();
    let group=roomMap.get(key);
-   if(!group){group={room,devices:[]};roomMap.set(key,group);}
+   if(!group){
+    const saved=state.rooms.find(summary=>device.enrollment.room_id?summary.id===device.enrollment.room_id:summary.name.trim().toLowerCase()===key);
+    group={room,devices:[],presentation:saved?.presentation};
+    roomMap.set(key,group);
+   }
    group.devices.push(device);
   }
  }
  const roomGroups=!panelMode&&state.managed.length
-  ? [...[...roomMap.values()].sort((left,right)=>left.room.localeCompare(right.room,undefined,{sensitivity:'base'})),...(unassigned.length?[{room:'Unassigned',devices:unassigned}]:[])]
+  ? [...[...roomMap.values()].sort((left,right)=>{
+   const leftOrder=left.presentation?.display_order;
+   const rightOrder=right.presentation?.display_order;
+   if(leftOrder!==undefined&&rightOrder===undefined)return -1;
+   if(leftOrder===undefined&&rightOrder!==undefined)return 1;
+   if(leftOrder!==undefined&&rightOrder!==undefined&&leftOrder!==rightOrder)return leftOrder-rightOrder;
+   return left.room.localeCompare(right.room,undefined,{sensitivity:'base'});
+  }),...(unassigned.length?[{room:'Unassigned',devices:unassigned}]:[])]
   : [];
  const visibleRoomGroups=roomGroups.filter(group=>group.devices.some(device=>visibleIds.has(device.enrollment.id)));
  const roomGroupsMarkup=desktopOverview&&state.managed.length
   ? renderRoomCollection({groupsMarkup:`<div class="grid room-overview__grid">${state.managed.map(device=>card(device,true)).join('')}</div>`})
   : visibleRoomGroups.length?renderRoomCollection({groupsMarkup:visibleRoomGroups.map(group=>renderRoomSection({
    room:group.room,
+   presentation:group.presentation,
    cardsMarkup:group.devices.filter(device=>visibleIds.has(device.enrollment.id)).map(device=>card(device,true)).join(''),
   })).join('')}):'';
  const mobilePicker=mobileMode&&state.managed.length>1?renderChoiceField({
@@ -1002,12 +1029,14 @@ let adminAuthError: string | null = null;
 let setupChecks: SetupChecks | null = null;
 const portableConfigImport=new PortableConfigImportSession();
 let portableConfigImporting=false;
+let portableConfigSourceUrl='';
 const portableConfigPreviewNoticeKey='portable-config-preview-ready';
 function portableConfigRenderProps() {
  const snapshot=portableConfigImport.snapshot;
  return {
   portableConfigPreview:snapshot.preview,
   portableConfigFileName:snapshot.fileName,
+  portableConfigSourceUrl,
   portableConfigError:snapshot.error,
   portableConfigPreviewPending:snapshot.pending,
   portableConfigCanApply:snapshot.canApply,
@@ -2349,24 +2378,47 @@ async function resetServiceSettings():Promise<void> {
  }catch(error){snackbarQueue.push({message:`Settings could not be reset: ${errorMessage(error)}`,tone:'error'});render();}
 }
 
+function applyStoredDisplayMode():boolean {
+ const previous=document.documentElement.dataset.displayMode;
+ const touchPrimary=window.matchMedia?.('(pointer: coarse)').matches??false;
+ document.documentElement.dataset.displayMode=resolveDisplayMode(displayPreference,window.innerWidth,window.innerHeight,touchPrimary);
+ return previous!==document.documentElement.dataset.displayMode;
+}
+
 async function exportPortableConfig():Promise<void> {
  try{
-  const response=await fetch('/api/control/v1/config/export',{cache:'no-store',credentials:'same-origin'});
+  const versionControl=document.querySelector<HTMLSelectElement>('[data-config-export-version]');
+  const version=versionControl?.value==='1'?1:2;
+  const response=await fetch(`/api/control/v1/config/export?version=${version}`,{cache:'no-store',credentials:'same-origin'});
   const body:unknown=await response.json().catch(()=>({}));
   if(!response.ok)throw settingsFailure(body,response.status);
   if(!isRecord(body)||!isRecord(body.data))throw new Error('The service returned invalid configuration.');
-  const blob=new Blob([JSON.stringify(body.data,null,2)],{type:'application/json'});
+  const configuration:Record<string,unknown>={...body.data};
+  if(version===2)configuration.ui={theme:portableThemeFromPreference(themePreference),display_mode:displayPreference};
+  const blob=new Blob([JSON.stringify(configuration,null,2)],{type:'application/json'});
   const url=URL.createObjectURL(blob);
   const anchor=document.createElement('a');
   anchor.href=url;
   anchor.download=`somaris-config-${new Date().toISOString().slice(0,10)}.json`;
   anchor.click();
   URL.revokeObjectURL(url);
-  snackbarQueue.push({message:'Portable configuration exported.',tone:'success'});
+  snackbarQueue.push({message:version===1?'Portable configuration exported for older Somaris versions. Room and browser appearance preferences were omitted.':'Portable configuration exported.',tone:'success'});
  }catch(error){snackbarQueue.push({message:`Configuration export failed: ${errorMessage(error)}`,tone:'error'});}
 }
 
 async function previewPortableConfig():Promise<void> {
+ const urlInput=document.querySelector<HTMLInputElement>('[data-config-import-url]');
+ const fileInput=document.querySelector<HTMLInputElement>('[data-config-import-file]');
+ const url=urlInput?.value.trim()||portableConfigSourceUrl.trim();
+ try{
+  if(url)portableConfigImport.selectSource(createGitHubRawConfigSource(url));
+  else portableConfigImport.selectFile(fileInput?.files?.[0]||null);
+ }catch(error){
+  portableConfigImport.selectSource(null);
+  portableConfigImport.setError(`Configuration preview failed: ${errorMessage(error)}`);
+  render();
+  return;
+ }
  const outcome=await portableConfigImport.preview(
   async()=>{
    const response=await fetch('/api/control/v1/config/export',{cache:'no-store',credentials:'same-origin'});
@@ -2383,7 +2435,14 @@ async function previewPortableConfig():Promise<void> {
    });
    const body:unknown=await response.json().catch(()=>({}));
    if(!response.ok)throw settingsFailure(body,response.status);
-   return {data:isRecord(body)?body.data:null,etag:response.headers.get('ETag')};
+   const uiChanges=[] as NonNullable<PortableConfigPreview['ui_changes']>;
+   const currentUi={theme:portableThemeFromPreference(themePreference),display_mode:displayPreference};
+   for(const key of ['theme','display_mode'] as const){
+    const imported=configuration.ui?.[key];
+    if(imported!==undefined&&imported!==currentUi[key])uiChanges.push({key,current:currentUi[key],imported});
+   }
+   const data=isRecord(body)&&isRecord(body.data)?{...body.data,ui_changes:uiChanges}:null;
+   return {data,etag:response.headers.get('ETag')};
   },
   errorMessage,
  );
@@ -2413,10 +2472,26 @@ async function applyPortableConfig():Promise<void> {
   });
   const body:unknown=await response.json().catch(()=>({}));
   if(!response.ok)throw settingsFailure(body,response.status);
+  const uiPreferences=currentApply.configuration.ui;
+  let uiPreferencesSaved=true;
+  if(uiPreferences){
+   try{
+    const storage=globalThis.localStorage;
+    if(!storage)throw new Error('Local storage is unavailable.');
+    const theme=uiPreferences.theme===undefined?undefined:themePreferenceFromPortable(uiPreferences.theme);
+    if(theme!==undefined)storage.setItem('somaris-theme',theme);
+    if(uiPreferences.display_mode!==undefined)storage.setItem('somaris-display-mode',uiPreferences.display_mode);
+    if(theme!==undefined)themePreference=theme;
+    if(uiPreferences.display_mode!==undefined)displayPreference=uiPreferences.display_mode;
+    document.documentElement.dataset.theme=themePreference;
+    applyStoredDisplayMode();
+   }catch{uiPreferencesSaved=false;}
+  }
   portableConfigImport.clear();
+  portableConfigSourceUrl='';
   snackbarQueue.dismissByKey(portableConfigPreviewNoticeKey);
   await Promise.all([refresh(),loadServerSettings(true)]);
-  snackbarQueue.push({message:'Portable configuration imported.',tone:'success'});
+  snackbarQueue.push({message:uiPreferencesSaved?'Portable configuration imported.':'Service configuration imported, but appearance preferences could not be saved on this device.',tone:uiPreferencesSaved?'success':'warning'});
  }catch(error){
   const message=`Configuration import failed: ${errorMessage(error)}`;
   if((error as ApiError)?.status===412)portableConfigImport.invalidatePreview(message);
@@ -2597,6 +2672,26 @@ if(app){
    updateFieldError(renamedRoomInput,error||null,validation);
    return;
   }
+  const portableUrl=closestHtmlElement(event.target,'[data-config-import-url]');
+  if(portableUrl instanceof HTMLInputElement){
+   if(portableConfigImporting)return;
+   const value=portableUrl.value.trim();
+   portableConfigSourceUrl=value;
+   const section=portableUrl.closest<HTMLElement>('.portable-config-tools');
+   const fileInput=section?.querySelector<HTMLInputElement>('[data-config-import-file]');
+   if(value&&fileInput)fileInput.value='';
+   portableConfigImport.selectSource(value?{name:value,text:async()=>''}:null);
+   snackbarQueue.dismissByKey(portableConfigPreviewNoticeKey);
+   section?.querySelector('[data-config-preview-ready]')?.remove();
+   section?.querySelector('.portable-config-preview')?.remove();
+   const selected=section?.querySelector<HTMLElement>('[data-config-selected]');
+   if(selected){selected.hidden=!value;selected.textContent=value?`Selected: ${value}`:'';}
+   const apply=section?.querySelector<HTMLButtonElement>('[data-config-import]');
+   if(apply)apply.disabled=true;
+   const preview=section?.querySelector<HTMLButtonElement>('[data-config-preview]');
+   if(preview)preview.disabled=!value&&!fileInput?.files?.length;
+   return;
+  }
   const input=closestHtmlElement(event.target,'[data-position-input]');
   if(!input)return;
   const range=input instanceof HTMLInputElement ? input : null;
@@ -2609,6 +2704,9 @@ if(app){
   const portableFile=closestHtmlElement(event.target,'[data-config-import-file]');
   if(portableFile instanceof HTMLInputElement){
    if(portableConfigImporting)return;
+   portableConfigSourceUrl='';
+   const urlInput=portableFile.closest<HTMLElement>('.portable-config-tools')?.querySelector<HTMLInputElement>('[data-config-import-url]');
+   if(urlInput)urlInput.value='';
    portableConfigImport.selectFile(portableFile.files?.[0]||null);
    snackbarQueue.dismissByKey(portableConfigPreviewNoticeKey);
    render();

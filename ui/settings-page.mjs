@@ -1,6 +1,6 @@
 import { movementStatusFromPositions, renderBackButton, renderBlindStatus, renderInfoGrid, renderPageHeader, renderPasswordField, renderTextField, renderPortableConfigImport, renderButton, renderSectionNavigation, renderServiceHealthSummary, renderThemePreferenceControl, } from './components.mjs';
 import { escapeHtml } from './escape.mjs';
-export function renderSettingsPage({ themePreference, displayPreference, demoMode, diagnostics, simulators, managedCount, serviceError, serverSettings, serverSettingsError, adminAuth, adminAuthError, setupChecks, portableConfigPreview = null, portableConfigFileName = null, portableConfigError = null, portableConfigPreviewPending = false, portableConfigCanApply = false, portableConfigImporting = false, }) {
+export function renderSettingsPage({ themePreference, displayPreference, demoMode, diagnostics, simulators, managedCount, serviceError, serverSettings, serverSettingsError, adminAuth, adminAuthError, setupChecks, portableConfigPreview = null, portableConfigFileName = null, portableConfigSourceUrl = '', portableConfigError = null, portableConfigPreviewPending = false, portableConfigCanApply = false, portableConfigImporting = false, }) {
     const scanner = diagnostics?.scanner;
     const fields = demoMode
         ? [{ label: 'Simulated blinds', value: simulators?.length ?? managedCount }]
@@ -29,7 +29,7 @@ export function renderSettingsPage({ themePreference, displayPreference, demoMod
     const settingsMarkup = serverSettingsError
         ? `<section id="settings-service" class="panel settings-service-config"><h2>${demoMode ? 'Self-hosted service settings' : 'Service configuration'}</h2>${demoMode ? '<p class="notice">Unavailable in the hosted demo. These service settings require a self-hosted Somaris service.</p>' : ''}<p class="message warn" role="alert">${escapeHtml(serverSettingsError)}</p></section>`
         : serverSettings
-            ? renderServiceSettings(serverSettings, demoMode, adminAuth, adminAuthError, portableConfigPreview, portableConfigFileName, portableConfigError, portableConfigPreviewPending, portableConfigCanApply, portableConfigImporting)
+            ? renderServiceSettings(serverSettings, demoMode, adminAuth, adminAuthError, portableConfigPreview, portableConfigFileName, portableConfigSourceUrl, portableConfigError, portableConfigPreviewPending, portableConfigCanApply, portableConfigImporting)
             : `<section id="settings-service" class="panel settings-service-config"><h2>${demoMode ? 'Self-hosted service settings' : 'Service configuration'}</h2>${demoMode ? '<p class="notice">Unavailable in the hosted demo. These settings are available with a self-hosted Somaris service.</p>' : ''}<p class="subtle" role="status">Loading service settings…</p></section>`;
     const sectionNavigation = renderSectionNavigation({
         label: 'Settings sections',
@@ -43,7 +43,7 @@ export function renderSettingsPage({ themePreference, displayPreference, demoMod
     });
     return `${renderPageHeader({ title: 'Settings', backMarkup: renderBackButton() })}${sectionNavigation}${renderThemePreferenceControl(themePreference, displayPreference)}${settingsMarkup}${renderSetupChecks(setupChecks, demoMode)}<section id="settings-health" class="settings-service"><h2>Service status</h2>${renderServiceHealthSummary({ summary: serviceSummary, fields, notUsedMarkup })}${simulatorMarkup}</section>`;
 }
-function renderServiceSettings(settings, demoMode, adminAuth, adminAuthError, portableConfigPreview, portableConfigFileName, portableConfigError, portableConfigPreviewPending, portableConfigCanApply, portableConfigImporting) {
+function renderServiceSettings(settings, demoMode, adminAuth, adminAuthError, portableConfigPreview, portableConfigFileName, portableConfigSourceUrl, portableConfigError, portableConfigPreviewPending, portableConfigCanApply, portableConfigImporting) {
     const rows = [
         ['simulator_enabled', 'Simulated blinds', settings.values.simulator_enabled, 'boolean'],
         ['allowed_origins', 'Browser access from other sites', settings.values.allowed_origins, 'origins'],
@@ -78,6 +78,7 @@ function renderServiceSettings(settings, demoMode, adminAuth, adminAuthError, po
         ? `<p class="notice">Self-hosted service settings are unavailable in the hosted demo. Values below are reference only and cannot be changed here.</p><div class="settings-rows">${rows.slice(0, 5).map(renderRow).join('')}</div><h3>Advanced</h3><div class="settings-rows settings-advanced">${rows.slice(5).map(renderRow).join('')}</div>`
         : `${authPanel}${saveForm}${authenticated ? renderPortableConfigImport({
             fileName: portableConfigFileName,
+            sourceUrl: portableConfigSourceUrl,
             preview: portableConfigPreview,
             error: portableConfigError,
             previewPending: portableConfigPreviewPending,

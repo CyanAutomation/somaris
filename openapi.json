@@ -1953,8 +1953,9 @@
       "get": {
         "operationId": "exportPortableConfig",
         "summary": "Export non-sensitive saved preferences and rooms",
-        "description": "Requires an administrator session. Exports only the typed saved-preference allowlist and room records; environment-controlled values, demo mode, origins, account data, device addresses, and unknown settings are omitted. Unavailable in demo mode.",
+        "description": "Requires an administrator session. Exports schema v2 by default. The optional version query can request schema v1 for older Somaris releases; v1 omits room presentation and browser appearance preferences. Exports only the typed saved-preference allowlist and room records; environment-controlled values, demo mode, origins, account data, device addresses, and unknown settings are omitted. The dashboard adds its local appearance preferences to v2 exports. Unavailable in demo mode.",
         "parameters": [
+          {"name": "version", "in": "query", "required": false, "description": "Export schema version. Defaults to the current version 2.", "schema": {"type": "integer", "enum": [1, 2]}},
           { "$ref": "#/components/parameters/AdminSessionCookie" }
         ],
         "responses": {
@@ -1974,16 +1975,31 @@
       },
       "parameters": [{"$ref": "#/components/parameters/DemoSessionCookie"}]
     },
+    "/api/control/v1/config/capabilities": {
+      "get": {
+        "operationId": "getPortableConfigCapabilities",
+        "summary": "List portable configuration schema capabilities",
+        "description": "Requires an administrator session. Reports the current export schema, accepted import schemas, and supported portable features.",
+        "parameters": [{"$ref": "#/components/parameters/AdminSessionCookie"}],
+        "responses": {
+          "200": {"description": "Portable configuration capabilities.", "headers": {"Cache-Control": {"schema": {"type": "string", "const": "no-store"}}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PortableConfigCapabilitiesEnvelope"}}}},
+          "401": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"}
+        }
+      },
+      "options": {"operationId": "preflightPortableConfigCapabilities", "summary": "Browser CORS preflight", "responses": {"204": {"description": "Preflight accepted for a configured browser origin."}, "403": {"$ref": "#/components/responses/Error"}}},
+      "parameters": [{"$ref": "#/components/parameters/DemoSessionCookie"}]
+    },
     "/api/control/v1/config/preview": {
       "post": {
         "operationId": "previewPortableConfig",
         "summary": "Preview a portable configuration import",
-        "description": "Validates settings constraints, destination environment overrides, room-ID merges, and name conflicts without writing or changing runtime state. Requires a same-origin request, administrator session, and current export ETag. Unavailable in demo mode.",
+        "description": "Validates v1 or v2 schema, settings constraints, destination environment overrides, room-ID merges, name conflicts, room presentation field merges, and browser appearance preferences without writing or changing runtime state. The UI preferences are stored in the importing browser after service configuration is applied. Requires a same-origin request, administrator session, and current export ETag. Unavailable in demo mode.",
         "parameters": [
           {"name": "If-Match", "in": "header", "required": true, "description": "Strong ETag from GET /api/control/v1/config/export.", "schema": {"type": "string"}},
           {"$ref": "#/components/parameters/AdminSessionCookie"}
         ],
-        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PortableConfig"}}}},
+        "requestBody": {"required": true, "description": "Import payloads are limited to 1 MiB and 1,000 room records.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PortableConfig"}}}},
         "responses": {
           "200": {"description": "Validated changes and restart requirements.", "headers": {"ETag": {"schema": {"type": "string"}}, "Cache-Control": {"schema": {"type": "string", "const": "no-store"}}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PortableConfigPreviewEnvelope"}}}},
           "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "412": {"$ref": "#/components/responses/Error"}, "428": {"$ref": "#/components/responses/Error"}
@@ -1996,12 +2012,12 @@
       "post": {
         "operationId": "importPortableConfig",
         "summary": "Import a portable configuration",
-        "description": "Validates all settings and room records before applying anything. Stages file contents outside state locks, then atomically commits allowlisted preferences and merged room records; failed writes roll back. If concurrent state changes prevent a stable snapshot, returns 409 without applying the import. Existing blind assignments, enrollments, history, addresses, and demo mode are not imported or changed. Requires a same-origin request, administrator session, and current export ETag. Unavailable in demo mode.",
+        "description": "Validates all v1 or v2 settings, room names, and allowlisted room presentation fields before applying anything. Stages file contents outside state locks, then atomically commits allowlisted preferences and merged room records; failed writes roll back. V2 browser appearance preferences are applied by the importing browser after the service transaction. If concurrent state changes prevent a stable snapshot, returns 409 without applying the import. Existing blind assignments, enrollments, history, addresses, and demo mode are not imported or changed. Requires a same-origin request, administrator session, and current export ETag. Unavailable in demo mode.",
         "parameters": [
           {"name": "If-Match", "in": "header", "required": true, "description": "Strong ETag from GET /api/control/v1/config/export.", "schema": {"type": "string"}},
           {"$ref": "#/components/parameters/AdminSessionCookie"}
         ],
-        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PortableConfig"}}}},
+        "requestBody": {"required": true, "description": "Import payloads are limited to 1 MiB and 1,000 room records.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PortableConfig"}}}},
         "responses": {
           "200": {"description": "Applied changes and restart requirements.", "headers": {"ETag": {"schema": {"type": "string"}}, "Cache-Control": {"schema": {"type": "string", "const": "no-store"}}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PortableConfigPreviewEnvelope"}}}},
           "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "412": {"$ref": "#/components/responses/Error"}, "428": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}
@@ -4411,6 +4427,9 @@
           "blind_count": {
             "type": "integer",
             "minimum": 0
+          },
+          "presentation": {
+            "$ref": "#/components/schemas/RoomPresentation"
           }
         }
       },
@@ -4502,7 +4521,24 @@
           "queue_wait_timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 86400}
         }
       },
-      "PortableRoom": {
+      "RoomColor": {
+        "type": "string",
+        "enum": ["slate", "blue", "green", "amber", "rose", "violet"]
+      },
+      "RoomIcon": {
+        "type": "string",
+        "enum": ["home", "rooms", "activity", "service", "display"]
+      },
+      "RoomPresentation": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "display_order": {"type": "integer", "minimum": 0, "maximum": 65535},
+          "color": {"$ref": "#/components/schemas/RoomColor"},
+          "icon": {"$ref": "#/components/schemas/RoomIcon"}
+        }
+      },
+      "PortableRoomV1": {
         "type": "object",
         "additionalProperties": false,
         "required": ["id", "name"],
@@ -4511,7 +4547,25 @@
           "name": {"type": "string", "minLength": 1, "maxLength": 40}
         }
       },
-      "PortableConfig": {
+      "PortableRoom": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name"],
+        "properties": {
+          "id": {"type": "string", "format": "uuid"},
+          "name": {"type": "string", "minLength": 1, "maxLength": 40},
+          "presentation": {"$ref": "#/components/schemas/RoomPresentation"}
+        }
+      },
+      "PortableUiPreferences": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "theme": {"type": "string", "enum": ["auto", "dark", "light", "high_contrast"]},
+          "display_mode": {"type": "string", "enum": ["auto", "mobile", "panel", "desktop"]}
+        }
+      },
+      "PortableConfigV1": {
         "type": "object",
         "additionalProperties": false,
         "required": ["format", "version"],
@@ -4519,8 +4573,26 @@
           "format": {"type": "string", "const": "somaris-config"},
           "version": {"type": "integer", "const": 1},
           "settings": {"$ref": "#/components/schemas/PortableSettings"},
-          "rooms": {"type": "array", "items": {"$ref": "#/components/schemas/PortableRoom"}}
+          "rooms": {"type": "array", "items": {"$ref": "#/components/schemas/PortableRoomV1"}}
         }
+      },
+      "PortableConfigV2": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["format", "version"],
+        "properties": {
+          "format": {"type": "string", "const": "somaris-config"},
+          "version": {"type": "integer", "const": 2},
+          "settings": {"$ref": "#/components/schemas/PortableSettings"},
+          "rooms": {"type": "array", "items": {"$ref": "#/components/schemas/PortableRoom"}},
+          "ui": {"$ref": "#/components/schemas/PortableUiPreferences"}
+        }
+      },
+      "PortableConfig": {
+        "oneOf": [
+          {"$ref": "#/components/schemas/PortableConfigV1"},
+          {"$ref": "#/components/schemas/PortableConfigV2"}
+        ]
       },
       "PortableSettingChange": {
         "type": "object",
@@ -4541,15 +4613,46 @@
           "imported_name": {"type": "string"}
         }
       },
+      "PortableRoomPresentationFieldChange": {
+        "type": "object",
+        "required": ["key", "current", "imported"],
+        "properties": {
+          "key": {"type": "string", "enum": ["display_order", "color", "icon"]},
+          "current": {"type": ["integer", "string", "null"]},
+          "imported": {"type": ["integer", "string", "null"]}
+        }
+      },
+      "PortableRoomPresentationChange": {
+        "type": "object",
+        "required": ["id", "name", "changes"],
+        "properties": {
+          "id": {"type": "string", "format": "uuid"},
+          "name": {"type": "string"},
+          "changes": {"type": "array", "items": {"$ref": "#/components/schemas/PortableRoomPresentationFieldChange"}}
+        }
+      },
       "PortableConfigPreview": {
         "type": "object",
-        "required": ["setting_changes", "rooms_added", "rooms_renamed", "skipped_environment_settings", "pending_restart"],
+        "required": ["source_schema_version", "configuration_sha256", "setting_changes", "rooms_added", "rooms_renamed", "rooms_presentation_changed", "skipped_environment_settings", "pending_restart"],
         "properties": {
+          "source_schema_version": {"type": "integer", "enum": [1, 2]},
+          "configuration_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
           "setting_changes": {"type": "array", "items": {"$ref": "#/components/schemas/PortableSettingChange"}},
           "rooms_added": {"type": "array", "items": {"$ref": "#/components/schemas/PortableRoom"}},
           "rooms_renamed": {"type": "array", "items": {"$ref": "#/components/schemas/PortableRoomRename"}},
+          "rooms_presentation_changed": {"type": "array", "items": {"$ref": "#/components/schemas/PortableRoomPresentationChange"}},
           "skipped_environment_settings": {"type": "array", "items": {"type": "string"}},
-          "pending_restart": {"type": "array", "items": {"type": "string"}}
+          "pending_restart": {"type": "array", "items": {"type": "string"}},
+          "ui_preferences": {"$ref": "#/components/schemas/PortableUiPreferences"}
+        }
+      },
+      "PortableConfigCapabilities": {
+        "type": "object",
+        "required": ["export_version", "supported_import_versions", "features"],
+        "properties": {
+          "export_version": {"type": "integer", "const": 2},
+          "supported_import_versions": {"type": "array", "items": {"type": "integer", "enum": [1, 2]}},
+          "features": {"type": "array", "items": {"type": "string", "enum": ["browser_ui_preferences", "room_presentation"]}}
         }
       },
       "PortableConfigEnvelope": {
@@ -4565,6 +4668,14 @@
         "required": ["data", "meta"],
         "properties": {
           "data": {"$ref": "#/components/schemas/PortableConfigPreview"},
+          "meta": {"$ref": "#/components/schemas/Meta"}
+        }
+      },
+      "PortableConfigCapabilitiesEnvelope": {
+        "type": "object",
+        "required": ["data", "meta"],
+        "properties": {
+          "data": {"$ref": "#/components/schemas/PortableConfigCapabilities"},
           "meta": {"$ref": "#/components/schemas/Meta"}
         }
       },

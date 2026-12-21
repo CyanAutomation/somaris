@@ -1,0 +1,13 @@
+{
+  "format": "somaris-config",
+  "version": 2,
+  "rooms": [
+    {
+      "id": "44444444-4444-4444-8444-444444444444",
+      "name": "Office",
+      "presentation": {
+        "color": "chartreuse"
+      }
+    }
+  ]
+}

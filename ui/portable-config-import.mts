@@ -5,6 +5,72 @@ export interface PortableConfigImportFile {
  text():Promise<string>;
 }
 
+const GITHUB_RAW_HOST='raw.githubusercontent.com';
+const MAX_REMOTE_CONFIG_BYTES=1_048_576;
+const REMOTE_CONFIG_TIMEOUT_MS=15_000;
+
+type FetchConfiguration=(input:RequestInfo|URL,init?:RequestInit)=>Promise<Response>;
+
+export function createGitHubRawConfigSource(input:string,fetchConfiguration:FetchConfiguration=globalThis.fetch):PortableConfigImportFile {
+ const value=input.trim();
+ if(!value||value.length>2048)throw new Error('Enter a GitHub raw file URL under 2,048 characters.');
+ let url:URL;
+ try{url=new URL(value);}catch{throw new Error('Enter a valid GitHub raw file URL.');}
+ const pathParts=url.pathname.split('/').filter(Boolean);
+ if(url.protocol!=='https:'||url.hostname!==GITHUB_RAW_HOST||url.port||url.username||url.password||url.search||url.hash||pathParts.length<4){
+  throw new Error('Use a direct HTTPS raw.githubusercontent.com URL with no credentials, query, or fragment.');
+ }
+ const normalizedUrl=url.toString();
+ return {
+  name:normalizedUrl,
+  async text():Promise<string>{
+   const controller=new AbortController();
+   const timeout=setTimeout(()=>controller.abort(),REMOTE_CONFIG_TIMEOUT_MS);
+   try{
+    const response=await fetchConfiguration(normalizedUrl,{
+     method:'GET',mode:'cors',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',cache:'no-store',signal:controller.signal,
+    });
+    if(!response.ok)throw new Error(`GitHub returned HTTP ${response.status}.`);
+    const contentType=response.headers.get('content-type')?.split(';',1)[0]?.trim().toLowerCase();
+    if(contentType&&!['application/json','text/plain','application/octet-stream'].includes(contentType)){
+     throw new Error('GitHub URL did not return a JSON or plain-text file.');
+    }
+    const contentLength=Number(response.headers.get('content-length'));
+    if(Number.isFinite(contentLength)&&contentLength>MAX_REMOTE_CONFIG_BYTES)throw new Error('Configuration file exceeds 1 MiB.');
+    const reader=response.body?.getReader();
+    if(!reader){
+     const text=await response.text();
+     if(new TextEncoder().encode(text).byteLength>MAX_REMOTE_CONFIG_BYTES)throw new Error('Configuration file exceeds 1 MiB.');
+     return text;
+    }
+    const chunks:Uint8Array[]=[];
+    let total=0;
+    try{
+     while(true){
+      const part=await reader.read();
+      if(part.done)break;
+      total+=part.value.byteLength;
+      if(total>MAX_REMOTE_CONFIG_BYTES){
+       await reader.cancel();
+       throw new Error('Configuration file exceeds 1 MiB.');
+      }
+      chunks.push(part.value);
+     }
+    }finally{reader.releaseLock();}
+    const bytes=new Uint8Array(total);
+    let offset=0;
+    for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
+    try{return new TextDecoder('utf-8',{fatal:true}).decode(bytes);}
+    catch{throw new Error('GitHub configuration must be valid UTF-8 JSON text.');}
+   }catch(error){
+    if(error instanceof Error&&error.name==='AbortError')throw new Error('GitHub configuration request timed out.');
+    if(error instanceof TypeError)throw new Error('Could not read that GitHub URL. Check that it is a public raw file URL and browser access is allowed.');
+    throw error;
+   }finally{clearTimeout(timeout);}
+  },
+ };
+}
+
 export interface PortableConfigImportSnapshot {
  fileName:string|null;
  preview:PortableConfigPreview|null;
@@ -52,8 +118,12 @@ export class PortableConfigImportSession {
  }
 
  selectFile(file:PortableConfigImportFile|null):void {
+  this.selectSource(file);
+ }
+
+ selectSource(source:PortableConfigImportFile|null):void {
   this.#generation++;
-  this.#file=file;
+  this.#file=source;
   this.#clearPreview();
   this.#error=null;
  }
@@ -78,8 +148,8 @@ export class PortableConfigImportSession {
   try{
    const parsed:unknown=JSON.parse(await file.text());
    if(!isCurrent())return 'stale';
-   if(!isRecord(parsed)||parsed.format!=='somaris-config'||parsed.version!==1){
-    throw new Error('Choose a supported Somaris configuration file.');
+   if(!isRecord(parsed)||parsed.format!=='somaris-config'||typeof parsed.version!=='number'||!Number.isInteger(parsed.version)||parsed.version<1){
+    throw new Error('Choose a Somaris configuration file with a numeric schema version.');
    }
 
    const currentEtag=await readCurrentEtag();

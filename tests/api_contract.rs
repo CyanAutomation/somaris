@@ -1635,6 +1635,7 @@ async fn documented_routes_are_registered_and_openapi_paths_are_complete() {
         ),
         ("/api/control/v1/rooms", &["get", "post", "options"]),
         ("/api/control/v1/config/export", &["get", "options"]),
+        ("/api/control/v1/config/capabilities", &["get", "options"]),
         ("/api/control/v1/config/preview", &["post", "options"]),
         ("/api/control/v1/config/import", &["post", "options"]),
         (
@@ -1685,6 +1686,33 @@ async fn documented_routes_are_registered_and_openapi_paths_are_complete() {
         contract["components"]["schemas"]["AdminSetupRequest"]["properties"]["passphrase"]["minLength"],
         10
     );
+    assert_eq!(
+        contract["components"]["schemas"]["PortableConfigV1"]["properties"]["version"]["const"],
+        1
+    );
+    assert_eq!(
+        contract["components"]["schemas"]["PortableConfigV2"]["properties"]["version"]["const"],
+        2
+    );
+    assert_eq!(
+        contract["components"]["schemas"]["PortableConfigV1"]["properties"]["rooms"]["items"]["$ref"],
+        "#/components/schemas/PortableRoomV1"
+    );
+    assert_eq!(
+        contract["components"]["schemas"]["PortableConfigV2"]["properties"]["rooms"]["items"]["$ref"],
+        "#/components/schemas/PortableRoom"
+    );
+    assert_eq!(
+        contract["components"]["schemas"]["PortableRoom"]["properties"]["presentation"]["$ref"],
+        "#/components/schemas/RoomPresentation"
+    );
+    assert!(
+        contract["components"]["schemas"]["PortableConfigPreview"]["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("rooms_presentation_changed"))
+    );
+    assert!(contract["paths"]["/api/control/v1/config/capabilities"]["get"].is_object());
     assert_eq!(
         contract["components"]["schemas"]["AdminPassphraseChangeRequest"]["properties"]["new_passphrase"]
             ["minLength"],
@@ -1760,6 +1788,10 @@ async fn documented_routes_are_registered_and_openapi_paths_are_complete() {
         contract["components"]["schemas"]["RoomSummary"]["properties"]["blind_count"]["minimum"],
         0
     );
+    assert_eq!(
+        contract["components"]["schemas"]["RoomSummary"]["properties"]["presentation"]["$ref"],
+        "#/components/schemas/RoomPresentation"
+    );
     assert!(
         contract["components"]["schemas"]["PortableSettings"]["properties"]
             .get("allowed_origins")
@@ -1768,6 +1800,16 @@ async fn documented_routes_are_registered_and_openapi_paths_are_complete() {
     assert!(
         contract["paths"]["/api/control/v1/config/import"]["post"]["responses"]["409"].is_object()
     );
+    for path in [
+        "/api/control/v1/config/preview",
+        "/api/control/v1/config/import",
+    ] {
+        let description = contract["paths"][path]["post"]["requestBody"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(description.contains("1 MiB"));
+        assert!(description.contains("1,000 room records"));
+    }
     assert_eq!(
         contract["components"]["schemas"]["BatchCommandRequest"]["properties"]["targets"]["items"]
             ["type"],
