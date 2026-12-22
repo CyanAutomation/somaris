@@ -137,7 +137,7 @@ test('GitHub file links normalize to public raw HTTPS URLs and fetch without cre
    receivedUrl=String(request);
    receivedOptions=init;
    return new Response('{"format":"somaris-config","version":2}',{
-    status:200,headers:{'Content-Type':'text/plain','Content-Length':'42'},
+    status:200,headers:{'Content-Type':'text/plain','Content-Length':'39'},
    });
   });
   assert.equal(source.name,expectedUrl);

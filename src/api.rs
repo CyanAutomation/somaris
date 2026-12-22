@@ -7155,11 +7155,17 @@ async fn import_portable_config(
             "Export the current configuration and send its ETag in If-Match.",
         );
     };
-    let document = state.settings_document.clone().write_owned().await;
-    let inner = state.inner.clone().lock_owned().await;
-    let current_config =
-        PortableConfig::from_saved(&document, &state.settings_environment, inner.rooms.list());
-    let etag = settings_etag(&current_config);
+    let (document_snapshot, rooms_snapshot, etag) = {
+        let document = state.settings_document.read().await;
+        let inner = state.inner.lock().await;
+        let current_config =
+            PortableConfig::from_saved(&document, &state.settings_environment, inner.rooms.list());
+        (
+            document.clone(),
+            inner.rooms.clone(),
+            settings_etag(&current_config),
+        )
+    };
     if !if_match_satisfies(if_match, &etag) {
         return error_response(
             StatusCode::PRECONDITION_FAILED,
@@ -7167,12 +7173,37 @@ async fn import_portable_config(
             "Configuration changed since it was exported. Export it again before importing.",
         );
     }
-    let prepared = match prepare_portable_import(&state, &config, &document, &inner.rooms) {
-        Ok(prepared) => prepared,
-        Err(error) => return portable_import_error_response(error),
-    };
+    let prepared =
+        match prepare_portable_import(&state, &config, &document_snapshot, &rooms_snapshot) {
+            Ok(prepared) => prepared,
+            Err(error) => return portable_import_error_response(error),
+        };
     if !portable_import_has_service_changes(&prepared.preview) {
-        return portable_config_json(prepared.preview, etag);
+        let document = state.settings_document.read().await;
+        let inner = state.inner.lock().await;
+        let current_config =
+            PortableConfig::from_saved(&document, &state.settings_environment, inner.rooms.list());
+        let current_etag = settings_etag(&current_config);
+        if current_etag != etag || !if_match_satisfies(if_match, &current_etag) {
+            return error_response(
+                StatusCode::PRECONDITION_FAILED,
+                "settings_changed",
+                "Configuration changed since it was exported. Export it again before importing.",
+            );
+        }
+        return portable_config_json(prepared.preview, current_etag);
+    }
+    let document = state.settings_document.clone().write_owned().await;
+    let inner = state.inner.clone().lock_owned().await;
+    let current_config =
+        PortableConfig::from_saved(&document, &state.settings_environment, inner.rooms.list());
+    let current_etag = settings_etag(&current_config);
+    if current_etag != etag || !if_match_satisfies(if_match, &current_etag) {
+        return error_response(
+            StatusCode::PRECONDITION_FAILED,
+            "settings_changed",
+            "Configuration changed since it was exported. Export it again before importing.",
+        );
     }
     let (Some(settings_path), Some(data_path)) = (&state.settings_path, &state.data_path) else {
         return error_response(
@@ -11497,18 +11528,25 @@ mod security_hardening_tests {
             .chain(std::iter::once(("if-match", etag)))
             .collect::<Vec<_>>();
 
-        let (status, response_headers, imported) = call_json(
-            &app,
-            axum::http::Method::POST,
-            "/api/control/v1/config/import",
-            &import_headers,
-            Some(serde_json::json!({
-                "format":"somaris-config",
-                "version":1,
-                "rooms":[]
-            })),
+        let settings_reader = state.settings_document.read().await;
+        let import = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            call_json(
+                &app,
+                axum::http::Method::POST,
+                "/api/control/v1/config/import",
+                &import_headers,
+                Some(serde_json::json!({
+                    "format":"somaris-config",
+                    "version":1,
+                    "rooms":[]
+                })),
+            ),
         )
         .await;
+        drop(settings_reader);
+        let (status, response_headers, imported) =
+            import.expect("no-op imports should not wait for an exclusive settings lock");
 
         assert_eq!(status, StatusCode::OK, "{imported}");
         assert_eq!(response_headers[header::ETAG], etag);
