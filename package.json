@@ -8,10 +8,12 @@
     "build:ui": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.tests.json",
     "test:ui": "node --test ui/tests/*.test.mts",
-    "check:ui": "npm run typecheck && npm run build:ui && npm run test:ui"
+    "check:ui": "npm run typecheck && npm run build:ui && npm run test:ui",
+    "fallow:audit": "fallow audit --gate new-only"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
+    "fallow": "3.59.0",
     "linkedom": "^0.18.15",
     "playwright": "^1.66.1",
     "typescript": "^7.1.2"
