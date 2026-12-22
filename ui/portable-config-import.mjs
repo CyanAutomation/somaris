@@ -1,22 +1,56 @@
 const GITHUB_RAW_HOST = 'raw.githubusercontent.com';
+const GITHUB_WEB_HOST = 'github.com';
 const MAX_REMOTE_CONFIG_BYTES = 1_048_576;
 const REMOTE_CONFIG_TIMEOUT_MS = 15_000;
-export function createGitHubRawConfigSource(input, fetchConfiguration = globalThis.fetch) {
+function parseGitHubConfigUrl(input) {
     const value = input.trim();
     if (!value || value.length > 2048)
-        throw new Error('Enter a GitHub raw file URL under 2,048 characters.');
+        throw new Error('Enter a GitHub configuration file URL under 2,048 characters.');
     let url;
     try {
         url = new URL(value);
     }
     catch {
-        throw new Error('Enter a valid GitHub raw file URL.');
+        throw new Error('Enter a valid GitHub configuration file URL.');
     }
+    if (url.protocol !== 'https:' || url.port || url.username || url.password || url.hash) {
+        throw new Error('Use a public HTTPS GitHub file URL without credentials or a fragment.');
+    }
+    return url;
+}
+function hasSafeGitHubPath(parts) {
+    return !parts.some(part => /%2f|%5c/i.test(part));
+}
+function normalizeRawGitHubConfigUrl(url) {
     const pathParts = url.pathname.split('/').filter(Boolean);
-    if (url.protocol !== 'https:' || url.hostname !== GITHUB_RAW_HOST || url.port || url.username || url.password || url.search || url.hash || pathParts.length < 4) {
-        throw new Error('Use a direct HTTPS raw.githubusercontent.com URL with no credentials, query, or fragment.');
+    if (url.search || pathParts.length < 4 || !hasSafeGitHubPath(pathParts)) {
+        throw new Error('Use a direct raw.githubusercontent.com file URL without a query or fragment.');
     }
-    const normalizedUrl = url.toString();
+    return url.toString();
+}
+function normalizeGitHubWebFileUrl(url) {
+    const pathParts = url.pathname.split('/').filter(Boolean);
+    if (pathParts.length < 5 || !hasSafeGitHubPath(pathParts)) {
+        throw new Error('Use a GitHub file link with a blob or raw path, or a raw.githubusercontent.com URL.');
+    }
+    const [owner, repository, kind, reference, ...filePath] = pathParts;
+    const isRawQuery = url.searchParams.size === 1 && url.searchParams.get('raw') === '1';
+    if (!owner || !repository || !reference || !filePath.length || !['blob', 'raw'].includes(kind || '') || (url.search && !isRawQuery)) {
+        throw new Error('Use a GitHub file link with a blob or raw path, or a raw.githubusercontent.com URL.');
+    }
+    const rawPath = [owner, repository, reference, ...filePath].join('/');
+    return new URL(`/${rawPath}`, 'https://raw.githubusercontent.com').toString();
+}
+export function normalizeGitHubConfigUrl(input) {
+    const url = parseGitHubConfigUrl(input);
+    if (url.hostname === GITHUB_RAW_HOST)
+        return normalizeRawGitHubConfigUrl(url);
+    if (url.hostname === GITHUB_WEB_HOST)
+        return normalizeGitHubWebFileUrl(url);
+    throw new Error('Use a GitHub file link with a blob or raw path, or a raw.githubusercontent.com URL.');
+}
+export function createGitHubRawConfigSource(input, fetchConfiguration = globalThis.fetch) {
+    const normalizedUrl = normalizeGitHubConfigUrl(input);
     return {
         name: normalizedUrl,
         async text() {

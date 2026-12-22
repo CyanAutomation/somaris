@@ -5,6 +5,7 @@ import { createLazyModule } from './lazy-module.mjs';
 import { SHELLY_LAN_DRIVERS, parseShellyOrigin, validateShellyComponentId } from './lan-enrollment.mjs';
 import { SnackbarQueue } from './snackbar.mjs';
 import { PortableConfigImportSession, createGitHubRawConfigSource } from './portable-config-import.mjs';
+import { clearRememberedConfigUrl, readRememberedConfigUrl, rememberConfigUrl } from './remembered-config-url.mjs';
 import { mountClock } from './clock.mjs';
 export { escapeHtml };
 const displayModes = new Set(DISPLAY_MODE_OPTIONS.map(([value]) => value));
@@ -991,7 +992,7 @@ let adminAuthError = null;
 let setupChecks = null;
 const portableConfigImport = new PortableConfigImportSession();
 let portableConfigImporting = false;
-let portableConfigSourceUrl = '';
+let portableConfigSourceUrl = readRememberedConfigUrl();
 const portableConfigPreviewNoticeKey = 'portable-config-preview-ready';
 function portableConfigRenderProps() {
     const snapshot = portableConfigImport.snapshot;
@@ -1004,6 +1005,65 @@ function portableConfigRenderProps() {
         portableConfigCanApply: snapshot.canApply,
         portableConfigImporting,
     };
+}
+function persistPortableConfigUrl(input) {
+    if (portableConfigImporting)
+        return;
+    const value = input.value.trim();
+    portableConfigSourceUrl = value;
+    if (!value) {
+        clearRememberedConfigUrl();
+        return;
+    }
+    try {
+        createGitHubRawConfigSource(value);
+        rememberConfigUrl(value);
+    }
+    catch { /* Keep the last valid URL so an unfinished edit survives a reload. */ }
+}
+function portableConfigPreviewHasChanges(preview) {
+    return !!preview && (preview.setting_changes.length > 0
+        || preview.rooms_added.length > 0
+        || preview.rooms_renamed.length > 0
+        || !!preview.rooms_presentation_changed?.length
+        || !!preview.ui_changes?.length);
+}
+function portableConfigApplyError(error) {
+    const apiError = error;
+    if (apiError?.code === 'configuration_state_busy') {
+        return { message: 'Somaris is busy saving live state. Your preview is ready; retry the import in a moment.', stale: false };
+    }
+    if (apiError?.status === 412) {
+        return { message: 'Somaris configuration changed after preview. Preview the import again before applying it.', stale: true };
+    }
+    return { message: `Configuration import failed: ${errorMessage(error)}`, stale: false };
+}
+function portableConfigApplySuccessMessage(appearanceSaved, hasChanges) {
+    if (!appearanceSaved)
+        return 'Service configuration imported, but appearance preferences could not be saved on this device.';
+    if (!hasChanges)
+        return 'Configuration import completed. No changes were needed.';
+    return 'Portable configuration imported.';
+}
+function handlePortableConfigSourceChange(target) {
+    const portableUrl = closestHtmlElement(target, '[data-config-import-url]');
+    if (portableUrl instanceof HTMLInputElement) {
+        persistPortableConfigUrl(portableUrl);
+        return true;
+    }
+    const portableFile = closestHtmlElement(target, '[data-config-import-file]');
+    if (!(portableFile instanceof HTMLInputElement))
+        return false;
+    if (portableConfigImporting)
+        return true;
+    portableConfigSourceUrl = '';
+    const urlInput = portableFile.closest('.portable-config-tools')?.querySelector('[data-config-import-url]');
+    if (urlInput)
+        urlInput.value = '';
+    portableConfigImport.selectFile(portableFile.files?.[0] || null);
+    snackbarQueue.dismissByKey(portableConfigPreviewNoticeKey);
+    render();
+    return true;
 }
 function loadServerSettings(force = false) {
     if (serverSettingsLoad)
@@ -2619,8 +2679,11 @@ async function previewPortableConfig() {
     const fileInput = document.querySelector('[data-config-import-file]');
     const url = urlInput?.value.trim() || portableConfigSourceUrl.trim();
     try {
-        if (url)
+        if (url) {
             portableConfigImport.selectSource(createGitHubRawConfigSource(url));
+            portableConfigSourceUrl = url;
+            rememberConfigUrl(url);
+        }
         else
             portableConfigImport.selectFile(fileInput?.files?.[0] || null);
     }
@@ -2707,18 +2770,19 @@ async function applyPortableConfig() {
                 uiPreferencesSaved = false;
             }
         }
+        const noChanges = !portableConfigPreviewHasChanges(portableConfigImport.snapshot.preview);
         portableConfigImport.clear();
-        portableConfigSourceUrl = '';
         snackbarQueue.dismissByKey(portableConfigPreviewNoticeKey);
         await Promise.all([refresh(), loadServerSettings(true)]);
-        snackbarQueue.push({ message: uiPreferencesSaved ? 'Portable configuration imported.' : 'Service configuration imported, but appearance preferences could not be saved on this device.', tone: uiPreferencesSaved ? 'success' : 'warning' });
+        const message = portableConfigApplySuccessMessage(uiPreferencesSaved, !noChanges);
+        snackbarQueue.push({ message, tone: uiPreferencesSaved ? 'success' : 'warning' });
     }
     catch (error) {
-        const message = `Configuration import failed: ${errorMessage(error)}`;
-        if (error?.status === 412)
-            portableConfigImport.invalidatePreview(message);
+        const failure = portableConfigApplyError(error);
+        if (failure.stale)
+            portableConfigImport.invalidatePreview(failure.message);
         else
-            portableConfigImport.setError(message);
+            portableConfigImport.setError(failure.message);
         render();
     }
     finally {
@@ -2998,19 +3062,8 @@ if (app) {
             previewPosition(id, Number(range.value));
         });
         app.addEventListener('change', (event) => {
-            const portableFile = closestHtmlElement(event.target, '[data-config-import-file]');
-            if (portableFile instanceof HTMLInputElement) {
-                if (portableConfigImporting)
-                    return;
-                portableConfigSourceUrl = '';
-                const urlInput = portableFile.closest('.portable-config-tools')?.querySelector('[data-config-import-url]');
-                if (urlInput)
-                    urlInput.value = '';
-                portableConfigImport.selectFile(portableFile.files?.[0] || null);
-                snackbarQueue.dismissByKey(portableConfigPreviewNoticeKey);
-                render();
+            if (handlePortableConfigSourceChange(event.target))
                 return;
-            }
             const lanDriver = closestHtmlElement(event.target, '[data-lan-driver]');
             if (lanDriver instanceof HTMLSelectElement) {
                 const form = lanDriver.closest('[data-enroll-lan]');
