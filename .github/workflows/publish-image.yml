@@ -38,8 +38,8 @@ jobs:
           version: 1.7.12
           files: .github/workflows/*.yml
 
-  test:
-    name: Test and lint Rust and UI
+  rust:
+    name: Test and lint Rust
     runs-on: ubuntu-latest
 
     steps:
@@ -81,6 +81,16 @@ jobs:
       - name: Run tests
         run: cargo test --locked
 
+  ui:
+    name: Type-check and test UI
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -94,14 +104,31 @@ jobs:
       - name: Audit npm dependencies
         run: npm audit --audit-level=high
 
-      - name: Install Chromium and WebKit for dashboard layout tests
-        run: npx playwright install --with-deps chromium webkit
+      - name: Install headless Chromium and WebKit for dashboard layout tests
+        run: npx playwright install --with-deps --only-shell chromium webkit
 
       - name: Type-check and test UI
         run: npm run check:ui
 
       - name: Check compiled UI modules are current
         run: git diff --exit-code -- ui/*.mjs
+
+  test:
+    # Preserve the existing required check and the image validation dependency.
+    name: Test and lint Rust and UI
+    if: ${{ always() }}
+    needs: [rust, ui]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require successful Rust and UI checks
+        env:
+          RUST_RESULT: ${{ needs.rust.result }}
+          UI_RESULT: ${{ needs.ui.result }}
+        run: |
+          if [[ "$RUST_RESULT" != success || "$UI_RESULT" != success ]]; then
+            echo "Required checks did not succeed: Rust=$RUST_RESULT, UI=$UI_RESULT" >&2
+            exit 1
+          fi
 
   dependency-audit:
     name: Audit Rust dependencies
