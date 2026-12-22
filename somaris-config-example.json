@@ -1,0 +1,19 @@
+{
+  "format": "somaris-config",
+  "version": 2,
+  "settings": {},
+  "rooms": [
+    {
+      "id": "72cda742-9097-4481-b638-7b89beea9ea9",
+      "name": "Hallway"
+    },
+    {
+      "id": "31d0083d-e817-4df2-ab57-29e6418d5cb1",
+      "name": "Master Bedroom"
+    }
+  ],
+  "ui": {
+    "theme": "auto",
+    "display_mode": "auto"
+  }
+}
