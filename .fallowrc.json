@@ -1,7 +1,9 @@
 {
   "entry": [
     "ui/app.mts",
-    "ui/api-docs.mts"
+    "ui/api-docs.mts",
+    "ui/sw.js",
+    "ui/tests/*.test.mts"
   ],
   "ignorePatterns": [
     "ui/*.mjs",

@@ -1,0 +1,50 @@
+name: Fallow advisory
+
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: Fallow changed-code advisory
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Report Fallow verdict
+        shell: bash
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${PR_BASE_SHA:-}" ]]; then
+            echo "::error::PR_BASE_SHA is empty; cannot determine the pull request merge base."
+            exit 2
+          fi
+          if ! base="$(git merge-base HEAD "$PR_BASE_SHA")"; then
+            echo "::error::Cannot determine the pull request merge base."
+            exit 2
+          fi
+          status=0
+          npm run fallow:audit -- --base "$base" || status=$?
+          case "$status" in
+            0) echo "Fallow advisory: no blocking findings. See the audit log." >> "$GITHUB_STEP_SUMMARY" ;;
+            1)
+              echo "::warning::Fallow reported new findings; see the audit log."
+              echo "Fallow advisory: new findings. See the audit log." >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            *)
+              echo "::error::Fallow could not complete (exit $status)."
+              exit "$status"
+              ;;
+          esac
