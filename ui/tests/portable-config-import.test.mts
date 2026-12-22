@@ -123,34 +123,41 @@ test('a version 2 file is previewed and its exact parsed configuration is retain
  assert.deepEqual(session.currentApply()?.configuration,configuration);
 });
 
-test('GitHub raw source accepts only public raw HTTPS URLs and fetches without credentials or redirects',async()=>{
- let receivedUrl='';
- let receivedOptions:RequestInit|undefined;
- const source=createGitHubRawConfigSource(
-  'https://raw.githubusercontent.com/example/somaris-config/0123456789abcdef/config.json',
-  async(input,init)=>{
-   receivedUrl=String(input);
+test('GitHub file links normalize to public raw HTTPS URLs and fetch without credentials or redirects',async()=>{
+ const urls=[
+  ['https://github.com/example/somaris-config/blob/main/config.json','https://raw.githubusercontent.com/example/somaris-config/main/config.json'],
+  ['https://github.com/example/somaris-config/blob/0123456789abcdef/config/somaris.json?raw=1','https://raw.githubusercontent.com/example/somaris-config/0123456789abcdef/config/somaris.json'],
+  ['https://github.com/example/somaris-config/raw/main/config.json','https://raw.githubusercontent.com/example/somaris-config/main/config.json'],
+  ['https://raw.githubusercontent.com/example/somaris-config/main/config.json','https://raw.githubusercontent.com/example/somaris-config/main/config.json'],
+ ] as const;
+ for(const [input,expectedUrl] of urls){
+  let receivedUrl='';
+  let receivedOptions:RequestInit|undefined;
+  const source=createGitHubRawConfigSource(input,async(request,init)=>{
+   receivedUrl=String(request);
    receivedOptions=init;
    return new Response('{"format":"somaris-config","version":2}',{
-    status:200,headers:{'Content-Type':'text/plain','Content-Length':'42'},
+    status:200,headers:{'Content-Type':'text/plain','Content-Length':'39'},
    });
-  },
- );
- assert.equal(source.name,'https://raw.githubusercontent.com/example/somaris-config/0123456789abcdef/config.json');
- assert.equal(await source.text(),'{"format":"somaris-config","version":2}');
- assert.equal(receivedUrl,source.name);
- assert.equal(receivedOptions?.mode,'cors');
- assert.equal(receivedOptions?.credentials,'omit');
- assert.equal(receivedOptions?.redirect,'error');
- assert.equal(receivedOptions?.referrerPolicy,'no-referrer');
+  });
+  assert.equal(source.name,expectedUrl);
+  assert.equal(await source.text(),'{"format":"somaris-config","version":2}');
+  assert.equal(receivedUrl,expectedUrl);
+  assert.equal(receivedOptions?.mode,'cors');
+  assert.equal(receivedOptions?.credentials,'omit');
+  assert.equal(receivedOptions?.redirect,'error');
+  assert.equal(receivedOptions?.referrerPolicy,'no-referrer');
+ }
 });
 
-test('GitHub raw source rejects local, insecure, credentialed, and query-bearing URLs before fetching',()=>{
+test('GitHub source rejects local, insecure, credentialed, ambiguous, and unsafe URLs before fetching',()=>{
  for(const url of [
   'http://raw.githubusercontent.com/example/repo/main/config.json',
-  'https://github.com/example/repo/blob/main/config.json',
   'https://user@raw.githubusercontent.com/example/repo/main/config.json',
   'https://raw.githubusercontent.com/example/repo/main/config.json?token=secret',
+  'https://github.com/example/repo/blob/main/config.json?token=secret',
+  'https://github.com/example/repo/tree/main/config.json',
+  'https://github.com.example.invalid/example/repo/blob/main/config.json',
   'https://raw.githubusercontent.com.example.invalid/example/repo/main/config.json',
  ]){
   assert.throws(()=>createGitHubRawConfigSource(url,async()=>new Response('{}')));

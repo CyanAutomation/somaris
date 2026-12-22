@@ -57,6 +57,8 @@ import {
   renderServiceHealthSummary,
   renderChoiceField,
   renderFileField,
+  renderUrlField,
+  renderInlineNotice,
   renderPortableConfigPreview,
   renderPortableConfigImport,
 } from '../components.mjs';
@@ -438,6 +440,32 @@ test('portable configuration import component only enables Apply for its current
  }));
  assert.equal(applying.querySelector<HTMLInputElement>('[data-config-import-file]')?.disabled,true);
  assert.equal(applying.querySelector('[data-config-import]')?.hasAttribute('disabled'),true);
+});
+
+test('portable configuration import keeps a no-change preview actionable and accessible',()=>{
+ const markup=parseMarkup(renderPortableConfigImport({
+  fileName:'same-config.json',
+  preview:{setting_changes:[],rooms_added:[],rooms_renamed:[],skipped_environment_settings:[],pending_restart:[]},
+  error:null,canApply:true,
+ }));
+ const noChanges=markup.querySelector('[data-config-no-changes]');
+ assert.equal(noChanges?.getAttribute('role'),'status');
+ assert.match(noChanges?.textContent||'',/no changes detected/i);
+ assert.equal(markup.querySelector('[data-config-import]')?.hasAttribute('disabled'),false);
+});
+
+test('shared URL and inline notice primitives escape content and keep accessible descriptions',()=>{
+ const field=parseMarkup(renderUrlField({
+  id:'source-url',name:'source_url',label:'Configuration source',value:'https://example.test/a?b=1&c=2',
+  hint:'Edit or clear this remembered URL.',dataAttribute:'data-source-url',autocomplete:'url',
+ }));
+ const input=field.querySelector<HTMLInputElement>('[data-source-url]');
+ assert.equal(input?.value,'https://example.test/a?b=1&c=2');
+ assert.equal(input?.getAttribute('aria-describedby'),'source-url-hint');
+ assert.match(field.textContent||'',/Edit or clear this remembered URL/);
+ const notice=parseMarkup(renderInlineNotice({message:'No changes <yet>.',dataAttribute:'data-test-notice'}));
+ assert.equal(notice.querySelector('[data-test-notice]')?.getAttribute('role'),'status');
+ assert.equal(notice.textContent,'No changes <yet>.');
 });
 
 test('portable configuration import exposes GitHub URL and compatibility export controls',()=>{

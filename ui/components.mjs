@@ -245,6 +245,13 @@ function renderFieldValidation({ errorId, dataAttribute }) {
 export function renderTextField(options) {
     return renderInputField({ ...options, type: 'text' });
 }
+export function renderUrlField({ id, name, label, value = '', autocomplete = 'url', hint, dataAttribute, disabled = false }) {
+    const safeId = escapeHtml(id);
+    const safeDataAttribute = dataAttribute && /^data-[a-z0-9-]+$/.test(dataAttribute) ? ` ${dataAttribute}=""` : '';
+    const hintMarkup = hint ? `<span class="field-hint" id="${safeId}-hint">${escapeHtml(hint)}</span>` : '';
+    const describedBy = hint ? ` aria-describedby="${safeId}-hint"` : '';
+    return `<label class="field" for="${safeId}"><span>${escapeHtml(label)}</span><input id="${safeId}" name="${escapeHtml(name)}" type="url" inputmode="url" value="${escapeHtml(value)}" autocomplete="${escapeHtml(autocomplete)}" autocorrect="off" autocapitalize="none" spellcheck="false"${safeDataAttribute}${describedBy}${disabled ? ' disabled' : ''}>${hintMarkup}</label>`;
+}
 export function renderPasswordField(options) {
     return renderInputField({ ...options, type: 'password' });
 }
@@ -254,6 +261,10 @@ export function renderFileField({ id, label, accept, dataAttribute, hint, disabl
     const describedBy = hint ? ` aria-describedby="${safeId}-hint"` : '';
     const hintMarkup = hint ? `<span class="field-hint" id="${safeId}-hint">${escapeHtml(hint)}</span>` : '';
     return `<label class="field file-field" for="${safeId}"><span>${escapeHtml(label)}</span><input id="${safeId}" type="file" accept="${escapeHtml(accept)}"${safeDataAttribute}${describedBy}${disabled ? ' disabled' : ''}>${hintMarkup}</label>`;
+}
+export function renderInlineNotice({ message, role = 'status', dataAttribute }) {
+    const safeDataAttribute = dataAttribute && /^data-[a-z0-9-]+$/.test(dataAttribute) ? ` ${dataAttribute}=""` : '';
+    return `<p class="notice" role="${role}"${safeDataAttribute}>${escapeHtml(message)}</p>`;
 }
 export function renderPortableConfigPreview(preview) {
     const settingChanges = preview.setting_changes.map(change => {
@@ -276,7 +287,7 @@ export function renderPortableConfigPreview(preview) {
     const uiChanges = (preview.ui_changes || []).map(change => `<li><strong>${escapeHtml(change.key.replaceAll('_', ' '))}</strong><span>${escapeHtml(change.current)} → ${escapeHtml(change.imported)}</span><span>Saved on this device</span></li>`).join('');
     const changesMarkup = settingChanges || roomChanges.length || uiChanges
         ? `<ul class="portable-config-preview__changes">${settingChanges}${roomChanges.map(change => `<li>${escapeHtml(change)}</li>`).join('')}${uiChanges}</ul>`
-        : '<p class="subtle">No changes detected.</p>';
+        : renderInlineNotice({ message: 'No changes detected. You can still complete this import.', dataAttribute: 'data-config-no-changes' });
     const skipped = preview.skipped_environment_settings.length
         ? `<p class="notice">${preview.skipped_environment_settings.map(key => `${escapeHtml(key.replaceAll('_', ' '))} is managed by this service's environment and will be left unchanged.`).join(' ')}</p>` : '';
     const restart = preview.pending_restart.length
@@ -294,7 +305,11 @@ export function renderPortableConfigImport({ fileName, sourceUrl = '', preview, 
         id: 'portable-config-file', label: 'Configuration file', accept: '.json,application/json',
         dataAttribute: 'data-config-import-file', hint: 'Choose a Somaris JSON configuration to preview.', disabled: applying,
     });
-    const remoteField = `<label class="field" for="portable-config-url"><span>GitHub raw configuration URL</span><input id="portable-config-url" name="configuration_url" type="url" value="${escapeHtml(sourceUrl)}" autocomplete="url" autocorrect="off" autocapitalize="none" spellcheck="false" data-config-import-url aria-describedby="portable-config-url-hint"${applying ? ' disabled' : ''}><span class="field-hint" id="portable-config-url-hint">Use a public HTTPS raw.githubusercontent.com file URL. A commit-pinned URL is repeatable.</span></label>`;
+    const remoteField = renderUrlField({
+        id: 'portable-config-url', name: 'configuration_url', label: 'GitHub configuration URL', value: sourceUrl,
+        dataAttribute: 'data-config-import-url', disabled: applying,
+        hint: 'Paste a GitHub file link or raw URL. This URL is remembered in this browser when previewed; clear or edit it to change sources. A commit-pinned URL is repeatable.',
+    });
     const selected = fileName
         ? `<p class="subtle" data-config-selected>Selected: ${escapeHtml(fileName)}</p>`
         : '<p class="subtle" data-config-selected hidden></p>';
