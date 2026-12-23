@@ -9,6 +9,7 @@ import { clearRememberedConfigUrl, readRememberedConfigUrl, rememberConfigUrl } 
 import { mountClock } from './clock.mjs';
 import { blindActionReason, blindCommandAllowed, blindControlReasonId, createBlindControlPolicy, positionKeyboardValue } from './blind-control.mjs';
 import { captureOpenDisclosures, restoreOpenDisclosures, scrollPositionAfterRender, shouldDeferRefreshRender } from './render-state.mjs';
+import { reconcileMarkup } from './dom-reconcile.mjs';
 import { buildBatchScopePreview, sameBatchScope } from './batch-scope.mjs';
 export { shouldDeferRefreshRender };
 export { escapeHtml };
@@ -1310,7 +1311,7 @@ function handlePortableConfigSourceChange(target) {
         urlInput.value = '';
     portableConfigImport.selectFile(portableConfigSelectedFile);
     snackbarQueue.dismissByKey(portableConfigPreviewNoticeKey);
-    render();
+    render(true);
     return true;
 }
 function loadServerSettings(force = false) {
@@ -1394,7 +1395,13 @@ function restoreRenderFocus(app, focus) {
 function healthFreshnessRenderProps() {
     return { diagnosticsCheckedAt, diagnosticsCheckError, setupChecksCheckedAt, setupChecksError };
 }
-function render() {
+function commitMarkup(target, markup, preserveDOM, routeChanged) {
+    if (preserveDOM && !routeChanged)
+        reconcileMarkup(target, markup, { preservePositionId: positionInteractionId });
+    else
+        target.innerHTML = markup;
+}
+function render(preserveDOM = false) {
     if (!app)
         return;
     pendingQuietRender = false;
@@ -1426,7 +1433,8 @@ function render() {
             return;
         app.removeAttribute('aria-busy');
         app.removeAttribute('aria-label');
-        app.innerHTML = `${state.demoMode ? renderDemoBanner() : ''}${content}${document.documentElement.dataset.displayMode === 'panel' ? '' : renderMobileTabs(route)}`;
+        const markup = `${state.demoMode ? renderDemoBanner() : ''}${content}${document.documentElement.dataset.displayMode === 'panel' ? '' : renderMobileTabs(route)}`;
+        commitMarkup(app, markup, preserveDOM, routeChanged);
         restoreOpenDisclosures(app, openDisclosures);
         for (const input of app.querySelectorAll('[data-codepoint-min], [data-codepoint-max]'))
             syncPassphraseLengthValidity(input);

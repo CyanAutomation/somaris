@@ -56,6 +56,7 @@ import {mountClock} from './clock.mjs';
 import {blindActionReason,blindCommandAllowed,blindControlReasonId,createBlindControlPolicy,positionKeyboardValue} from './blind-control.mjs';
 import type {BlindControlPolicy} from './blind-control.mjs';
 import {captureOpenDisclosures,restoreOpenDisclosures,scrollPositionAfterRender,shouldDeferRefreshRender} from './render-state.mjs';
+import {reconcileMarkup} from './dom-reconcile.mjs';
 import {buildBatchScopePreview,sameBatchScope} from './batch-scope.mjs';
 import type {BatchScopePreview} from './batch-scope.mjs';
 
@@ -1308,7 +1309,7 @@ function handlePortableConfigSourceChange(target:EventTarget|null):boolean {
  if(urlInput)urlInput.value='';
  portableConfigImport.selectFile(portableConfigSelectedFile);
  snackbarQueue.dismissByKey(portableConfigPreviewNoticeKey);
- render();
+ render(true);
  return true;
 }
 function loadServerSettings(force=false): Promise<void> {
@@ -1362,7 +1363,11 @@ function restoreRenderFocus(app:HTMLElement,focus:{action:string|null;positionGr
 function healthFreshnessRenderProps(){
  return {diagnosticsCheckedAt,diagnosticsCheckError,setupChecksCheckedAt,setupChecksError};
 }
-function render(): void {
+function commitMarkup(target:HTMLElement,markup:string,preserveDOM:boolean,routeChanged:boolean):void {
+ if(preserveDOM&&!routeChanged)reconcileMarkup(target,markup,{preservePositionId:positionInteractionId});
+ else target.innerHTML=markup;
+}
+function render(preserveDOM=false): void {
  if(!app)return;
  pendingQuietRender=false;
  const route=page();
@@ -1390,7 +1395,8 @@ function render(): void {
   if(!app||revision!==pageRenderRevision||route!==page())return;
   app.removeAttribute('aria-busy');
   app.removeAttribute('aria-label');
-  app.innerHTML=`${state.demoMode?renderDemoBanner():''}${content}${document.documentElement.dataset.displayMode==='panel'?'':renderMobileTabs(route)}`;
+  const markup=`${state.demoMode?renderDemoBanner():''}${content}${document.documentElement.dataset.displayMode==='panel'?'':renderMobileTabs(route)}`;
+  commitMarkup(app,markup,preserveDOM,routeChanged);
   restoreOpenDisclosures(app,openDisclosures);
   for(const input of app.querySelectorAll<HTMLInputElement>('[data-codepoint-min], [data-codepoint-max]'))syncPassphraseLengthValidity(input);
   for(const popover of app.querySelectorAll<HTMLElement>('[popover]'))popover.addEventListener('toggle',()=>{

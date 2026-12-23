@@ -135,6 +135,7 @@ async fn service_worker_is_allowed_to_control_the_root_scope_and_skips_api_respo
     let worker = String::from_utf8_lossy(&body);
     assert!(worker.contains("url.pathname.startsWith('/api/')"));
     assert!(worker.contains("precache-manifest"));
+    assert!(worker.contains("'/ui/dom-reconcile.mjs'"));
     assert!(worker.contains("'/ui/add-page.mjs'"));
     assert!(worker.contains("'/ui/device-discovery.mjs'"));
     assert!(worker.contains("'/ui/lan-enrollment.mjs'"));

@@ -38,3 +38,20 @@ test('reconciliation updates attributes and removes obsolete children without re
  assert.equal(root.querySelector('#old'),null);
  assert.equal(root.querySelector('#fresh')?.textContent,'Fresh');
 });
+
+test('reconciliation preserves the active position preview through a refresh',()=>{
+ const root=fixture('<article><div data-position-graphic="blind-1" data-preview="42"><span class="blind-art__fill" style="--blind-fill:42%"></span></div><input type="range" data-position-input="blind-1" value="42"><output data-position-output="blind-1">42%</output></article>');
+ const graphic=root.querySelector<HTMLElement>('[data-position-graphic="blind-1"]')!;
+ const range=root.querySelector<HTMLInputElement>('[data-position-input="blind-1"]')!;
+ const output=root.querySelector<HTMLOutputElement>('[data-position-output="blind-1"]')!;
+ range.value='42';
+ output.value='42%';
+
+ reconcileMarkup(root,'<article><div data-position-graphic="blind-1"><span class="blind-art__fill" style="--blind-fill:10%"></span></div><input type="range" data-position-input="blind-1" value="10"><output data-position-output="blind-1">10%</output></article>',{preservePositionId:'blind-1'});
+
+ assert.strictEqual(root.querySelector('[data-position-graphic="blind-1"]'),graphic);
+ assert.equal(graphic.getAttribute('data-preview'),'42');
+ assert.equal(graphic.querySelector('.blind-art__fill')?.getAttribute('style'),'--blind-fill:42%');
+ assert.equal(range.value,'42');
+ assert.equal(output.value,'42%');
+});
