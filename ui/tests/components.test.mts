@@ -317,6 +317,49 @@ test('position presets expose the selected target and its accessible action', ()
   assert.equal(disabled?.hasAttribute('disabled'), true);
 });
 
+test('unavailable position controls share one accessible reason',()=>{
+ const unavailable=parseMarkup(renderBlindActions({
+  deviceId:'blind-1',blindLabel:'Hallway',supportsPosition:true,disabled:true,
+  disabledReason:'Somaris is disconnected. Reconnect before sending commands.',
+ }));
+ const reasons=[...unavailable.querySelectorAll<HTMLElement>('.control-reason')];
+ assert.equal(reasons.length,1);
+ const reasonId=reasons[0]?.id;
+ assert.ok(reasonId);
+ assert.equal(reasons[0]?.textContent,'Somaris is disconnected. Reconnect before sending commands.');
+ for(const control of unavailable.querySelectorAll<HTMLElement>('.controls button, [data-position-input]')){
+  assert.equal(control.getAttribute('aria-describedby'),reasonId);
+  assert.equal(control.hasAttribute('disabled'),true);
+ }
+});
+
+test('moving blind cards pair the reported position with the requested target',()=>{
+ const card=parseMarkup(renderBlindCard({
+  id:'blind-1',label:'Hallway',availabilityLabel:'Moving',availabilityStatus:'ready',
+  positionPercent:45,movementStatus:'closing',targetPositionPercent:30,
+  controlsMarkup:renderBlindActions({deviceId:'blind-1',blindLabel:'Hallway'}),
+ }));
+ assert.deepEqual([...card.querySelectorAll('.position-readout__value')].map(value=>value.textContent),['55% open','70% open']);
+ assert.equal(card.querySelector('.position-readout')?.getAttribute('aria-label'),'Position feedback');
+ assert.match(card.querySelector('.blind-state__label')?.textContent||'',/Closing/);
+});
+
+test('unavailable position graphics expose a disabled accessible slider',()=>{
+ const card=parseMarkup(renderBlindCard({
+  id:'blind-1',label:'Hallway',availabilityLabel:'Offline',availabilityStatus:'unavailable',
+  positionPercent:null,movementStatus:'unavailable',supportsPosition:true,positionDisabled:true,
+  positionReasonId:'position-unavailable',
+  controlsMarkup:renderBlindActions({deviceId:'blind-1',blindLabel:'Hallway',supportsPosition:true,disabled:true}),
+ }));
+ const graphic=card.querySelector<HTMLElement>('[data-position-graphic="blind-1"]');
+ assert.equal(graphic?.getAttribute('role'),'slider');
+ assert.equal(graphic?.getAttribute('aria-disabled'),'true');
+ assert.equal(graphic?.getAttribute('tabindex'),'-1');
+ assert.equal(graphic?.getAttribute('aria-describedby'),'position-unavailable');
+ assert.equal(graphic?.getAttribute('aria-valuetext'),'Position unavailable');
+ assert.equal(graphic?.getAttribute('aria-label'),'Blind position for Hallway, percent open');
+});
+
 test('direct blind graphic is a keyboard accessible percent-open slider with a drag cue', () => {
   const regular = renderBlindCard({
     id:'blind-1', label:'Hallway', availabilityLabel:'Online', availabilityStatus:'ready',
@@ -1183,6 +1226,15 @@ test('batch confirmation lists the exact ready and excluded members in its scope
  assert.deepEqual([...root.querySelectorAll('.batch-preview__ready li')].map(item=>item.textContent),['Office blind']);
  assert.deepEqual([...root.querySelectorAll('.batch-preview__excluded li')].map(item=>item.textContent),['Guest blind · stale observation']);
  assert.equal(root.querySelector('[data-action="batch-scope-confirm:room~room-1"]')?.textContent?.trim(),'Close room');
+});
+
+test('batch confirmation leaves Cancel available when no targets are ready',()=>{
+ const root=parseMarkup(renderBatchScopeConfirmation({
+  action:'open',targetIds:['blind-1'],expectedReadyIds:[],readyTargets:[],
+  excluded:[{id:'blind-1',label:'Hallway',reason:'unavailable'}],
+ },'global'));
+ assert.equal(root.querySelector('[data-action="batch-scope-confirm:global"]')?.hasAttribute('disabled'),true);
+ assert.equal(root.querySelector('[data-action="batch-action-cancel"]')?.hasAttribute('disabled'),false);
 });
 
 test('service health summary has a plain-language lead and demo-only details can be grouped',()=>{
