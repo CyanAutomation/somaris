@@ -7,12 +7,13 @@ Somaris dashboard TypeScript, browser service worker, and UI tests. Keep Rust an
 After staging JavaScript or TypeScript changes, run `npm ci` if needed and `npm run fallow:audit -- --staged` using the lockfile-installed tool. Review new findings; fix or explain them and report the verdict before committing. If the audit cannot run, say so; do not suppress findings or substitute a global tool. Continue running the existing tests, type checks, and security checks.
 
 
-Before pushing or declaring the PR ready, also audit the full proposed PR delta (including previously committed changes), using the same installed tool and scope. Use the actual PR target if it is not `main`. Refresh the target branch and obtain its merge base with your branch; from the repository root run:
+Before pushing or declaring the PR ready, also audit the full proposed PR delta (including previously committed changes), using the same installed tool and scope. Set `TARGET_BRANCH` to the actual PR target branch before running the commands (for example, `main`). Refresh the target branch and obtain its merge base with your branch; from the repository root run:
 
 ```sh
-git fetch --no-tags origin main
-base=$(git merge-base HEAD origin/main)
-npm run fallow:audit -- --base "$base"
+: "${TARGET_BRANCH:?Set TARGET_BRANCH to the actual PR target branch}" &&
+  git fetch --no-tags origin "refs/heads/$TARGET_BRANCH" &&
+  base=$(git merge-base HEAD FETCH_HEAD) &&
+  npm run fallow:audit -- --base "$base"
 ```
 
 Do not confuse a successful staged audit with a clean full-PR audit. Report the actual verdict (clean, warnings, introduced findings, or execution error), distinguishing new findings from inherited findings. Fix or explain new findings without weakening tests or adding broad suppressions; if the target or audit cannot be resolved, report that limitation instead of claiming a pass. CI reporting is advisory; its green job status alone is not proof of a clean audit.
