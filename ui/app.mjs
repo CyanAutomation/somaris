@@ -1,4 +1,4 @@
-import { escapeHtml, renderBlindActions, renderBlindCard, renderBlindStatus, movementStatusFromPositions, renderIcon, renderButton, renderIconButton, renderLinkButton, renderDismissButton, renderDemoBanner, renderRoomGroup, renderRoomSection, renderRoomCollection, renderRoomPicker, roomFromChoice, renderServiceSummary, renderIconLinkButton, renderDestructiveButton, renderConfirmationPanel, renderDeviceList, renderChoiceField, renderTopbarActions, DISPLAY_MODE_OPTIONS, renderHomeSupportingSections, syncLanComponentField, renderBatchControls, renderPanelNotice, renderInfoGrid, renderBatteryReading, renderRelativeTime, relativeTimeLabel, renderActivitySection, renderBackButton, renderMotorSpeedControl, renderCalibrationControls, renderEmptyState, renderHomeContent, renderEnrollmentConfirmation, renderPageHeader, renderDisclosure, renderMobileTabs, renderSnackbar, renderSnackbarRegion, } from './components.mjs';
+import { escapeHtml, renderBlindActions, renderBlindCard, renderBlindStatus, movementStatusFromPositions, renderIcon, renderButton, renderIconButton, renderLinkButton, renderDismissButton, renderDemoBanner, renderRoomGroup, renderRoomSections, renderRoomCollection, renderRoomPicker, roomFromChoice, renderServiceSummary, renderIconLinkButton, renderDestructiveButton, renderConfirmationPanel, renderDeviceList, renderChoiceField, renderTopbarActions, DISPLAY_MODE_OPTIONS, renderHomeSupportingSections, syncLanComponentField, renderBatchControls, renderPanelNotice, renderInfoGrid, renderBatteryReading, renderRelativeTime, relativeTimeLabel, renderActivitySection, renderBackButton, renderMotorSpeedControl, renderCalibrationControls, renderEmptyState, renderHomeContent, renderEnrollmentConfirmation, renderPageHeader, renderDisclosure, renderMobileTabs, renderSnackbar, renderSnackbarRegion, } from './components.mjs';
 import { UI_PAGE_SIZE, windowPage, renderLoadMore } from './pagination.mjs';
 import { changeAdministratorPassphrase, passphraseConfirmationError, passphraseLengthError } from './admin-auth.mjs';
 import { createLazyModule } from './lazy-module.mjs';
@@ -200,7 +200,8 @@ export function relativeAt(date, now) {
         return `Last heard from ${Math.floor(seconds / 60)} min ago`;
     if (seconds < 86400)
         return `Last heard from ${Math.floor(seconds / 3600)} hr ago`;
-    return `Last heard from ${Math.floor(seconds / 86400)} days ago`;
+    const days = Math.floor(seconds / 86400);
+    return `Last heard from ${days} ${days === 1 ? 'day' : 'days'} ago`;
 }
 export function openPercentFromClosedPercent(value) {
     return 100 - Math.max(0, Math.min(100, Math.round(value)));
@@ -396,6 +397,38 @@ export function roomSummariesFromDevices(devices, savedRooms = []) {
             return leftOrder - rightOrder;
         return left.name.localeCompare(right.name, undefined, { sensitivity: 'base' });
     });
+}
+function savedRoomForDevice(device, savedRooms) {
+    const roomId = device.enrollment.room_id;
+    const savedById = roomId ? savedRooms.find(room => room.id === roomId) : undefined;
+    const roomName = device.enrollment.room?.trim().toLowerCase();
+    return savedById || (roomName ? savedRooms.find(room => room.name.trim().toLowerCase() === roomName) : undefined);
+}
+function managedRoomGroups(devices, savedRooms) {
+    const groups = new Map();
+    const unassigned = [];
+    for (const device of devices) {
+        const enrollment = device.enrollment;
+        const roomName = enrollment.room?.trim();
+        if (!roomName) {
+            unassigned.push(device);
+            continue;
+        }
+        const saved = savedRoomForDevice(device, savedRooms);
+        const room = saved?.name.trim() || roomName;
+        const roomId = saved?.id || `name:${room.toLowerCase()}`;
+        let group = groups.get(roomId);
+        if (!group) {
+            group = { room, roomId, devices: [], presentation: saved?.presentation };
+            groups.set(roomId, group);
+        }
+        group.devices.push(device);
+    }
+    const order = new Map(roomSummariesFromDevices(devices, savedRooms).map((room, index) => [
+        room.id || `name:${room.name.trim().toLowerCase()}`, index,
+    ]));
+    const assigned = [...groups.values()].sort((left, right) => (order.get(left.roomId) ?? 0) - (order.get(right.roomId) ?? 0));
+    return [...assigned, ...(unassigned.length ? [{ room: 'Unassigned', roomId: 'unassigned', devices: unassigned }] : [])];
 }
 export function renderDashboardRoomHeading(room) {
     return renderRoomGroup({ room });
@@ -638,7 +671,7 @@ function regularCardMessageMarkup(message, tone, availability, cooldown, calibra
         calibration ? `<p class="message warn">${esc(calibration)}</p>` : '',
     ].join('');
 }
-export function renderManagedDeviceCard(device, dashboard, panelMode, now = Date.now(), showRoom = false, mobileMode = false) {
+export function renderManagedDeviceCard(device, dashboard, panelMode, now = Date.now(), showRoom = false, mobileMode = false, desktopOverview = false) {
     const e = device.enrollment, o = observationFor(device, dashboard.observations), [label, tone] = availability(device.availability), p = device.position?.current_closed_percent;
     const blindLabel = e.label ?? 'Blind';
     const cooldownUntil = device.gatt_readiness?.cooldown_until;
@@ -649,7 +682,7 @@ export function renderManagedDeviceCard(device, dashboard, panelMode, now = Date
     const disabled = !!dashboard.serviceError || globalThis.navigator?.onLine === false || device.availability !== 'ready';
     const availabilityDetail = cardAvailabilityDetail(device);
     const calibrationDetail = cardCalibrationDetail(device);
-    const desktopOverview = !panelMode && !mobileMode && showRoom;
+    const desktopOverviewMode = !panelMode && !mobileMode && desktopOverview;
     const command = dashboard.commands[e.id];
     let disabledReason = '';
     if (disabled)
@@ -674,7 +707,7 @@ export function renderManagedDeviceCard(device, dashboard, panelMode, now = Date
         currentClosedPercent: p,
         currentPositionFresh: device.position_freshness === 'fresh',
         disabledReason,
-        positionDisclosure: desktopOverview,
+        positionDisclosure: desktopOverviewMode,
     });
     let messageMarkup = cardMessageMarkup(panelMode, message, msgTone, availabilityDetail, cooldownDetail, calibrationDetail);
     const detailsButton = renderButton({ label: 'Details ›', accessibleLabel: `View details for ${blindLabel}`, action: `details:${e.id}`, variant: 'details-link-button' });
@@ -685,26 +718,28 @@ export function renderManagedDeviceCard(device, dashboard, panelMode, now = Date
         availabilityStatus: device.availability,
         positionPercent: p, targetPositionPercent: device.position?.target_closed_percent ?? p,
         movementStatus: commandAwareMovementStatus(o?.movement_status ?? 'unavailable', command), blindLines: lines,
-        controlsMarkup, messageMarkup, footerMarkup, panelMode, mobileMode, desktopOverview,
+        controlsMarkup, messageMarkup, footerMarkup, panelMode, mobileMode, desktopOverview: desktopOverviewMode,
         supportsPosition: device.capabilities?.set_position === true,
         showPositionCue: !positionCueDismissed && dashboard.managed.find(item => item.capabilities?.set_position === true)?.enrollment.id === e.id,
         showRoom: showRoom && !panelMode,
     });
 }
-function card(device, showRoom = false, mobileMode = false) {
-    return renderManagedDeviceCard(device, state, document.documentElement.dataset.displayMode === 'panel', Date.now(), showRoom, mobileMode);
+function card(device, showRoom = false, mobileMode = false, desktopOverview = false) {
+    return renderManagedDeviceCard(device, state, document.documentElement.dataset.displayMode === 'panel', Date.now(), showRoom, mobileMode, desktopOverview);
 }
 function activityPanel(expandedOverride) {
     const entries = state.activity || [];
+    const activityRoute = expandedOverride === true;
+    const visibleEntries = activityRoute ? entries : entries.slice(0, 5);
     const list = entries.length
-        ? `<ol class="activity-list">${entries.map(entry => {
+        ? `<ol class="activity-list">${visibleEntries.map(entry => {
             const occurredAt = entry.completed_at || entry.occurred_at;
             const detail = entry.detail && entry.kind !== 'command' && entry.kind !== 'simulator_settings_changed' && entry.kind !== 'simulator_reset' ? `<span class="subtle">${esc(entry.detail)}</span>` : '';
             return `<li class="activity-item"><span class="activity-copy">${esc(activityMessage(entry))}${detail}</span>${renderRelativeTime(occurredAt, Date.now())}</li>`;
         }).join('')}</ol>`
         : '<div class="panel activity-empty"><p>Changes you make will show up here.</p></div>';
     const expanded = expandedOverride ?? activityCollapsedByUser ?? document.documentElement.dataset.displayMode !== 'mobile';
-    return renderActivitySection({ count: entries.length, expanded, listMarkup: list });
+    return renderActivitySection({ count: entries.length, expanded, listMarkup: list, heading: 'Recent activity', viewAllHref: activityRoute ? undefined : '#activity' });
 }
 function home() {
     const panelMode = document.documentElement.dataset.displayMode === 'panel';
@@ -731,46 +766,17 @@ function home() {
         : null;
     if (mobileDevice)
         selectedMobileBlindId = mobileDevice.enrollment.id;
-    const roomMap = new Map();
-    const unassigned = [];
-    if (!panelMode) {
-        for (const device of state.managed) {
-            const room = device.enrollment.room?.trim();
-            if (!room) {
-                unassigned.push(device);
-                continue;
-            }
-            const key = room.toLowerCase();
-            let group = roomMap.get(key);
-            if (!group) {
-                const saved = state.rooms.find(summary => device.enrollment.room_id ? summary.id === device.enrollment.room_id : summary.name.trim().toLowerCase() === key);
-                group = { room, devices: [], presentation: saved?.presentation };
-                roomMap.set(key, group);
-            }
-            group.devices.push(device);
-        }
-    }
-    const roomGroups = !panelMode && state.managed.length
-        ? [...[...roomMap.values()].sort((left, right) => {
-                const leftOrder = left.presentation?.display_order;
-                const rightOrder = right.presentation?.display_order;
-                if (leftOrder !== undefined && rightOrder === undefined)
-                    return -1;
-                if (leftOrder === undefined && rightOrder !== undefined)
-                    return 1;
-                if (leftOrder !== undefined && rightOrder !== undefined && leftOrder !== rightOrder)
-                    return leftOrder - rightOrder;
-                return left.room.localeCompare(right.room, undefined, { sensitivity: 'base' });
-            }), ...(unassigned.length ? [{ room: 'Unassigned', devices: unassigned }] : [])]
-        : [];
+    const roomGroups = !panelMode && state.managed.length ? managedRoomGroups(state.managed, state.rooms) : [];
     const visibleRoomGroups = roomGroups.filter(group => group.devices.some(device => visibleIds.has(device.enrollment.id)));
     const roomGroupsMarkup = desktopOverview && state.managed.length
-        ? renderRoomCollection({ groupsMarkup: `<div class="grid room-overview__grid">${state.managed.map(device => card(device, true)).join('')}</div>` })
-        : visibleRoomGroups.length ? renderRoomCollection({ groupsMarkup: visibleRoomGroups.map(group => renderRoomSection({
-                room: group.room,
-                presentation: group.presentation,
+        ? renderRoomCollection({ groupsMarkup: renderRoomSections(visibleRoomGroups.map(group => ({
+                room: group.room, roomId: group.roomId, presentation: group.presentation,
+                cardsMarkup: group.devices.filter(device => visibleIds.has(device.enrollment.id)).map(device => card(device, false, false, true)).join(''),
+            }))) })
+        : visibleRoomGroups.length ? renderRoomCollection({ groupsMarkup: renderRoomSections(visibleRoomGroups.map(group => ({
+                room: group.room, roomId: group.roomId, presentation: group.presentation,
                 cardsMarkup: group.devices.filter(device => visibleIds.has(device.enrollment.id)).map(device => card(device, true)).join(''),
-            })).join('') }) : '';
+            }))) }) : '';
     const mobilePicker = mobileMode && state.managed.length > 1 ? renderChoiceField({
         id: 'mobile-blind-picker', label: 'Choose a blind', name: 'blind', selectedValue: mobileDevice?.enrollment.id || '',
         options: state.managed.map(device => ({
@@ -1925,7 +1931,7 @@ function patchCards() {
         if (!current)
             continue;
         const nextTemplate = document.createElement('template');
-        nextTemplate.innerHTML = renderManagedDeviceCard(device, state, panelMode, Date.now(), desktopOverview, mobileMode);
+        nextTemplate.innerHTML = renderManagedDeviceCard(device, state, panelMode, Date.now(), false, mobileMode, desktopOverview);
         const next = nextTemplate.content.querySelector('[data-device-card]');
         if (!next)
             continue;
@@ -2285,7 +2291,7 @@ function changeDisplayMode(preference, applyDisplayMode, focusTargetId = 'layout
     render();
     document.getElementById(focusTargetId)?.focus({ preventScroll: true });
 }
-function changeTheme(preference, focusTargetId = 'theme-toggle') {
+function changeTheme(preference, focusTargetId = 'theme-preference') {
     if (!isThemePreference(preference))
         return;
     themePreference = preference;
@@ -2295,9 +2301,6 @@ function changeTheme(preference, focusTargetId = 'theme-toggle') {
     catch { /* Current selection still applies for this page. */ }
     render();
     document.getElementById(focusTargetId)?.focus({ preventScroll: true });
-}
-function toggleTheme() {
-    changeTheme(themePreference === 'dark' ? 'light' : 'dark');
 }
 function handleBatchClick(argument) {
     if (argument === 'check')
@@ -2354,7 +2357,6 @@ function handleRoomRemovalClick(room, confirm) {
 }
 const clickActionHandlers = {
     'snackbar-dismiss': (_argument, _id, deviceId) => { snackbarQueue.dismiss(deviceId); return true; },
-    'theme-toggle': () => { toggleTheme(); return true; },
     command: (argument, id) => dispatchBlindCommand(argument, id),
     batch: argument => handleBatchClick(argument),
     'batch-open-confirm': () => {

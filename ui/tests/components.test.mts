@@ -260,10 +260,10 @@ test('percentage-position control consistently uses percent open while preservin
 test('service summary names its action and renders status as text', () => {
   // Contract: UI-SERVICE-01 in docs/test-contracts.md.
   const summary = parseMarkup(renderServiceSummary('Demo <ready>'));
-  const action = summary.querySelector('button');
+  const action = summary.querySelector('a');
   assert.equal(summary.querySelector('h2')?.textContent, 'Somaris service');
-  assert.equal(action?.textContent, 'Open settings');
-  assert.equal(action?.getAttribute('data-action'), 'settings');
+  assert.equal(action?.textContent, 'View system health');
+  assert.equal(action?.getAttribute('href'), '#settings/health');
   assert.equal(summary.querySelector('.subtle')?.textContent, 'Demo <ready>');
   assert.equal(summary.querySelector('.subtle img'), null);
 });
@@ -901,20 +901,19 @@ test('undo snackbar actions are icon-only and remain named',()=>{
 
 test('theme control stays in the topbar and display preference lives in Settings',()=>{
  const root=parseMarkup(renderTopbarActions({panelMode:false,themePreference:'dark'}));
- const theme=root.querySelector('#theme-toggle');
+ const theme=root.querySelector<HTMLSelectElement>('#theme-preference');
  assert.equal(root.querySelector('#layout-mode-toggle'),null);
- assert.equal(theme?.getAttribute('aria-label'),'Switch to light theme');
- assert.equal(theme?.textContent,'');
- assert.equal(theme?.querySelector('svg')?.getAttribute('data-icon'),'moon');
+ assert.equal(theme?.getAttribute('aria-label'),'Theme');
+ assert.equal(theme?.value,'dark');
+ assert.deepEqual([...theme?.options||[]].map(option=>option.value),['auto','dark','light','high-contrast']);
  assert.equal(root.querySelector('#theme-menu-toggle'),null);
  assert.equal(root.querySelector('#theme-menu'),null);
  assert.equal(root.querySelector('[data-action="settings"]')?.getAttribute('aria-label'),'Settings');
  assert.equal(root.querySelector('[data-action="settings"]')?.querySelector('svg')?.getAttribute('data-icon'),'settings');
- const light=parseMarkup(renderTopbarActions({themePreference:'light'})).querySelector('#theme-toggle');
- assert.equal(light?.getAttribute('aria-label'),'Switch to dark theme');
- assert.equal(light?.querySelector('svg')?.getAttribute('data-icon'),'sun');
+ const light=parseMarkup(renderTopbarActions({themePreference:'light'})).querySelector<HTMLSelectElement>('#theme-preference');
+ assert.equal(light?.value,'light');
  const settingsChrome=parseMarkup(renderTopbarActions({route:'settings/service'}));
- assert.equal(settingsChrome.querySelector('[data-action="theme-toggle"]'),null);
+ assert.equal(settingsChrome.querySelector('[data-theme-preference]'),null);
  assert.equal(settingsChrome.querySelector('[data-action="refresh"]'),null);
  assert.equal(settingsChrome.querySelector('[data-action="add"]'),null);
 });
@@ -1122,7 +1121,8 @@ test('topbar reuses named icon controls for settings, theme, reset, and refresh'
   assert.doesNotMatch(panel,/data-action="add"/);
   assert.match(panel,/Demo/);
   assert.doesNotMatch(panel, /layout-mode-toggle|layout-cycle/);
-  assert.match(panel, /id="theme-toggle"/);
+  assert.match(panel, /data-theme-preference/);
+  assert.match(panel, /value="high-contrast"/);
   assert.doesNotMatch(panel, /id="layout-menu"|id="theme-menu"|More themes/);
   assert.match(panel, /data-action="refresh"[^>]*aria-label="Refresh"/);
   assert.match(panel, /data-icon="refresh"/);

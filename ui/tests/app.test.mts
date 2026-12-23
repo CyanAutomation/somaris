@@ -71,7 +71,7 @@ test('service worker reloads only after a user-requested waiting worker activati
 
 test('static app changes advance the offline shell cache version',()=>{
  const worker=readFileSync(new URL('../sw.js',import.meta.url),'utf8');
- assert.match(worker,/const CACHE_NAME = 'somaris-shell-v10'/);
+ assert.match(worker,/const CACHE_NAME = 'somaris-shell-v11'/);
  assert.match(worker,/\/ui\/portable-config-import\.mjs/);
  assert.match(worker,/\/ui\/remembered-config-url\.mjs/);
  assert.match(worker,/\/ui\/lan-enrollment\.mjs/);
@@ -82,6 +82,7 @@ test('availability and relative timestamps use plain language',()=>{
   'Online','Not responding','Not found','Needs attention','Unavailable',
  ]);
  assert.equal(relativeAt('2026-11-16T11:57:00.000Z',Date.parse('2026-11-16T12:00:00.000Z')),'Last heard from 3 min ago');
+ assert.equal(relativeAt('2026-11-15T12:00:00.000Z',Date.parse('2026-11-16T12:00:00.000Z')),'Last heard from 1 day ago');
 });
 
 test('refresh pauses while a drag, focused input, or confirmation is active',()=>{

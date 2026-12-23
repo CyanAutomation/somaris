@@ -444,3 +444,28 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
  .config-source-choice{display:grid}
  .settings-section-nav ul{width:max-content;min-width:100%}
 }
+
+.room-collection{display:grid;gap:20px}
+.room-group{min-width:0;margin:0}
+.room-heading{margin-bottom:13px;font-size:16px;letter-spacing:-.015em}
+.card--overview .blind-display{gap:14px;margin:17px 0}
+.card--overview .position-value{font-size:36px}
+.blind-position-meter{flex:none;width:min(160px,28vw);min-width:88px;height:12px;overflow:hidden;border:1px solid var(--color-border);border-radius:999px;background:var(--color-raised)}
+.blind-position-meter__fill{display:block;width:var(--position-fill,0%);height:100%;border-radius:inherit;background:var(--color-accent)}
+.activity-actions{flex-wrap:wrap;justify-content:flex-end}
+.activity-view-all{display:inline-flex;align-items:center;min-height:44px;padding:0 8px;color:var(--token-accent-soft);text-decoration:none}
+.activity-view-all:hover{text-decoration:underline}
+.topbar-theme-control{display:flex;flex:none;align-items:center}
+.topbar-theme-control select{width:132px;max-width:clamp(100px,12vw,132px);min-height:44px;padding:8px 9px;border:1px solid var(--color-border);border-radius:12px;background:var(--color-surface);color:var(--color-text)}
+.settings-row__heading{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.settings-row__heading strong{font-size:15px;line-height:1.4;letter-spacing:-.01em}
+.settings-row .field{margin:8px 0 4px}
+.setting-help{max-width:620px;margin:4px 0 0;color:var(--color-muted);font-size:13px;line-height:1.45}
+.settings-row .setting-source{margin-top:7px}
+@media(max-width:600px){.topbar-theme-control select{width:106px;max-width:106px}.room-collection{gap:16px}.room-heading{margin-bottom:10px}}
+@media(forced-colors:active){
+ .blind-position-meter{border-color:CanvasText}
+ .blind-position-meter__fill{background:Highlight}
+ .topbar-theme-control select{border-color:ButtonText}
+ .settings-section-nav__link[aria-current="page"]{border-color:Highlight;outline:1px solid Highlight}
+}

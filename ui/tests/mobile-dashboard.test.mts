@@ -2,11 +2,13 @@ import {after, before, test} from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium, webkit, type Browser, type Locator, type Page} from 'playwright';
 import {openDashboard} from './dashboard-browser.mjs';
-let ios: Browser;
+let ios: Browser|undefined;
 let android: Browser;
+let webkitUnavailable = '';
 
 before(async () => {
-  ios = await webkit.launch();
+  try {ios = await webkit.launch();}
+  catch (error) {webkitUnavailable = error instanceof Error ? error.message : String(error);}
   android = await chromium.launch(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
     ? {executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH} : {});
 });
@@ -33,7 +35,8 @@ async function assertFitsHorizontally(page: Page): Promise<void> {
 }
 
 for (const [width,height] of [[375,667],[320,568],[375,500]]) {
-  test(`WebKit: ${width}×${height} phone can reach presets and Details without losing its tabs`, async () => {
+  test(`WebKit: ${width}×${height} phone can reach presets and Details without losing its tabs`, async t => {
+    if (!ios) {t.skip(`WebKit unavailable: ${webkitUnavailable}`);return;}
     const page = await openDashboard(ios,'iPhone SE',width,height);
     try {
       assert.equal(await page.locator('html').getAttribute('data-display-mode'),'mobile', 'short phones should use the mobile layout');
@@ -61,7 +64,8 @@ for (const [width,height] of [[375,667],[320,568],[375,500]]) {
   });
 }
 
-test('WebKit: rotating an iPhone preserves mobile navigation and the selected blind', async () => {
+test('WebKit: rotating an iPhone preserves mobile navigation and the selected blind', async t => {
+  if (!ios) {t.skip(`WebKit unavailable: ${webkitUnavailable}`);return;}
   const page = await openDashboard(ios,'iPhone SE',375,667);
   try {
     await page.locator('[data-mobile-blind-picker]').selectOption('bed');
@@ -78,7 +82,8 @@ test('WebKit: rotating an iPhone preserves mobile navigation and the selected bl
   } finally {await page.close();}
 });
 
-test('WebKit: short-phone bulk Close still requires an explicit confirmation', async () => {
+test('WebKit: short-phone bulk Close still requires an explicit confirmation', async t => {
+  if (!ios) {t.skip(`WebKit unavailable: ${webkitUnavailable}`);return;}
   const page = await openDashboard(ios,'iPhone SE',375,500);
   const commandRequests:string[] = [];
   page.on('request',request=>{
@@ -101,7 +106,8 @@ for (const [engine,device,width,height] of [
   ['WebKit','iPhone 15 Pro Max',430,932],
   ['Chromium','Pixel 7',360,800],
 ] as const) {
-  test(`${engine}: ${width}×${height} phone keeps presets and details on the first screen`, async () => {
+  test(`${engine}: ${width}×${height} phone keeps presets and details on the first screen`, async t => {
+    if (engine === 'WebKit' && !ios) {t.skip(`WebKit unavailable: ${webkitUnavailable}`);return;}
     const page = await openDashboard(engine==='WebKit'?ios:android,device,width,height);
     try {
       const card = page.locator('[data-device-card]').first();
@@ -113,7 +119,8 @@ for (const [engine,device,width,height] of [
 }
 
 for (const engine of ['WebKit','Chromium']) {
-  test(`${engine}: 480×480 remains a four-blind desk panel`, async () => {
+  test(`${engine}: 480×480 remains a four-blind desk panel`, async t => {
+    if (engine === 'WebKit' && !ios) {t.skip(`WebKit unavailable: ${webkitUnavailable}`);return;}
     const page = await openDashboard(engine==='WebKit'?ios:android,'iPhone SE',480,480);
     try {
       assert.equal(await page.locator('html').getAttribute('data-display-mode'),'panel');
