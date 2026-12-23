@@ -1,6 +1,6 @@
 # Somaris
 
-[![Publish Docker image](https://github.com/CyanAutomation/somaris/actions/workflows/publish-image.yml/badge.svg?branch=main)](https://github.com/CyanAutomation/somaris/actions/workflows/publish-image.yml)
+[![Publish Docker image](https://github.com/CyanAutomation/somaris/actions/workflows/publish-image.yml/badge.svg?branch=main)](https://github.com/CyanAutomation/somaris/actions/workflows/publish-image.yml) [![CodeQL](https://github.com/CyanAutomation/somaris/actions/workflows/codeql.yml/badge.svg)](https://github.com/CyanAutomation/somaris/actions/workflows/codeql.yml)
 
 Somaris is a Rust service and API for Wazombi Labs smart blind motors. The initial implementation focuses on telemetry, simulator-backed control, command tracking, and API reliability. The built-in dashboard provides a browser interface for enrollment, blind control, telemetry, and service status.
 
