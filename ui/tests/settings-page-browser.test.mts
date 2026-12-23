@@ -76,18 +76,22 @@ test('settings sections deep-link, update navigation state, and support browser 
   for(const [view,title] of expected){
    await page.getByRole('link',{name:new RegExp(view==='device'?'This device':title)}).click();
    await page.waitForURL(`**/#settings/${view}`);
+   await page.locator('[data-settings-heading]',{hasText:title}).waitFor();
    assert.equal(await page.locator('[data-settings-heading]').innerText(),title);
    assert.equal(await page.locator(`.settings-section-nav a[href="#settings/${view}"]`).getAttribute('aria-current'),'page');
    assert.equal(await page.locator('.settings-view').count(),1);
   }
   await page.goBack();
   await page.waitForURL('**/#settings/maintenance');
+  await page.locator('[data-settings-heading]',{hasText:'Maintenance'}).waitFor();
   await page.goForward();
   await page.waitForURL('**/#settings/developer');
+  await page.locator('[data-settings-heading]',{hasText:'Developer'}).waitFor();
   const serviceLink=page.locator('.settings-section-nav a[href="#settings/service"]');
   await serviceLink.focus();
   await page.keyboard.press('Enter');
   await page.waitForURL('**/#settings/service');
+  await page.locator('[data-settings-heading]',{hasText:'Service'}).waitFor();
   assert.equal(await page.evaluate(()=>document.activeElement?.getAttribute('data-settings-heading')),'');
   assert.equal(await page.evaluate(()=>document.activeElement?.id),'settings-view-heading');
   assert.equal(await page.title(),'Service · Settings · Somaris');
