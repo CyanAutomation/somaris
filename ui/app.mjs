@@ -3004,9 +3004,9 @@ async function submitServiceSettings(form) {
 async function submitAdminSetup(form) {
     const values = new FormData(form);
     const payload = { code: String(values.get('code') || ''), passphrase: String(values.get('passphrase') || '') };
-    form.reset();
     try {
         await api('/api/control/v1/auth/setup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+        form.reset();
         await loadServerSettings(true);
         snackbarQueue.push({ message: 'Administrator passphrase set.', tone: 'success' });
     }

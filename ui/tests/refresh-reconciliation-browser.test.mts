@@ -272,14 +272,28 @@ const settings={values:{
 const checks={checks:[]};
 const auth={configured:true,authenticated:true,setup_required:false};
 
+const fixtureGetHandlers:Record<string,(route:Route)=>Promise<void>>={
+ '/api/v1/demo':route=>respond(route,{demo_mode:false}),
+ '/api/control/v1/devices':route=>respond(route,[managedDevice()]),
+ '/api/v1/devices':route=>respond(route,[{logical_id:'main',advertised_name:'Living Room Main Window',is_simulated:true,freshness:'fresh',last_seen_at:now}]),
+ '/api/v1/diagnostics':route=>respond(route,diagnostics),
+ '/api/dev/simulators':route=>respond(route,[]),
+ '/api/control/v1/audit-log':route=>respond(route,[]),
+ '/api/control/v1/rooms':route=>respond(route,[]),
+ '/api/control/v1/settings':route=>route.fulfill({json:{data:settings},headers:{ETag:'"refresh-settings-fixture"'}}),
+ '/api/control/v1/auth':route=>respond(route,auth),
+ '/api/control/v1/setup-checks':route=>respond(route,checks),
+};
+
 async function fixtureApi(route:Route):Promise<boolean>{
  const request=route.request();
  const path=new URL(request.url()).pathname;
- if(request.method()==='GET'&&path==='/api/v1/demo'){await respond(route,{demo_mode:false});return true;}
- if(request.method()==='GET'&&path==='/api/v1/diagnostics'){await respond(route,{...{demo_mode:false,simulator_ready:true,history_enabled:false},scanner:{adapter_available:false,status:'adapter_not_found',last_error_code:'adapter_missing',soma_advertisements_seen:0}});return true;}
- if(request.method()==='GET'&&path==='/api/control/v1/settings'){await route.fulfill({json:{data:settings},headers:{ETag:'"refresh-settings-fixture"'}});return true;}
- if(request.method()==='GET'&&path==='/api/control/v1/auth'){await respond(route,auth);return true;}
- if(request.method()==='GET'&&path==='/api/control/v1/setup-checks'){await respond(route,checks);return true;}
+ const handler=request.method()==='GET'?fixtureGetHandlers[path]:undefined;
+ if(handler){await handler(route);return true;}
+ if(path.startsWith('/api/')){
+  await route.fulfill({status:501,json:{error:{message:`Unexpected test API request: ${request.method()} ${path}`}}});
+  return true;
+ }
  return false;
 }
 
@@ -306,6 +320,35 @@ test('same-route reconciliation clears a submitted passphrase after an authentic
   await page.getByRole('button',{name:'Sign in'}).click();
   await page.getByText(/Sign in failed/).waitFor();
   assert.equal(await passphrase.inputValue(),'');
+ }finally{await page.close();}
+});
+
+test('a rejected administrator setup keeps its one-time code available for retry',{timeout:10000},async()=>{
+ const api=async(route:Route):Promise<boolean>=>{
+  const request=route.request();
+  const path=new URL(request.url()).pathname;
+  if(request.method()==='GET'&&path==='/api/control/v1/auth'){
+   await respond(route,{configured:false,authenticated:false,setup_required:true});
+   return true;
+  }
+  if(request.method()==='POST'&&path==='/api/control/v1/auth/setup'){
+   await route.fulfill({status:400,json:{error:{message:'The setup code was not accepted.'}}});
+   return true;
+  }
+  return fixtureApi(route);
+ };
+ const page=await openDashboard(browser,'Desktop Chrome',1280,900,api);
+ try{
+  await page.goto('http://somaris.test/#settings/account');
+  await page.locator('[data-admin-setup]').waitFor();
+  const code=page.locator('[data-admin-setup] input[name="code"]');
+  const passphrase=page.locator('[data-admin-setup] input[name="passphrase"]');
+  await code.fill('synthetic-one-time-code');
+  await passphrase.fill('synthetic-secret-value');
+  await page.getByRole('button',{name:'Set passphrase'}).click();
+  await page.getByText(/Could not set the passphrase/).waitFor();
+  assert.equal(await code.inputValue(),'synthetic-one-time-code');
+  assert.equal(await passphrase.inputValue(),'synthetic-secret-value');
  }finally{await page.close();}
 });
 
