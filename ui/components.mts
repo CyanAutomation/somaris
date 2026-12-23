@@ -287,7 +287,7 @@ function renderOverviewGraphic({desktopOverview,supportsPosition,graphic,deviceI
   desktopOverview:boolean;supportsPosition:boolean;graphic:string;deviceId:string;blindLabel:string;positionPercent:number|null|undefined;
 }):string {
   if(!desktopOverview)return graphic;
-  return supportsPosition?renderPositionMeter({deviceId,blindLabel,positionClosedPercent:positionPercent}):'';
+  return supportsPosition?renderPositionMeter({deviceId,blindLabel,positionClosedPercent:positionPercent}):graphic;
 }
 
 export function renderControlReason({id,message}: {id:string;message:string}):string {

@@ -101,7 +101,7 @@ function renderPositionMeter({ deviceId, blindLabel, positionClosedPercent }) {
 function renderOverviewGraphic({ desktopOverview, supportsPosition, graphic, deviceId, blindLabel, positionPercent }) {
     if (!desktopOverview)
         return graphic;
-    return supportsPosition ? renderPositionMeter({ deviceId, blindLabel, positionClosedPercent: positionPercent }) : '';
+    return supportsPosition ? renderPositionMeter({ deviceId, blindLabel, positionClosedPercent: positionPercent }) : graphic;
 }
 export function renderControlReason({ id, message }) {
     return `<span class="control-reason" id="${escapeHtml(id)}">${escapeHtml(message)}</span>`;

@@ -59,6 +59,17 @@ test('desktop overview uses a compact noninteractive meter for the last reported
   assert.equal(card.querySelector('[data-position-meter] input, [data-position-meter] button'),null);
 });
 
+test('desktop overview keeps the blind graphic when position control is unsupported',()=>{
+  const card=parseMarkup(renderBlindCard({
+    id:'blind-fixed',label:'Fixed blind',availabilityLabel:'Online',availabilityStatus:'ready',
+    positionPercent:20,movementStatus:'at_target',supportsPosition:false,desktopOverview:true,controlsMarkup:'',
+  }));
+  const graphic=card.querySelector('.blind-art');
+  assert.ok(graphic);
+  assert.equal(graphic.getAttribute('aria-hidden'),'true');
+  assert.equal(card.querySelector('[data-position-meter]'),null);
+});
+
 test('room sections expose stable room identity for grouped overview cards',()=>{
   const section=parseMarkup(renderRoomSection({
     room:'Bedroom',roomId:'room-bedroom',cardsMarkup:'<article class="card"></article>',
