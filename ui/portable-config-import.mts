@@ -113,7 +113,10 @@ interface PortableConfigImportSnapshot {
  preview:PortableConfigPreview|null;
  error:string|null;
  pending:boolean;
+ previewReady:boolean;
  canApply:boolean;
+ state:'idle'|'selected'|'preparing'|'preview'|'applying'|'applied'|'failed'|'session-expired';
+ resultMessage:string|null;
 }
 
 interface PortableConfigPreviewReply {
@@ -142,15 +145,27 @@ export class PortableConfigImportSession {
  #previewGeneration:number|null=null;
  #pending=false;
  #error:string|null=null;
+ #applying=false;
+ #applied=false;
+ #sessionExpired=false;
+ #resultMessage:string|null=null;
+
+ get #previewIsCurrent():boolean {
+  return this.#previewGeneration===this.#generation&&!!this.#preview&&!!this.#configuration&&!!this.#etag;
+ }
 
  get snapshot():PortableConfigImportSnapshot {
-  const canApply=this.#previewGeneration===this.#generation&&!!this.#preview&&!!this.#configuration&&!!this.#etag;
+  const previewReady=this.#previewIsCurrent;
+  const canApply=previewReady&&portableConfigPreviewHasChanges(this.#preview!);
   return {
    fileName:this.#file?.name||null,
-   preview:canApply?this.#preview:null,
+   preview:previewReady?this.#preview:null,
    error:this.#error,
    pending:this.#pending,
+   previewReady,
    canApply,
+   state:this.#pending?'preparing':this.#applying?'applying':this.#applied?'applied':this.#sessionExpired?'session-expired':this.#error?'failed':previewReady?'preview':this.#file?'selected':'idle',
+   resultMessage:this.#resultMessage,
   };
  }
 
@@ -161,6 +176,9 @@ export class PortableConfigImportSession {
  selectSource(source:PortableConfigImportFile|null):void {
   this.#generation++;
   this.#file=source;
+  this.#applied=false;
+  this.#sessionExpired=false;
+  this.#resultMessage=null;
   this.#clearPreview();
   this.#error=null;
  }
@@ -177,6 +195,9 @@ export class PortableConfigImportSession {
   }
 
   const generation=++this.#generation;
+  this.#applied=false;
+  this.#sessionExpired=false;
+  this.#resultMessage=null;
   this.#clearPreview();
   this.#pending=true;
   this.#error=null;
@@ -216,21 +237,37 @@ export class PortableConfigImportSession {
   return {configuration:this.#configuration,etag:this.#etag,fileName:this.#file.name};
  }
 
- setError(message:string):void {
+ beginApply():boolean {
+  if(this.#applying||!this.currentApply())return false;
+  this.#applying=true;
+  return true;
+ }
+
+ completeApply(resultMessage='Configuration import completed.'):void {
+  this.#generation++;
+  this.#file=null;
+  this.#clearPreview();
+  this.#error=null;
+  this.#applied=true;
+  this.#resultMessage=resultMessage;
+ }
+
+ setError(message:string,sessionExpired=false):void {
+  this.#generation++;
+  this.#clearPreview();
+  this.#applied=false;
+  this.#sessionExpired=sessionExpired;
+  this.#resultMessage=null;
   this.#error=message;
  }
 
  invalidatePreview(message?:string):void {
   this.#generation++;
   this.#clearPreview();
+  this.#applied=false;
+  this.#sessionExpired=false;
+  this.#resultMessage=null;
   if(message!==undefined)this.#error=message;
- }
-
- clear():void {
-  this.#generation++;
-  this.#file=null;
-  this.#clearPreview();
-  this.#error=null;
  }
 
  #clearPreview():void {
@@ -239,5 +276,14 @@ export class PortableConfigImportSession {
   this.#etag=null;
   this.#previewGeneration=null;
   this.#pending=false;
+  this.#applying=false;
  }
+}
+
+function portableConfigPreviewHasChanges(preview:PortableConfigPreview):boolean {
+ return preview.setting_changes.length>0
+  ||preview.rooms_added.length>0
+  ||preview.rooms_renamed.length>0
+  ||(preview.rooms_presentation_changed?.length??0)>0
+  ||(preview.ui_changes?.length??0)>0;
 }

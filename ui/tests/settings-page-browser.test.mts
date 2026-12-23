@@ -1,0 +1,246 @@
+import {after,before,test} from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdir} from 'node:fs/promises';
+import {join} from 'node:path';
+import {chromium,type Browser,type Route} from 'playwright';
+import {openDashboard} from './dashboard-browser.mjs';
+
+let browser:Browser;
+before(async()=>{
+ browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH?{executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH}:{})});
+});
+after(async()=>{await browser?.close();});
+
+const settings={values:{
+ simulator_enabled:{value:true,default:false,source:'env',locked:true,requires_restart:true,constraints:['true','false']},
+ allowed_origins:{value:[],default:[],source:'env',locked:true,requires_restart:true,constraints:['comma-separated HTTP or HTTPS origins']},
+ log_level:{value:'info',default:'info',source:'default',locked:false,requires_restart:true,constraints:['error','warn','info','debug']},
+ history_api_enabled:{value:false,default:false,source:'default',locked:false,requires_restart:false,constraints:['true','false']},
+ history_retention:{value:50000,default:50000,source:'default',locked:false,requires_restart:false,constraints:['100..500000 samples']},
+ queue_max_outstanding:{value:100,default:100,source:'env',locked:true,requires_restart:true,constraints:['1..1000 commands']},
+ queue_max_queued_per_device:{value:32,default:32,source:'env',locked:true,requires_restart:true,constraints:['1..queue_max_outstanding commands']},
+ adapter_concurrency:{value:1,default:1,source:'env',locked:true,requires_restart:true,constraints:['1..64 operations']},
+ adapter_scan_window_ms:{value:1000,default:1000,source:'env',locked:true,requires_restart:true,constraints:['100..10000 milliseconds']},
+ queue_wait_timeout_seconds:{value:120,default:120,source:'env',locked:true,requires_restart:true,constraints:['1..86400 seconds']},
+},pending_restart:[]};
+const checks={checks:[
+ {key:'dbus',label:'D-Bus system socket',status:'ok',message:'Socket path is present.'},
+ {key:'adapter',label:'BlueZ adapter',status:'attention',message:'No BlueZ adapter is available.'},
+ {key:'storage',label:'Persistent data directory',status:'ok',message:'Writable.'},
+ {key:'network',label:'Network access',status:'local_only',message:'Published on localhost only.'},
+]};
+const diagnostics={demo_mode:false,simulator_ready:true,scanner:{adapter_available:false,status:'adapter_not_found',last_error_code:'adapter_missing',soma_advertisements_seen:0},history_enabled:false};
+const setupChecksRequests:number[]=[];
+
+function fail(message:string,status:number){return {error:{message},status};}
+async function fixtureApi(route:Route):Promise<boolean>{
+ const request=route.request();
+ const url=new URL(request.url());
+ const method=request.method();
+ if(method==='GET'&&url.pathname==='/api/v1/demo'){
+  await route.fulfill({json:{data:{demo_mode:false}}});return true;
+ }
+ if(method==='GET'&&url.pathname==='/api/v1/diagnostics'){
+  await route.fulfill({json:{data:diagnostics}});return true;
+ }
+ if(method==='GET'&&url.pathname==='/api/control/v1/settings'){
+  await route.fulfill({json:{data:settings},headers:{ETag:'"settings-fixture-v1"'}});return true;
+ }
+ if(method==='GET'&&url.pathname==='/api/control/v1/auth'){
+  await route.fulfill({json:{data:{configured:true,authenticated:true,setup_required:false}}});return true;
+ }
+ if(method==='GET'&&url.pathname==='/api/control/v1/setup-checks'){
+  setupChecksRequests.push(Date.now());
+  await route.fulfill({json:{data:checks}});return true;
+ }
+ return false;
+}
+
+async function openSettings(width=1280,height=900,device='Desktop Chrome',route='health',api=fixtureApi){
+ const page=await openDashboard(browser,device,width,height,api);
+ page.setDefaultTimeout(5000);
+ page.setDefaultNavigationTimeout(5000);
+ await page.goto(`http://somaris.test/#settings/${route}`);
+ await page.locator('[data-settings-heading]').waitFor();
+ return page;
+}
+
+test('settings sections deep-link, update navigation state, and support browser history and keyboard focus',async()=>{
+ const page=await openSettings();
+ try{
+  const expected=[
+   ['device','This device'],['service','Service'],['health','System health'],['backup','Backup & restore'],
+   ['account','Account'],['maintenance','Maintenance'],['developer','Developer'],
+  ] as const;
+  assert.equal(await page.locator('.settings-view').count(),1);
+  for(const [view,title] of expected){
+   await page.getByRole('link',{name:new RegExp(view==='device'?'This device':title)}).click();
+   await page.waitForURL(`**/#settings/${view}`);
+   await page.locator('[data-settings-heading]',{hasText:title}).waitFor();
+   assert.equal(await page.locator('[data-settings-heading]').innerText(),title);
+   assert.equal(await page.locator(`.settings-section-nav a[href="#settings/${view}"]`).getAttribute('aria-current'),'page');
+   assert.equal(await page.locator('.settings-view').count(),1);
+  }
+  await page.goBack();
+  await page.waitForURL('**/#settings/maintenance');
+  await page.locator('[data-settings-heading]',{hasText:'Maintenance'}).waitFor();
+  await page.goForward();
+  await page.waitForURL('**/#settings/developer');
+  await page.locator('[data-settings-heading]',{hasText:'Developer'}).waitFor();
+  const serviceLink=page.locator('.settings-section-nav a[href="#settings/service"]');
+  await serviceLink.focus();
+  await page.keyboard.press('Enter');
+  await page.waitForURL('**/#settings/service');
+  await page.locator('[data-settings-heading]',{hasText:'Service'}).waitFor();
+  assert.equal(await page.evaluate(()=>document.activeElement?.getAttribute('data-settings-heading')),'');
+  assert.equal(await page.evaluate(()=>document.activeElement?.id),'settings-view-heading');
+  assert.equal(await page.title(),'Service · Settings · Somaris');
+ }finally{await page.close();}
+});
+
+test('system health reports synthetic adapter problems and network caveats without claiming everything works',async()=>{
+ const page=await openSettings();
+ try{
+  assert.match(await page.locator('.settings-health-card').innerText(),/Needs attention/);
+  assert.match(await page.locator('.settings-setup-checks').innerText(),/No BlueZ adapter is available/);
+  assert.doesNotMatch(await page.locator('.settings-view').innerText(),/Everything is working/);
+  assert.match(await page.locator('.settings-network-note').innerText(),/does not authenticate requests to the physical blind-control API/);
+  assert.match(await page.locator('.settings-bluetooth').innerText(),/not reported available/);
+  const before=setupChecksRequests.length;
+  const refreshedChecks=page.waitForResponse(response=>response.request().method()==='GET'&&new URL(response.url()).pathname==='/api/control/v1/setup-checks');
+  await page.getByRole('button',{name:'Refresh checks'}).click();
+  await refreshedChecks;
+  assert.ok(setupChecksRequests.length>before,'Refresh checks reloads the service setup checks');
+ }finally{await page.close();}
+});
+
+test('service drafts survive section navigation and refresh while managed fields stay locked',async()=>{
+ const page=await openSettings();
+ try{
+  await page.locator('.settings-section-nav a[href="#settings/service"]').click();
+  await page.waitForURL('**/#settings/service');
+  assert.equal(await page.locator('[data-settings-advanced]').evaluate(node=>(node as HTMLDetailsElement).open),false);
+  assert.equal(await page.locator('[data-setting="simulator_enabled"] input[type=checkbox]').count(),0);
+  assert.match(await page.locator('[data-setting="simulator_enabled"]').innerText(),/Managed by deployment/);
+  const retention=page.locator('#setting-history_retention');
+  await retention.fill('60000');
+  await page.keyboard.press('Tab');
+  assert.equal(await page.locator('[data-service-save]').isDisabled(),false);
+  assert.match(await page.locator('.settings-draft-status').innerText(),/Unsaved changes/);
+  await page.locator('.settings-section-nav a[href="#settings/health"]').click();
+  await page.waitForURL('**/#settings/health');
+  await page.locator('.settings-section-nav a[href="#settings/service"]').click();
+  await page.waitForURL('**/#settings/service');
+  assert.equal(await page.locator('#setting-history_retention').inputValue(),'60000');
+  await page.reload();
+  await page.locator('[data-settings-heading]').waitFor();
+  assert.equal(await page.locator('#setting-history_retention').inputValue(),'60000');
+ }finally{await page.close();}
+});
+
+test('maintenance confirmations can be cancelled without sending service mutations',async()=>{
+ const mutationRequests:string[]=[];
+ const page=await openSettings(1280,900,'Desktop Chrome','maintenance',async route=>{
+  if(route.request().method()==='POST')mutationRequests.push(new URL(route.request().url()).pathname);
+  return fixtureApi(route);
+ });
+ const dialogs:string[]=[];
+ page.on('dialog',async dialog=>{dialogs.push(dialog.message());await dialog.dismiss();});
+ try{
+  await page.getByRole('button',{name:'Restore service defaults'}).click();
+  await page.getByRole('button',{name:'Restart service'}).click();
+  assert.match(dialogs[0]||'',/Reset service settings/);
+  assert.match(dialogs[1]||'',/restart now/);
+  assert.deepEqual(mutationRequests,[]);
+ }finally{await page.close();}
+});
+
+test('developer simulator picker switches all controls and reset identity to the selected simulator',async()=>{
+ const simulators=[
+  {id:'sim-1',advertised_name:'Living room simulator',current_closed_percent:100,target_closed_percent:100,scenario:'normal',wireless_profile:'standard',battery_state:'unsupported'},
+  {id:'sim-2',advertised_name:'Guest room simulator',current_closed_percent:40,target_closed_percent:40,scenario:'outcome_unknown',wireless_profile:'hallway_slow_link',battery_state:'observed_sample'},
+ ];
+ const page=await openSettings(1280,900,'Desktop Chrome','developer',async route=>{
+  if(route.request().method()==='GET'&&new URL(route.request().url()).pathname==='/api/dev/simulators'){
+   await route.fulfill({json:{data:simulators}});return true;
+  }
+  return fixtureApi(route);
+ });
+ try{
+  const picker=page.locator('[data-simulator-picker]');
+  assert.equal(await picker.count(),1);
+  await picker.selectOption('sim-2');
+  const form=page.locator('form[data-simulator]');
+  assert.equal(await form.getAttribute('data-simulator'),'sim-2');
+  assert.equal(await form.locator('[name="scenario"]').inputValue(),'outcome_unknown');
+  assert.equal(await form.locator('[name="wireless_profile"]').inputValue(),'hallway_slow_link');
+  assert.equal(await form.locator('[name="battery_state"]').inputValue(),'observed_sample');
+  assert.equal(await page.locator('[data-action="sim-reset:sim-2"]').count(),1);
+ }finally{await page.close();}
+});
+
+test('an apply-time 401 clears a stale preview, keeps the selected file, and reconciles administrator status',async()=>{
+ let authenticated=true;
+ const mutationPaths:string[]=[];
+ const api=async(route:Route):Promise<boolean>=>{
+  const request=route.request();const url=new URL(request.url());const method=request.method();
+  if(method==='GET'&&url.pathname==='/api/v1/demo'){await route.fulfill({json:{data:{demo_mode:false}}});return true;}
+  if(method==='GET'&&url.pathname==='/api/v1/diagnostics'){await route.fulfill({json:{data:diagnostics}});return true;}
+  if(method==='GET'&&url.pathname==='/api/control/v1/settings'){await route.fulfill({json:{data:settings},headers:{ETag:'"settings-fixture-v1"'}});return true;}
+  if(method==='GET'&&url.pathname==='/api/control/v1/auth'){await route.fulfill({json:{data:{configured:true,authenticated,setup_required:false}}});return true;}
+  if(method==='GET'&&url.pathname==='/api/control/v1/setup-checks'){await route.fulfill({json:{data:checks}});return true;}
+  if(method==='GET'&&url.pathname==='/api/control/v1/config/export'){await route.fulfill({json:{data:{format:'somaris-config',version:2,settings:{},rooms:[]}},headers:{ETag:'"config-fixture-v1"'}});return true;}
+  if(method==='POST'&&url.pathname==='/api/control/v1/config/preview'){
+   mutationPaths.push(url.pathname);
+   await route.fulfill({json:{data:{setting_changes:[{key:'history_retention',current:50000,imported:60000,requires_restart:false}],rooms_added:[],rooms_renamed:[],skipped_environment_settings:[],pending_restart:[]}},headers:{ETag:'"preview-fixture-v1"'}});return true;
+  }
+  if(method==='POST'&&url.pathname==='/api/control/v1/config/import'){
+   mutationPaths.push(url.pathname);authenticated=false;
+   await route.fulfill({status:401,json:{error:{message:'Sign in as the Somaris administrator to change configuration.'}}});return true;
+  }
+  return fixtureApi(route);
+ };
+ const page=await openSettings(1280,900,'Desktop Chrome','backup',api);
+ try{
+  await page.locator('[data-config-import-file]').setInputFiles({name:'portable-settings.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({format:'somaris-config',version:2,settings:{history_retention:60000},rooms:[]}))});
+  await page.getByRole('button',{name:'Preview import'}).click();
+  await page.getByText(/Preview ready for portable-settings.json/).waitFor();
+  assert.equal(await page.locator('[data-config-import]').isDisabled(),false);
+  await page.locator('[data-config-import]').click();
+  await page.getByRole('alert').filter({hasText:'session expired'}).waitFor();
+  assert.match(await page.locator('[data-config-selected]').innerText(),/portable-settings.json/);
+  assert.equal(await page.locator('[data-config-preview-ready]').count(),0);
+  assert.equal(await page.locator('[data-config-import]').isDisabled(),true);
+  assert.equal(await page.locator('[data-config-import-file]').isDisabled(),true);
+  assert.deepEqual(mutationPaths,['/api/control/v1/config/preview','/api/control/v1/config/import']);
+ }finally{await page.close();}
+});
+
+const responsiveCases=[
+ {name:'desktop',device:'Desktop Chrome',width:1280,height:900},
+ {name:'phone',device:'iPhone SE',width:390,height:844},
+ {name:'panel',device:'Desktop Chrome',width:480,height:480},
+] as const;
+for(const viewport of responsiveCases)for(const theme of ['light','dark'] as const){
+ test(`settings ${viewport.name} layout has no overflow in ${theme} theme`,async()=>{
+  const page=await openSettings(viewport.width,viewport.height,viewport.device,'device');
+  try{
+   await page.locator('[data-theme-preference]').selectOption(theme);
+   await page.locator('.settings-section-nav').waitFor();
+   assert.equal(await page.locator('html').getAttribute('data-theme'),theme);
+   const geometry=await page.evaluate(()=>({
+    viewport:innerWidth,scroll:document.documentElement.scrollWidth,
+    navHeight:document.querySelector<HTMLElement>('.settings-section-nav')?.getBoundingClientRect().height||0,
+    sectionLinks:[...document.querySelectorAll<HTMLElement>('.settings-section-nav a')].map(link=>({width:link.getBoundingClientRect().width,height:link.getBoundingClientRect().height})),
+    mobileTabs:document.querySelectorAll('.mobile-tabs').length,
+    panel:document.documentElement.dataset.displayMode==='panel',
+   }));
+   assert.ok(geometry.scroll<=geometry.viewport,`no horizontal overflow (${geometry.scroll}px > ${geometry.viewport}px)`);
+   assert.ok(geometry.sectionLinks.every(link=>link.height>=44),'section links meet the 44px target height');
+   if(viewport.name==='phone')assert.equal(geometry.mobileTabs,1);
+   if(viewport.name==='panel')assert.equal(geometry.panel,true);
+   const directory=process.env.SOMARIS_SETTINGS_SCREENSHOT_DIR;
+   if(directory){await mkdir(directory,{recursive:true});await page.evaluate(()=>{if(document.activeElement instanceof HTMLElement)document.activeElement.blur();});await page.screenshot({path:join(directory,`after-${viewport.name}-${theme}.png`),fullPage:true});}
+  }finally{await page.close();}
+ });
+}

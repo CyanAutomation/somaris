@@ -50,7 +50,7 @@ const icons = {
 };
 const availabilityIcons = { ready: 'observed', stale: 'stale', not_seen: 'not_seen', ambiguous: 'ambiguous' };
 export const DISPLAY_MODE_OPTIONS = [
-    ['auto', 'Auto'],
+    ['auto', 'Automatic'],
     ['mobile', 'Mobile'],
     ['panel', 'Compact'],
     ['desktop', 'Desktop'],
@@ -167,14 +167,14 @@ function renderThemeControl({ themePreference = 'auto' } = {}) {
     const label = `Switch to ${nextLabel.toLowerCase()} theme`;
     return renderIconButton({ label, action: 'theme-toggle', icon: icons[themePreference] || 'display', variant: 'topbar-action topbar-icon-button theme-toggle' }).replace('<button ', `<button id="theme-toggle" data-theme-preference="${escapeHtml(themePreference)}" `);
 }
-export function renderThemePreferenceControl(themePreference = 'auto', displayPreference) {
+export function renderThemePreferenceControl(themePreference = 'auto', displayPreference, includeHeading = true) {
     const choices = [['auto', 'Automatic'], ['dark', 'Dark'], ['light', 'Light'], ['high-contrast', 'High contrast']];
     const selected = choices.some(([value]) => value === themePreference) ? themePreference : 'auto';
     const options = choices.map(([value, label]) => `<option value="${value}"${value === selected ? ' selected' : ''}>${label}</option>`).join('');
     const displayOptions = DISPLAY_MODE_OPTIONS.map(([value, label]) => `<option value="${value}"${value === displayPreference ? ' selected' : ''}>${label}</option>`).join('');
     const displayControl = displayPreference === undefined ? '' : `<label class="field" for="display-preference">Display mode<select id="display-preference" name="display_mode" aria-label="Display mode" data-display-preference>${displayOptions}</select></label>`;
-    const heading = displayPreference === undefined ? 'Appearance' : 'This device';
-    return `<section id="settings-appearance" class="panel appearance-settings"><h2>${heading}</h2>${displayControl}<label class="field" for="theme-preference">Theme<select id="theme-preference" name="theme" aria-label="Theme" data-theme-preference>${options}</select></label><p class="subtle">Display mode and theme are saved on this device.</p></section>`;
+    const heading = includeHeading ? `<h2>${displayPreference === undefined ? 'Appearance' : 'This device'}</h2>` : '';
+    return `<section id="settings-appearance" class="panel appearance-settings">${heading}${displayControl}<label class="field" for="theme-preference"><span>Theme</span><select id="theme-preference" name="theme" aria-label="Theme" data-theme-preference>${options}</select></label><p class="subtle">Display mode and theme are saved on this device.</p></section>`;
 }
 export function renderFreshnessIndicator(label) {
     const name = escapeHtml(label || 'Last heard time unavailable');
@@ -287,7 +287,7 @@ export function renderPortableConfigPreview(preview) {
     const uiChanges = (preview.ui_changes || []).map(change => `<li><strong>${escapeHtml(change.key.replaceAll('_', ' '))}</strong><span>${escapeHtml(change.current)} → ${escapeHtml(change.imported)}</span><span>Saved on this device</span></li>`).join('');
     const changesMarkup = settingChanges || roomChanges.length || uiChanges
         ? `<ul class="portable-config-preview__changes">${settingChanges}${roomChanges.map(change => `<li>${escapeHtml(change)}</li>`).join('')}${uiChanges}</ul>`
-        : renderInlineNotice({ message: 'No changes detected. You can still complete this import.', dataAttribute: 'data-config-no-changes' });
+        : renderInlineNotice({ message: 'No changes detected. Apply is disabled until the file contains a service, room, or appearance change.', dataAttribute: 'data-config-no-changes' });
     const skipped = preview.skipped_environment_settings.length
         ? `<p class="notice">${preview.skipped_environment_settings.map(key => `${escapeHtml(key.replaceAll('_', ' '))} is managed by this service's environment and will be left unchanged.`).join(' ')}</p>` : '';
     const restart = preview.pending_restart.length
@@ -300,35 +300,37 @@ function portablePreviewValue(value) {
         return 'not set';
     return typeof value === 'string' ? value : JSON.stringify(value) ?? String(value);
 }
-export function renderPortableConfigImport({ fileName, sourceUrl = '', preview, error, previewPending = false, canApply = false, applying = false }) {
+export function renderPortableConfigImport({ fileName, sourceUrl = '', sourceMode, preview, error, previewPending = false, previewReady = false, canApply = false, applying = false, state = 'idle', resultMessage = null, blocked = false }) {
+    const useUrl = sourceMode ? sourceMode === 'url' : !!sourceUrl && !fileName;
     const field = renderFileField({
         id: 'portable-config-file', label: 'Configuration file', accept: '.json,application/json',
-        dataAttribute: 'data-config-import-file', hint: 'Choose a Somaris JSON configuration to preview.', disabled: applying,
+        dataAttribute: 'data-config-import-file', hint: 'Choose a Somaris JSON configuration to preview.', disabled: applying || blocked,
     });
     const remoteField = renderUrlField({
         id: 'portable-config-url', name: 'configuration_url', label: 'GitHub configuration URL', value: sourceUrl,
-        dataAttribute: 'data-config-import-url', disabled: applying,
+        dataAttribute: 'data-config-import-url', disabled: applying || blocked,
         hint: 'Paste a GitHub file link or raw URL. This URL is remembered in this browser when previewed; clear or edit it to change sources. A commit-pinned URL is repeatable.',
     });
     const selected = fileName
         ? `<p class="subtle" data-config-selected>Selected: ${escapeHtml(fileName)}</p>`
         : '<p class="subtle" data-config-selected hidden></p>';
-    const currentPreview = canApply && preview ? preview : null;
+    const currentPreview = previewReady && preview ? preview : null;
     const previewMarkup = currentPreview
-        ? `<p class="subtle" data-config-preview-ready>Preview ready for ${escapeHtml(fileName || 'the selected file')}. Review changes before applying.</p>${renderPortableConfigPreview(currentPreview)}`
+        ? `<p class="subtle" data-config-preview-ready role="status">Preview ready for ${escapeHtml(fileName || 'the selected file')}. ${canApply ? 'Review changes before applying.' : 'There are no changes to apply.'}</p>${renderPortableConfigPreview(currentPreview)}`
         : '';
     const errorMarkup = error ? `<p class="message warn" role="alert">${escapeHtml(error)}</p>` : '';
+    const resultMarkup = state === 'applied' && resultMessage ? `<p class="portable-config-result" role="status">${escapeHtml(resultMessage)}</p>` : '';
     const previewAction = renderButton({
         label: previewPending ? 'Preparing preview…' : 'Preview import',
-        action: 'config-preview', dataAttribute: 'data-config-preview', variant: 'secondary', disabled: !fileName || previewPending || applying,
+        action: 'config-preview', dataAttribute: 'data-config-preview', variant: 'secondary', disabled: blocked || (!fileName && !sourceUrl) || previewPending || applying,
     });
     const applyAction = renderButton({
         label: applying ? 'Applying import…' : 'Apply import',
-        action: 'config-import', dataAttribute: 'data-config-import', disabled: !canApply || applying,
+        action: 'config-import', dataAttribute: 'data-config-import', disabled: blocked || !canApply || applying,
     });
-    const exportAction = renderButton({ label: 'Export configuration', action: 'config-export', dataAttribute: 'data-config-export', variant: 'secondary' });
-    const exportVersion = `<label class="field" for="portable-config-export-version"><span>Export compatibility</span><select id="portable-config-export-version" name="export_version" data-config-export-version><option value="2" selected>Current schema (v2)</option><option value="1">Older Somaris (v1, omits room and browser appearance)</option></select></label>`;
-    return `<section class="portable-config-tools" aria-labelledby="portable-config-heading"><h3 id="portable-config-heading">Portable configuration</h3><p class="subtle">Export allowlisted service preferences and room names. V2 can include room display and browser appearance preferences. Environment-controlled settings, browser origins, device addresses, and account details are excluded.</p><div class="portable-config-tools__actions">${exportVersion}${exportAction}</div><form data-portable-config-import novalidate>${field}${remoteField}<div class="portable-config-tools__actions">${previewAction}</div></form>${selected}${errorMarkup}${previewMarkup}<div class="portable-config-tools__actions">${applyAction}</div></section>`;
+    const exportAction = renderButton({ label: 'Export configuration', action: 'config-export', dataAttribute: 'data-config-export', variant: 'secondary', disabled: blocked });
+    const exportVersion = `<label class="field" for="portable-config-export-version"><span>Export compatibility</span><select id="portable-config-export-version" name="export_version" data-config-export-version${blocked ? ' disabled' : ''}><option value="2" selected>Current schema (v2)</option><option value="1">Older Somaris (v1, omits room and browser appearance)</option></select></label>`;
+    return `<section class="portable-config-tools" aria-labelledby="portable-config-heading"><h3 id="portable-config-heading">Portable configuration</h3><p class="subtle">This is a partial migration aid. Import merges settings and room names; it does not restore physical device assignments. Values omitted from the file stay unchanged. V2 can include room presentation and this device’s appearance preferences; v1 omits those fields. Review room names before sharing an export because they may be sensitive.</p><div class="portable-config-tools__actions">${exportVersion}${exportAction}</div><form data-portable-config-import novalidate><fieldset class="config-source-choice"><legend>Choose one source</legend><label for="config-source-file"><input id="config-source-file" type="radio" name="config_source" value="file" data-config-source${useUrl ? '' : ' checked'}${applying || blocked ? ' disabled' : ''}>Configuration file</label><label for="config-source-url"><input id="config-source-url" type="radio" name="config_source" value="url" data-config-source${useUrl ? ' checked' : ''}${applying || blocked ? ' disabled' : ''}>Public GitHub raw URL</label></fieldset><div data-config-file-section${useUrl ? ' hidden' : ''}>${field}</div><div data-config-url-section${useUrl ? '' : ' hidden'}>${remoteField}<p class="field-hint">Or <a href="https://raw.githubusercontent.com/CyanAutomation/somaris/main/somaris-config-example.json" target="_blank" rel="noreferrer">view the example configuration</a>.</p></div><div class="portable-config-tools__actions">${previewAction}</div></form>${selected}${errorMarkup}${previewMarkup}${resultMarkup}<div class="portable-config-tools__actions">${applyAction}</div></section>`;
 }
 export function renderIconButton({ label, accessibleLabel, title, action, icon, variant = '', disabled = false }) {
     return renderButton({
@@ -576,24 +578,25 @@ export function renderTopbarActions({ blindCount = 0, panelMode = false, mobileM
     const shortLabel = serviceShortLabel || (serviceTone === 'good' ? 'Somaris Ready' : serviceTone === 'bad' ? 'Offline' : 'Check');
     const status = `<span id="service-status" class="service-status"><span class="status-dot${serviceTone ? ` ${escapeHtml(serviceTone)}` : ''}" aria-hidden="true"></span><span class="service-status__full">${escapeHtml(serviceLabel)}</span><span class="service-status__short">${escapeHtml(shortLabel)}</span></span>`;
     const panelCount = panelMode ? `<span class="topbar-device-count">${escapeHtml(countLabel)}</span>` : '';
-    const themeControl = renderThemeControl({ themePreference });
-    const refreshButton = renderButton({ label: 'Refresh', accessibleLabel: 'Refresh', action: 'refresh', icon: 'refresh', variant: 'topbar-action topbar-icon-button topbar-action--compact-label' });
+    const inSettings = route.startsWith('settings/') || route === 'service';
+    const themeControl = inSettings ? '' : renderThemeControl({ themePreference });
+    const refreshButton = inSettings ? '' : renderButton({ label: 'Refresh', accessibleLabel: 'Refresh', action: 'refresh', icon: 'refresh', variant: 'topbar-action topbar-icon-button topbar-action--compact-label' });
     const serviceButton = !panelMode && !mobileMode ? renderIconButton({ label: 'Settings', action: 'settings', icon: 'settings', variant: 'topbar-action topbar-icon-button' }) : '';
     const demoReset = (panelMode || mobileMode) && demoMode ? renderIconButton({ label: 'Reset demo', action: 'demo-reset', icon: 'reset', variant: 'topbar-action topbar-icon-button' }) : '';
     const demoBadge = panelMode && demoMode ? renderBadge({ label: 'Demo', tone: 'warn' }) : '';
-    const addAction = demoMode ? '' : renderAddBlindButton();
+    const addAction = demoMode || inSettings ? '' : renderAddBlindButton();
     return `${status}${panelCount}${demoBadge}${serviceButton}${demoReset}${addAction}${themeControl}${refreshButton}`;
 }
 export function renderNavigationItem({ href, label, icon, active = false, className = 'navigation-item', labelClass = '' }) {
     const safeLabelClass = labelClass ? ` class="${escapeHtml(labelClass)}"` : '';
     return `<a class="${escapeHtml(className)}" href="${escapeHtml(href)}" aria-label="${escapeHtml(label)}"${active ? ' aria-current="page"' : ''}>${icon ? iconMarkup(icon) : ''}<span${safeLabelClass}>${escapeHtml(label)}</span></a>`;
 }
-export function renderSectionNavigation({ label, items, className = 'section-navigation' }) {
-    const links = items.map(item => `<li>${renderNavigationItem({ ...item, className: `${className}__link` })}</li>`).join('');
+export function renderSectionNavigation({ label, items, className = 'section-navigation', activeHref }) {
+    const links = items.map(item => `<li>${renderNavigationItem({ ...item, active: item.active ?? item.href === activeHref, className: `${className}__link` })}</li>`).join('');
     return `<nav class="${escapeHtml(className)}" aria-label="${escapeHtml(label)}"><ul>${links}</ul></nav>`;
 }
 export function renderMobileTabs(route = 'home') {
-    const active = route.startsWith('details/') || route === 'add' ? 'home' : route === 'service' ? 'settings' : route;
+    const active = route.startsWith('details/') || route === 'add' ? 'home' : route.startsWith('settings/') || route === 'service' ? 'settings' : route;
     const tabs = [
         ['home', 'Blinds', 'home'], ['activity', 'Activity', 'activity'], ['rooms', 'Rooms', 'rooms'], ['settings', 'Settings', 'settings'],
     ];
