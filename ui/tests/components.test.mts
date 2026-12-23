@@ -121,6 +121,8 @@ test('stale position stays visibly labelled as a last report with its observatio
  const staleMotion=parseMarkup(renderBlindStatus({positionPercent:25,movementStatus:'opening',positionFreshness:'stale',positionObservedAt:'2026-12-23T11:52:00Z',now}));
  assert.match(staleMotion.querySelector('.blind-state__label')?.textContent||'',/Last reported · Opening/);
  assert.equal(staleMotion.querySelector('[role="progressbar"]'),null);
+ const unknownTime=parseMarkup(renderBlindStatus({positionPercent:25,movementStatus:'at_target',positionFreshness:'unknown'}));
+ assert.match(unknownTime.querySelector('.blind-state__freshness')?.textContent||'',/Observation time unavailable/);
  const fresh=renderBlindStatus({positionPercent:25,movementStatus:'at_target',positionFreshness:'fresh'});
  assert.doesNotMatch(fresh,/Last reported/);
 });
@@ -240,6 +242,7 @@ test('unavailable blind controls share one accessible explanation',()=>{
  const reasons=[...root.querySelectorAll('.control-reason')];
  assert.equal(reasons.length,1);
  const reasonId=reasons[0].id;
+ assert.ok(reasons[0].classList.contains('visually-hidden'));
  assert.match(reasons[0].textContent||'',/Somaris is disconnected/);
  assert.ok([...root.querySelectorAll('button[disabled],input[disabled]')]
   .every(control=>control.getAttribute('aria-describedby')===reasonId));
@@ -330,6 +333,7 @@ test('unavailable position controls share one accessible reason',()=>{
  assert.equal(reasons.length,1);
  const reasonId=reasons[0]?.id;
  assert.ok(reasonId);
+ assert.ok(reasons[0]?.classList.contains('visually-hidden'));
  assert.equal(reasons[0]?.textContent,'Somaris is disconnected. Reconnect before sending commands.');
  for(const control of unavailable.querySelectorAll<HTMLElement>('.controls button, [data-position-input]')){
   assert.equal(control.getAttribute('aria-describedby'),reasonId);

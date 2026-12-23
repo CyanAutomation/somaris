@@ -106,7 +106,7 @@ function renderOverviewGraphic({ desktopOverview, supportsPosition, graphic, dev
     return supportsPosition ? renderPositionMeter({ deviceId, blindLabel, positionClosedPercent: positionPercent }) : graphic;
 }
 function renderControlReason({ id, message }) {
-    return renderSharedDescription({ id, message });
+    return renderSharedDescription({ id, message, className: 'control-reason visually-hidden' });
 }
 export function movementStatusFromPositions(currentPercent, targetPercent) {
     const validCurrent = isPercent(currentPercent);
@@ -120,6 +120,12 @@ export function movementStatusFromPositions(currentPercent, targetPercent) {
 function isPercent(value) {
     return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 100;
 }
+function renderBlindFreshness(stale, positionObservedAt, now) {
+    if (!stale)
+        return '';
+    const age = positionObservedAt ? `Reported ${renderRelativeTime(positionObservedAt, now)}` : 'Observation time unavailable';
+    return `<span class="blind-state__freshness">${age}</span>`;
+}
 export function renderBlindStatus({ positionPercent, movementStatus, compact = false, panelMode = false, positionFreshness, positionObservedAt = null, now = Date.now() }) {
     const { label, percentOpen } = blindState(positionPercent, movementStatus);
     const variants = [compact && 'blind-state--compact', panelMode && 'blind-state--panel'].filter(Boolean).join(' ');
@@ -128,7 +134,7 @@ export function renderBlindStatus({ positionPercent, movementStatus, compact = f
     const progress = percentOpen !== null && moving ? `<div class="blind-progress" role="progressbar" aria-label="${escapeHtml(label)} ${percentOpen}% open" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percentOpen}"><span style="--progress:${percentOpen}%"></span></div>` : '';
     const percent = percentOpen === null ? '' : `<span class="blind-state__percent">${percentOpen}% open</span>`;
     const statusLabel = stale ? `Last reported · ${label}` : label;
-    const age = stale ? `<span class="blind-state__freshness">${positionObservedAt ? `Reported ${renderRelativeTime(positionObservedAt, now)}` : 'Observation time unavailable'}</span>` : '';
+    const age = renderBlindFreshness(stale, positionObservedAt, now);
     return `<div class="blind-state${variants ? ` ${variants}` : ''}"><strong class="blind-state__label">${escapeHtml(statusLabel)}${moving && percentOpen !== null ? ` ${percentOpen}%` : ''}</strong>${percent}${age}${progress}</div>`;
 }
 export function renderPanelNotice({ label, details, tone = 'warn' }) {
