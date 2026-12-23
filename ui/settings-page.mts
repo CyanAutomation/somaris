@@ -59,6 +59,10 @@ export function renderSettingsPage({
   serviceSaving=false,
   advancedExpanded=false,
   lastCheckedAt=null,
+  diagnosticsCheckedAt=null,
+  diagnosticsCheckError=null,
+  setupChecksCheckedAt=null,
+  setupChecksError=null,
 }: {
   themePreference: string;
   displayPreference: string;
@@ -90,9 +94,15 @@ export function renderSettingsPage({
   serviceSaveStatus?:string|null;
   serviceSaving?:boolean;
   advancedExpanded?:boolean;
+  /** Backward-compatible alias used by older callers. */
   lastCheckedAt?:string|null;
+  diagnosticsCheckedAt?:string|null;
+  diagnosticsCheckError?:string|null;
+  setupChecksCheckedAt?:string|null;
+  setupChecksError?:string|null;
 }): string {
-  const health=healthSummary({demoMode,diagnostics,serviceError,setupChecks,lastCheckedAt});
+  const serviceStatusCheckedAt=diagnosticsCheckedAt??lastCheckedAt;
+  const health=healthSummary({demoMode,diagnostics,serviceError,setupChecks,diagnosticsCheckedAt:serviceStatusCheckedAt,setupChecksCheckedAt,setupChecksError});
   const sectionNavigation=renderSectionNavigation({
     label:'Settings sections',
     className:'settings-section-nav',
@@ -106,7 +116,7 @@ export function renderSettingsPage({
   const views:Record<SettingsView,{title:string;description:string;content:string}>={
    device:{title:'This device',description:'Choose a theme and display layout for this screen.',content:renderThemePreferenceControl(themePreference,displayPreference,false)},
    service:{title:'Service',description:'Review effective settings. Deployment-managed values are read-only here.',content:renderServiceSettings({settings:serverSettings,demoMode,adminAuth,serverSettingsError,draft:serviceDraft,hasChanges:serviceHasChanges,invalid:serviceFormInvalid,saveStatus:serviceSaveStatus,saving:serviceSaving,advancedExpanded})},
-   health:{title:'System health',description:'Review recent service responses and host setup checks. Passing checks do not prove that a blind control path is reachable.',content:renderSystemHealth({demoMode,diagnostics,serviceError,setupChecks,lastCheckedAt,summary:health})},
+   health:{title:'System health',description:'Review recent service responses and host setup checks. Passing checks do not prove that a blind control path is reachable.',content:renderSystemHealth({demoMode,diagnostics,setupChecks,diagnosticsCheckedAt:serviceStatusCheckedAt,diagnosticsCheckError,setupChecksCheckedAt,setupChecksError,summary:health})},
    backup:{title:'Backup & restore',description:'Export or preview portable settings and room names. Physical assignments are not included.',content:renderBackup({demoMode,adminAuth,adminAuthError,portableConfigPreview,portableConfigPreviewReady,portableConfigFileName,portableConfigSourceUrl,portableConfigSourceMode,portableConfigError,portableConfigPreviewPending,portableConfigCanApply,portableConfigImporting,portableConfigState,portableConfigResult})},
    account:{title:'Account',description:'Set or update access to service settings.',content:renderAccount({demoMode,adminAuth,adminAuthError})},
    maintenance:{title:'Maintenance',description:'Restore settings managed in Somaris or request a supervised restart.',content:renderMaintenance({demoMode,adminAuth,serverSettings})},
@@ -180,45 +190,111 @@ function renderSettingSourceDetails(key:ServiceSettingKey,setting:ServiceSetting
  return `<details class="setting-source"><summary>Configuration details</summary><p>${escapeHtml(source)}${restart}</p>${constraints}<code>${escapeHtml(key)}</code></details>`;
 }
 
-function healthSummary({demoMode,diagnostics,serviceError,setupChecks,lastCheckedAt}: {
- demoMode:boolean;diagnostics:Diagnostics|null;serviceError:string|null;setupChecks:SetupChecks|null;lastCheckedAt:string|null;
-}):{label:string;tone:'good'|'warn'|'bad';message:string;stale:boolean} {
- const stale=!!lastCheckedAt&&Date.now()-Date.parse(lastCheckedAt)>60_000;
- if(serviceError)return {label:'Service unavailable',tone:'bad',message:'Somaris did not return the latest status. Check the connection and refresh.',stale:true};
+type HealthSummary={label:string;tone:'good'|'warn'|'bad';message:string;stale:boolean};
+
+function healthSummary({demoMode,diagnostics,serviceError,setupChecks,diagnosticsCheckedAt,setupChecksCheckedAt,setupChecksError}: {
+ demoMode:boolean;diagnostics:Diagnostics|null;serviceError:string|null;setupChecks:SetupChecks|null;diagnosticsCheckedAt:string|null;setupChecksCheckedAt:string|null;setupChecksError:string|null;
+}):HealthSummary {
+ if(serviceError)return {label:'Service response incomplete',tone:'bad',message:'At least one service request failed. Check the separate update times below, then refresh.',stale:true};
  if(!diagnostics)return {label:'Checking service',tone:'warn',message:'Waiting for the first service response.',stale:false};
- if(stale)return {label:'Status may be stale',tone:'warn',message:'The last status response is more than a minute old.',stale:true};
- if(demoMode)return diagnostics.simulator_ready
+ const stale=healthFreshnessSummary(diagnosticsCheckedAt,setupChecksCheckedAt);
+ if(stale)return stale;
+ if(demoMode)return demoHealthSummary(diagnostics.simulator_ready===true);
+ if(!setupChecks)return missingSetupChecksSummary(!!setupChecksError);
+ if(setupChecksError)return {label:'Setup check refresh failed',tone:'warn',message:'The latest setup check failed. Showing the last successful results below.',stale:false};
+ return configuredChecksSummary(setupChecks.checks);
+}
+
+function healthFreshnessSummary(diagnosticsCheckedAt:string|null,setupChecksCheckedAt:string|null):HealthSummary|null {
+ const diagnosticsStale=isTimestampStale(diagnosticsCheckedAt);
+ const setupChecksStale=isTimestampStale(setupChecksCheckedAt);
+ if(!diagnosticsStale&&!setupChecksStale)return null;
+ const staleSources=[diagnosticsStale?'service status':'',setupChecksStale?'setup checks':''].filter(Boolean).join(' and ');
+ const plural=staleSources.includes(' and ');
+ return {label:'Status may be stale',tone:'warn',message:`The ${staleSources} ${plural?'updates are':'update is'} more than a minute old.`,stale:true};
+}
+
+function demoHealthSummary(simulatorReady:boolean):HealthSummary {
+ return simulatorReady
   ?{label:'Simulator available',tone:'good',message:'This hosted demo uses simulated blinds; Bluetooth checks do not apply.',stale:false}
   :{label:'Simulator unavailable',tone:'bad',message:'The hosted demo simulator did not report ready.',stale:false};
- if(!setupChecks)return {label:'Health checks unavailable',tone:'warn',message:'The service responded, but setup checks could not be loaded.',stale:false};
- const checks=setupChecks.checks;
+}
+
+function missingSetupChecksSummary(failed:boolean):HealthSummary {
+ return failed
+  ?{label:'Health checks unavailable',tone:'warn',message:'The service responded, but setup checks could not be loaded.',stale:false}
+  :{label:'Health checks unavailable',tone:'warn',message:'The service responded; setup checks are still loading.',stale:false};
+}
+
+function configuredChecksSummary(checks:SetupChecks['checks']):HealthSummary {
  if(checks.some(check=>check.status==='attention'||check.status==='not_configured'))return {label:'Needs attention',tone:'warn',message:'One or more setup checks need attention. Review the first item below.',stale:false};
- if(checks.some(check=>check.status==='local_only'))return {label:'Local network only',tone:'warn',message:'The service reports local publishing. This does not confirm network reachability or authenticate blind-control requests.',stale:false};
+ const networkScope=checks.find(check=>check.key==='network_scope');
+ if(networkScope?.status==='unknown')return {label:'Publishing configuration unconfirmed',tone:'warn',message:'The service has not reported its configured published address. This check does not establish network reachability.',stale:false};
+ if(networkScope?.status==='local_only')return {label:'Local-only bind configured',tone:'warn',message:'The deployment reports a loopback bind address. This confirms configuration only, not client reachability.',stale:false};
+ if(checks.some(check=>check.status==='local_only'))return {label:'Local-only bind configured',tone:'warn',message:'A deployment bind setting is local-only. This confirms configuration only, not client reachability.',stale:false};
  if(checks.length&&checks.every(check=>check.status==='ok'||check.status==='not_applicable'))return {label:'Checks passed',tone:'good',message:'The returned setup checks passed or do not apply to this service mode.',stale:false};
  return {label:'Status incomplete',tone:'warn',message:'Some setup checks returned an unrecognized status.',stale:false};
 }
 
-function renderSystemHealth({demoMode,diagnostics,serviceError,setupChecks,lastCheckedAt,summary}: {
- demoMode:boolean;diagnostics:Diagnostics|null;serviceError:string|null;setupChecks:SetupChecks|null;lastCheckedAt:string|null;
- summary:{label:string;tone:'good'|'warn'|'bad';message:string;stale:boolean};
+function isTimestampStale(value:string|null):boolean {
+ if(!value)return false;
+ const timestamp=Date.parse(value);
+ return Number.isFinite(timestamp)&&Date.now()-timestamp>60_000;
+}
+
+function renderFreshness({label,value,error,attribute}: {label:string;value:string|null;error:string|null;attribute:string}):string {
+ const timestamp=value&&Number.isFinite(Date.parse(value))?new Date(value).toISOString():null;
+ const status=timestamp
+  ?`Last successful update <time datetime="${escapeHtml(timestamp)}" data-freshness="${attribute}">${escapeHtml(new Date(timestamp).toLocaleString())}</time>.`
+  :`No successful ${escapeHtml(label.toLowerCase())} update has been recorded.`;
+ const failure=error?` <span class="health-refresh-error">Latest check failed: ${escapeHtml(error)}</span>`:'';
+ return `<span class="health-freshness__label">${escapeHtml(label)}:</span> ${status}${failure}`;
+}
+
+function renderSystemHealth({demoMode,diagnostics,setupChecks,diagnosticsCheckedAt,diagnosticsCheckError,setupChecksCheckedAt,setupChecksError,summary}: {
+ demoMode:boolean;diagnostics:Diagnostics|null;setupChecks:SetupChecks|null;diagnosticsCheckedAt:string|null;diagnosticsCheckError:string|null;setupChecksCheckedAt:string|null;setupChecksError:string|null;
+ summary:HealthSummary;
 }):string {
+ return `${renderHealthStatusCard(summary,diagnosticsCheckedAt,diagnosticsCheckError)}${renderHealthProblemNote(setupChecks)}${renderBluetoothStatus(demoMode,diagnostics,setupChecks)}${renderSetupChecks(setupChecks,demoMode,setupChecksCheckedAt,setupChecksError)}${renderTechnicalDiagnostics(demoMode,diagnostics)}${renderNetworkAccessNote()}`;
+}
+
+function renderHealthStatusCard(summary:HealthSummary,checkedAt:string|null,error:string|null):string {
  const icon=summary.tone==='good'?'✓':summary.tone==='bad'?'×':'!';
- const checked=lastCheckedAt&&Number.isFinite(Date.parse(lastCheckedAt))
-  ?`Last checked <time datetime="${escapeHtml(new Date(lastCheckedAt).toISOString())}">${escapeHtml(new Date(lastCheckedAt).toLocaleString())}</time>.`
-  :'Last checked time unavailable.';
+ return `<section class="settings-health-card settings-health-card--${summary.tone}" role="status"><div class="settings-health-card__icon" aria-hidden="true">${icon}</div><div class="settings-health-card__copy"><p class="eyebrow">Current status</p><h3>${escapeHtml(summary.label)}</h3><p>${escapeHtml(summary.message)}</p><p class="subtle" data-health-freshness="service-status">${renderFreshness({label:'Service status',value:checkedAt,error,attribute:'service-status'})}</p></div>${renderButton({label:'Refresh checks',action:'settings-health-refresh',icon:'refresh',variant:'secondary settings-health-refresh'})}</section>`;
+}
+
+function renderHealthProblemNote(checks:SetupChecks|null):string {
+ const problemCount=checks?.checks.filter(check=>check.status==='attention'||check.status==='not_configured').length??0;
+ if(!problemCount)return '';
+ return `<p class="health-problem-count">${problemCount} ${problemCount===1?'check needs':'checks need'} attention.</p>`;
+}
+
+function renderBluetoothStatus(demoMode:boolean,diagnostics:Diagnostics|null,setupChecks:SetupChecks|null):string {
  const adapter=diagnostics?.scanner?.adapter_available;
- const bluetooth=demoMode
-  ?'<p class="subtle">Bluetooth is not used in the hosted demo.</p>'
-  :`<div class="settings-bluetooth"><div><h3>Bluetooth connection</h3><p>${adapter===true?'A BlueZ adapter is reported available.':adapter===false?'A BlueZ adapter is not reported available.':'Adapter status is unavailable.'}</p></div><details><summary>Socket and adapter details</summary><p>D-Bus socket presence does not prove that the host authorizes Somaris to access BlueZ.</p><p>${escapeHtml(diagnostics?.scanner?.status||'Scanner status unavailable.')}</p></details></div>`;
- const raw=demoMode?'':`<details class="settings-diagnostics"><summary>Technical diagnostics</summary>${renderInfoGrid([
+ const bluetoothCheck=setupChecks?.checks.find(check=>check.key==='bluetooth');
+ if(demoMode||bluetoothCheck?.status==='not_applicable')return '<div class="settings-bluetooth"><div><h3>Bluetooth connection</h3><p>Bluetooth is not used in this service mode.</p></div></div>';
+ const status=adapter===true
+  ?'A BlueZ adapter is reported available.'
+  :adapter===false&&bluetoothCheck
+   ?'A BlueZ adapter is not reported available.'
+   :adapter===false
+    ?'A BlueZ adapter is not reported available. The setup checks have not confirmed whether Bluetooth is applicable.'
+    :'Adapter status is unavailable.';
+ return `<div class="settings-bluetooth"><div><h3>Bluetooth connection</h3><p>${status}</p></div><details><summary>Socket and adapter details</summary><p>D-Bus socket presence does not prove that the host authorizes Somaris to access BlueZ.</p><p>${escapeHtml(diagnostics?.scanner?.status||'Scanner status unavailable.')}</p></details></div>`;
+}
+
+function renderTechnicalDiagnostics(demoMode:boolean,diagnostics:Diagnostics|null):string {
+ if(demoMode)return '';
+ return `<details class="settings-diagnostics"><summary>Technical diagnostics</summary>${renderInfoGrid([
   {label:'Scanner status',value:diagnostics?.scanner?.status||'Unavailable'},
   {label:'Signals observed',value:diagnostics?.scanner?.soma_advertisements_seen??'Not reported'},
   {label:'Last scanner error code',value:diagnostics?.scanner?.last_error_code||'None reported'},
   {label:'Blind history',value:diagnostics?.history_enabled?'Enabled':'Disabled'},
  ])}</details>`;
- const problemCount=setupChecks?.checks.filter(check=>check.status==='attention'||check.status==='not_configured').length??0;
- const problemNote=problemCount?`<p class="health-problem-count">${problemCount} ${problemCount===1?'check needs':'checks need'} attention.</p>`:'';
- return `<section class="settings-health-card settings-health-card--${summary.tone}" role="status"><div class="settings-health-card__icon" aria-hidden="true">${icon}</div><div class="settings-health-card__copy"><p class="eyebrow">Current status</p><h3>${escapeHtml(summary.label)}</h3><p>${escapeHtml(summary.message)}</p><p class="subtle">${checked}</p></div>${renderButton({label:'Refresh checks',action:'settings-health-refresh',icon:'refresh',variant:'secondary settings-health-refresh'})}</section>${problemNote}${bluetooth}${renderSetupChecks(setupChecks,demoMode)}${raw}<section class="settings-network-note"><h3>Network access</h3><p>Administrator sign-in protects service settings. It does not authenticate requests to the physical blind-control API. A localhost or LAN publishing setting describes configuration, not who can reach the service; CORS does not authenticate every client.</p><a href="https://github.com/CyanAutomation/somaris#api" target="_blank" rel="noreferrer">Read the trusted-network guidance</a></section>`;
+}
+
+function renderNetworkAccessNote():string {
+ return '<section class="settings-network-note"><h3>Network access</h3><p>The bind address is deployment configuration. This status cannot verify routing, firewall rules, or client reachability. Administrator sign-in protects service settings; it does not authenticate requests to the physical blind-control API, and CORS does not authenticate every client.</p><a href="https://github.com/CyanAutomation/somaris#api" target="_blank" rel="noreferrer">Read the trusted-network guidance</a></section>';
 }
 
 function renderBackup({demoMode,adminAuth,adminAuthError,portableConfigPreview,portableConfigPreviewReady,portableConfigFileName,portableConfigSourceUrl,portableConfigSourceMode,portableConfigError,portableConfigPreviewPending,portableConfigCanApply,portableConfigImporting,portableConfigState,portableConfigResult}: {
@@ -319,14 +395,15 @@ function renderAdminAuth(demoMode:boolean,auth:AdminAuthStatus|null,error:string
   return `<section class="settings-auth"><div class="settings-auth__header"><p class="subtle">Signed in as the Somaris administrator.</p>${renderButton({label:'Sign out',action:'admin-logout',variant:'secondary'})}</div><div class="settings-auth__change"><h3 id="admin-passphrase-heading">Change administrator passphrase</h3><p class="subtle">Use 10 to 256 characters. Symbols and character types are not required.</p><form data-admin-change-passphrase aria-labelledby="admin-passphrase-heading" novalidate>${renderPasswordField({name:'current_passphrase',label:'Current passphrase',autocomplete:'current-password',required:true,maxLength:256})}${renderPasswordField({name:'new_passphrase',label:'New passphrase',autocomplete:'new-password',required:true,minLength:10,maxLength:256})}${renderPasswordField({name:'confirm_new_passphrase',label:'Confirm new passphrase',autocomplete:'new-password',required:true,minLength:10,maxLength:256,hint:'Enter the new passphrase again.'})}${renderButton({label:'Change passphrase',type:'submit'})}</form></div></section>`;
 }
 
-function renderSetupChecks(checks:SetupChecks|null,demoMode=false):string {
+function renderSetupChecks(checks:SetupChecks|null,demoMode=false,checkedAt:string|null=null,error:string|null=null):string {
   if(demoMode)return '<section id="settings-checks" class="panel settings-setup-checks"><h2>Setup checks</h2><p class="subtle">Self-hosted deployment checks are not used in this demo.</p></section>';
-  if(!checks)return '<section id="settings-checks" class="panel settings-setup-checks"><h2>Setup checks</h2><p class="subtle" role="status">Checking Bluetooth and storage…</p></section>';
+  const freshness=`<p class="subtle" data-health-freshness="setup-checks">${renderFreshness({label:'Setup checks',value:checkedAt,error,attribute:'setup-checks'})}</p>`;
+  if(!checks)return `<section id="settings-checks" class="panel settings-setup-checks"><h2>Setup checks</h2>${freshness}<p class="subtle" ${error?'role="alert"':'role="status"'}>${error?`Setup checks could not be loaded: ${escapeHtml(error)}`:'Checking Bluetooth and storage…'}</p></section>`;
   const priority:Record<string,number>={attention:0,not_configured:0,local_only:1,ok:2,not_applicable:3};
-  const labels:Record<string,string>={attention:'Needs attention',not_configured:'Not configured',local_only:'Local only',ok:'Passed',not_applicable:'Not applicable'};
+  const labels:Record<string,string>={attention:'Needs attention',not_configured:'Not configured',local_only:'Local only',ok:'Passed',not_applicable:'Not applicable',unknown:'Not reported'};
   const ordered=[...checks.checks].sort((a,b)=>(priority[a.status]??4)-(priority[b.status]??4));
   const rows=ordered.map(check=>`<article class="setup-check setup-check--${escapeHtml(check.status)}" data-check-status="${escapeHtml(check.status)}"><div><div class="setup-check__heading"><strong>${escapeHtml(check.label)}</strong><span>${escapeHtml(labels[check.status]||'Status unavailable')}</span></div><p>${escapeHtml(check.message)}</p>${check.fix?`<details><summary>Suggested next steps</summary><pre><code>${escapeHtml(check.fix)}</code></pre></details>`:''}</div></article>`).join('');
-  return `<section id="settings-checks" class="settings-setup-checks"><h3>Setup checks</h3><p class="subtle">Checks describe service and deployment conditions. They do not confirm that a client can reach the published address.</p><div class="setup-checks">${rows}</div></section>`;
+  return `<section id="settings-checks" class="settings-setup-checks"><h3>Setup checks</h3>${freshness}<p class="subtle">Checks describe service and deployment conditions. They do not confirm that a client can reach the published address.</p><div class="setup-checks">${rows}</div></section>`;
 }
 
 function renderSimulatorControls(simulators: Simulator[] | null): string {

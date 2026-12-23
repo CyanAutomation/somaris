@@ -760,7 +760,8 @@ async fn queue_limits_match_documented_defaults_and_can_be_configured() {
     assert!(environment_template.contains(&"SOMARIS_HOST_PORT"));
 
     let compose = include_str!("../docker-compose.yaml");
-    assert!(!compose.lines().any(|line| line.trim() == "environment:"));
+    assert!(compose.contains("environment:\n      SOMARIS_HOST_IP: ${SOMARIS_HOST_IP:-127.0.0.1}"));
+    assert!(compose.contains("${SOMARIS_HOST_IP:-127.0.0.1}:${SOMARIS_HOST_PORT:-8080}"));
     assert!(compose.contains("- path: .env\n        required: false"));
 
     let configured_app = router(

@@ -25,7 +25,7 @@ const settings={values:{
 },pending_restart:[]};
 const checks={checks:[
  {key:'dbus',label:'D-Bus system socket',status:'ok',message:'Socket path is present.'},
- {key:'adapter',label:'BlueZ adapter',status:'attention',message:'No BlueZ adapter is available.'},
+ {key:'bluetooth',label:'BlueZ adapter',status:'attention',message:'No BlueZ adapter is available.'},
  {key:'storage',label:'Persistent data directory',status:'ok',message:'Writable.'},
  {key:'network',label:'Network access',status:'local_only',message:'Published on localhost only.'},
 ]};
@@ -111,6 +111,34 @@ test('system health reports synthetic adapter problems and network caveats witho
   await page.getByRole('button',{name:'Refresh checks'}).click();
   await refreshedChecks;
   assert.ok(setupChecksRequests.length>before,'Refresh checks reloads the service setup checks');
+ }finally{await page.close();}
+});
+
+test('unknown publishing is explicit and setup-check freshness is independent in Chromium',async()=>{
+ const page=await openSettings(1280,900,'Desktop Chrome','health',async route=>{
+  const url=new URL(route.request().url());
+  if(route.request().method()==='GET'&&url.pathname==='/api/control/v1/setup-checks'){
+   await new Promise(resolve=>setTimeout(resolve,80));
+   await route.fulfill({json:{data:{checks:[
+    {key:'dbus',label:'D-Bus system socket',status:'ok',message:'Socket path exists.'},
+    {key:'bluetooth',label:'BlueZ adapter',status:'ok',message:'Adapter available.'},
+    {key:'data_directory',label:'Persistent data directory',status:'ok',message:'Writable.'},
+    {key:'network_scope',label:'Network access',status:'unknown',message:'Published host address not reported.'},
+   ]}}});
+   return true;
+  }
+  return fixtureApi(route);
+ });
+ try{
+  await page.locator('[data-check-status="unknown"]').waitFor();
+  assert.match(await page.locator('.settings-health-card').innerText(),/Publishing configuration unconfirmed/);
+  const serviceStatus=await page.locator('[data-freshness="service-status"]').getAttribute('datetime');
+  const setupChecks=await page.locator('[data-freshness="setup-checks"]').getAttribute('datetime');
+  assert.ok(serviceStatus&&setupChecks,'both resources show their own successful check time');
+  assert.notEqual(serviceStatus,setupChecks,'the timestamps are recorded independently');
+  assert.ok(Date.parse(setupChecks)>Date.parse(serviceStatus),'delayed setup checks do not inherit the earlier service timestamp');
+  const directory=process.env.SOMARIS_SETTINGS_SCREENSHOT_DIR;
+  if(directory){await mkdir(directory,{recursive:true});await page.screenshot({path:join(directory,'health-desktop.png'),fullPage:true});}
  }finally{await page.close();}
 });
 
