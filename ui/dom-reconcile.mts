@@ -95,21 +95,33 @@ function captureInput(input:HTMLInputElement,active:boolean,preservePositionId?:
  };
 }
 
+function captureFormState(element:Element,active:boolean,preservePositionId:string|null|undefined,state:LiveElementState):void {
+ switch(element.tagName){
+  case 'INPUT':state.input=captureInput(element as HTMLInputElement,active,preservePositionId);break;
+  case 'TEXTAREA':{
+   const textarea=element as HTMLTextAreaElement;
+   state.textarea={value:textarea.value,selection:active?selectionOf(textarea):null};
+   break;
+  }
+  case 'SELECT':state.selectValue=(element as HTMLSelectElement).value;break;
+  case 'OUTPUT':
+   if((element as HTMLOutputElement).dataset.positionOutput===preservePositionId)state.outputValue=(element as HTMLOutputElement).value;
+   break;
+ }
+}
+
+function capturePositionPreview(element:Element,preservePositionId:string|null|undefined,state:LiveElementState):void {
+ if(element.getAttribute('data-position-graphic')!==preservePositionId)return;
+ state.positionPreview=element.getAttribute('data-preview');
+ state.positionFillStyle=element.querySelector<HTMLElement>('.blind-art__fill')?.getAttribute('style');
+}
+
 function captureElementState(element:Element,preservePositionId?:string|null):LiveElementState {
  const active=element.ownerDocument.activeElement===element;
  const state:LiveElementState={popoverOpen:element.hasAttribute('popover')&&element.matches(':popover-open')};
- if(element.tagName==='INPUT')state.input=captureInput(element as HTMLInputElement,active,preservePositionId);
- if(element.tagName==='TEXTAREA'){
-  const textarea=element as HTMLTextAreaElement;
-  state.textarea={value:textarea.value,selection:active?selectionOf(textarea):null};
- }
- if(element.tagName==='SELECT')state.selectValue=(element as HTMLSelectElement).value;
- if(element.tagName==='OUTPUT'&&(element as HTMLOutputElement).dataset.positionOutput===preservePositionId)state.outputValue=(element as HTMLOutputElement).value;
+ captureFormState(element,active,preservePositionId,state);
  if(element.tagName==='DETAILS')state.detailsOpen=(element as HTMLDetailsElement).open;
- if(element.getAttribute('data-position-graphic')===preservePositionId){
-  state.positionPreview=element.getAttribute('data-preview');
-  state.positionFillStyle=element.querySelector<HTMLElement>('.blind-art__fill')?.getAttribute('style');
- }
+ capturePositionPreview(element,preservePositionId,state);
  return state;
 }
 
@@ -133,12 +145,18 @@ function restoreTextarea(textarea:HTMLTextAreaElement,snapshot:{value:string;sel
  restoreSelection(textarea,snapshot.selection);
 }
 
+function restoreSelectValue(select:HTMLSelectElement,state:LiveElementState):void {
+ if(state.selectValue!==undefined&&[...select.options].some(option=>option.value===state.selectValue))select.value=state.selectValue;
+}
 function restoreLiveFormState(current:Element,desired:Element,state:LiveElementState):void {
- if(current.tagName==='INPUT'&&desired.tagName==='INPUT'&&state.input)restoreInput(current as HTMLInputElement,desired as HTMLInputElement,state.input);
- if(current.tagName==='TEXTAREA'&&state.textarea)restoreTextarea(current as HTMLTextAreaElement,state.textarea);
- const select=current.tagName==='SELECT'?current as HTMLSelectElement:null;
- if(select&&state.selectValue!==undefined&&[...select.options].some(option=>option.value===state.selectValue))select.value=state.selectValue;
- if(current.tagName==='OUTPUT'&&state.outputValue!==undefined)(current as HTMLOutputElement).value=state.outputValue;
+ switch(current.tagName){
+  case 'INPUT':
+   if(desired.tagName==='INPUT'&&state.input)restoreInput(current as HTMLInputElement,desired as HTMLInputElement,state.input);
+   break;
+  case 'TEXTAREA':if(state.textarea)restoreTextarea(current as HTMLTextAreaElement,state.textarea);break;
+  case 'SELECT':restoreSelectValue(current as HTMLSelectElement,state);break;
+  case 'OUTPUT':if(state.outputValue!==undefined)(current as HTMLOutputElement).value=state.outputValue;break;
+ }
 }
 function restorePositionPreview(current:Element,state:LiveElementState):void {
  if(state.positionPreview===undefined)return;
