@@ -10691,11 +10691,7 @@ fn managed_device(inner: &Inner, enrollment: Enrollment) -> ManagedDevice {
     managed_device_at(inner, enrollment, Utc::now())
 }
 
-fn managed_device_at(
-    inner: &Inner,
-    enrollment: Enrollment,
-    now: DateTime<Utc>,
-) -> ManagedDevice {
+fn managed_device_at(inner: &Inner, enrollment: Enrollment, now: DateTime<Utc>) -> ManagedDevice {
     let enrollment_view = enrollment_view(inner, &enrollment);
     if enrollment.driver_id.is_some() {
         return integrated_managed_device(inner, enrollment, enrollment_view, now);
@@ -10752,8 +10748,7 @@ fn managed_device_at(
     match matching.first().copied() {
         Some(device) => {
             let fresh = device.freshness == Freshness::Fresh
-                && now.signed_duration_since(device.last_seen_at)
-                    <= ChronoDuration::seconds(60);
+                && now.signed_duration_since(device.last_seen_at) <= ChronoDuration::seconds(60);
             ManagedDevice {
                 enrollment: enrollment_view,
                 availability: if fresh { "ready" } else { "stale" }.into(),
@@ -13334,11 +13329,8 @@ mod security_hardening_tests {
         assert_eq!(at_boundary.availability, "ready");
         assert_eq!(at_boundary.advertisement_age_ms, Some(60_000));
 
-        let after_boundary = managed_device_at(
-            &inner,
-            enrollment,
-            now + ChronoDuration::milliseconds(1),
-        );
+        let after_boundary =
+            managed_device_at(&inner, enrollment, now + ChronoDuration::milliseconds(1));
         assert_eq!(after_boundary.availability, "stale");
         assert_eq!(after_boundary.advertisement_age_ms, Some(60_001));
     }

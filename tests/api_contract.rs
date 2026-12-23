@@ -1678,8 +1678,7 @@ async fn documented_routes_are_registered_and_openapi_paths_are_complete() {
     assert_eq!(contract["info"]["title"], "Somaris API");
     assert_eq!(contract["info"]["version"], "1.3.0");
     assert!(
-        contract["components"]["schemas"]["BatchSkipped"]["properties"]["availability"]
-            ["enum"]
+        contract["components"]["schemas"]["BatchSkipped"]["properties"]["availability"]["enum"]
             .as_array()
             .unwrap()
             .contains(&json!("calibration_active"))
