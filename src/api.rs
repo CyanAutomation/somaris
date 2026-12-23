@@ -6969,13 +6969,14 @@ async fn queue_batch(
             Some(format!("{} ready blinds", batch.target_count)),
             Some(batch.action),
             Some(batch.status.clone()),
-            (batch.skipped_count > 0).then(|| {
-                format!(
-                    "{} unavailable blind{} skipped",
-                    batch.skipped_count,
-                    if batch.skipped_count == 1 { "" } else { "s" }
-                )
-            }),
+            (batch.skipped_count > 0)
+                .then(|| {
+                    format!(
+                        "{} unavailable blind{} skipped",
+                        batch.skipped_count,
+                        if batch.skipped_count == 1 { "" } else { "s" }
+                    )
+                }),
         );
         inner.batch_idempotency.insert(key_id, batch.id.clone());
         inner.batches.insert(batch.id.clone(), batch.clone());
@@ -12506,11 +12507,7 @@ mod security_hardening_tests {
 
         let invalid = network_scope_setup_check(Some("not-an-ip"));
         assert_eq!(invalid.status, "unknown");
-        assert!(
-            invalid
-                .message
-                .contains("did not report a published host address")
-        );
+        assert!(invalid.message.contains("did not report a published host address"));
 
         let loopback = network_scope_setup_check(Some("127.0.0.1"));
         assert_eq!(loopback.status, "local_only");

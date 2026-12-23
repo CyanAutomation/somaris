@@ -44,8 +44,12 @@ async fn request(
 }
 
 async fn enroll_device(app: &Router, label: &str) -> String {
+    enroll_device_at(app, label, 0).await
+}
+
+async fn enroll_device_at(app: &Router, label: &str, observed_index: usize) -> String {
     let (_, _, devices) = request(app, Method::GET, "/api/v1/devices", &[], None).await;
-    let observed_id = devices.unwrap()["data"][0]["id"]
+    let observed_id = devices.unwrap()["data"][observed_index]["id"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -249,7 +253,7 @@ async fn batches_are_idempotent_and_report_child_command_results() {
 async fn scoped_room_batch_rejects_membership_changes_after_confirmation() {
     let app = router(AppState::new());
     let first = enroll_device(&app, "Office blind one").await;
-    let second = enroll_device(&app, "Office blind two").await;
+    let second = enroll_device_at(&app, "Office blind two", 1).await;
     let (status, _, room) = request(
         &app,
         Method::POST,
