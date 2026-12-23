@@ -125,7 +125,7 @@ test('position readout pairs the last reported and target percentages during mov
  const root=parseMarkup(renderPositionReadout({currentClosedPercent:25,targetClosedPercent:60}));
  assert.deepEqual([...root.querySelectorAll('.position-readout__value')].map(value=>value.textContent),['75% open','40% open']);
  assert.deepEqual([...root.querySelectorAll('.position-readout__label')].map(value=>value.textContent),['Last reported','Target']);
- assert.equal(renderPositionReadout({currentClosedPercent:50,targetClosedPercent:50}),'');
+ assert.equal(renderPositionReadout({currentClosedPercent:50,targetClosedPercent:50,currentPositionFresh:true}),'');
 });
 
 test('shared empty states explain demo enrollment and reuse icon actions', () => {
@@ -280,6 +280,52 @@ test('percentage-position control consistently uses percent open while preservin
   assert.match(disabled, /data-position-preset="blind-1:50"[^>]*disabled/);
 });
 
+test('unavailable position controls share one accessible reason',()=>{
+ const unavailable=parseMarkup(renderBlindActions({
+  deviceId:'blind-1',blindLabel:'Hallway',supportsPosition:true,disabled:true,
+  disabledReason:'Somaris is disconnected. Reconnect before sending commands.',
+ }));
+ const reasons=[...unavailable.querySelectorAll<HTMLElement>('.control-reason')];
+ assert.equal(reasons.length,1);
+ const reasonId=reasons[0]?.id;
+ assert.ok(reasonId);
+ for(const control of unavailable.querySelectorAll<HTMLElement>('.controls button, [data-position-input]')){
+  assert.equal(control.getAttribute('aria-describedby'),reasonId);
+ }
+});
+
+test('position feedback separates a stale report from its target and exposes uncertainty',()=>{
+ const render=renderPositionReadout as (input:Parameters<typeof renderPositionReadout>[0]&Record<string,unknown>)=>string;
+ const now=Date.parse('2026-12-23T12:00:00.000Z');
+ const stale=parseMarkup(render({
+  currentClosedPercent:45,targetClosedPercent:30,currentPositionFresh:false,
+  observedAge:'8 min ago',now,
+ }));
+ assert.match(stale.textContent||'',/Last reported/);
+ assert.match(stale.textContent||'',/55% open/);
+ assert.match(stale.textContent||'',/8 min ago/);
+ assert.match(stale.textContent||'',/Target/);
+ assert.match(stale.textContent||'',/70% open/);
+
+ const uncertain=parseMarkup(render({
+  currentClosedPercent:null,targetClosedPercent:30,currentPositionFresh:false,uncertain:true,now,
+ }));
+ assert.match(uncertain.textContent||'',/Position unavailable/);
+ assert.match(uncertain.textContent||'',/Requested target/);
+ assert.match(uncertain.textContent||'',/outcome is uncertain/i);
+ assert.doesNotMatch(uncertain.textContent||'',/(?:^|\\D)0% open/);
+});
+
+test('custom position graphics are only interactive when movement is eligible',()=>{
+ const card=renderBlindCard({
+  id:'blind-1',label:'Hallway',availabilityLabel:'Offline',availabilityStatus:'unavailable',
+  positionPercent:null,movementStatus:'unavailable',supportsPosition:true,positionInteractive:false,
+  controlsMarkup:renderBlindActions({deviceId:'blind-1',blindLabel:'Hallway',supportsPosition:true,disabled:true}),
+ });
+ assert.doesNotMatch(card,/data-position-graphic/);
+ assert.match(card,/aria-hidden="true"/);
+});
+
 test('service summary names its action and renders status as text', () => {
   // Contract: UI-SERVICE-01 in docs/test-contracts.md.
   const summary = parseMarkup(renderServiceSummary('Demo <ready>'));
@@ -317,16 +363,16 @@ test('position presets expose the selected target and its accessible action', ()
   assert.equal(disabled?.hasAttribute('disabled'), true);
 });
 
-test('direct blind graphic is a keyboard accessible percent-open slider with a drag cue', () => {
+test('native range owns keyboard position input and the eligible graphic remains pointer-only', () => {
   const regular = renderBlindCard({
     id:'blind-1', label:'Hallway', availabilityLabel:'Online', availabilityStatus:'ready',
     positionPercent:42, movementStatus:'at_target', supportsPosition:true,
     showPositionCue:true,
     controlsMarkup:renderBlindActions({deviceId:'blind-1',blindLabel:'Hallway',supportsPosition:true}),
   });
-  assert.match(regular, /class="blind-art[^\"]*"[^>]*role="slider"/);
-  assert.match(regular, /aria-valuemin="0" aria-valuemax="100" aria-valuenow="58"/);
-  assert.match(regular, /aria-label="Blind position for Hallway, percent open"/);
+  assert.match(regular, /data-position-graphic="blind-1" aria-hidden="true" tabindex="-1"/);
+  assert.match(regular, /type="range" min="0" max="100" step="1" value="0" data-position-input="blind-1" aria-label="Target position for Hallway in percent open"/);
+  assert.doesNotMatch(regular, /data-position-graphic[^>]*role="slider"/);
   assert.match(regular, /Drag to set position/);
 
   const panel = renderBlindCard({
@@ -686,6 +732,13 @@ test('confirmation panel exposes an escaped destructive choice with cancellation
     confirmAction:'remove-confirm:blind-1', cancelAction:'remove-cancel:blind-1', disabled:true,
   }));
   assert.ok([...disabled.querySelectorAll('button')].every(button => button.hasAttribute('disabled')));
+
+  const confirmOnlyDisabled=parseMarkup(renderConfirmationPanel({
+    title:'Close blinds?',message:'The ready blind set changed.',confirmLabel:'Close all',
+    confirmAction:'batch-close-confirm',cancelAction:'batch-action-cancel',confirmDisabled:true,
+  }));
+  assert.equal(confirmOnlyDisabled.querySelector('[data-action="batch-close-confirm"]')?.hasAttribute('disabled'),true);
+  assert.equal(confirmOnlyDisabled.querySelector('[data-action="batch-action-cancel"]')?.hasAttribute('disabled'),false);
 });
 
 test('device badge and header expose escaped labels and accessible device details', () => {

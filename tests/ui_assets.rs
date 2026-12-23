@@ -77,6 +77,11 @@ async fn dashboard_and_assets_are_served_with_correct_content_types() {
             "text/javascript",
             "loadOpenApiReference",
         ),
+        (
+            "/ui/dom-reconcile.mjs",
+            "text/javascript",
+            "reconcileMarkup",
+        ),
         ("/ui/style.css", "text/css", ".app-shell"),
         ("/ui/components.mjs", "text/javascript", "blindState"),
         ("/ui/snackbar.mjs", "text/javascript", "class SnackbarQueue"),

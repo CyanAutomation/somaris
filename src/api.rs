@@ -2130,6 +2130,7 @@ pub fn router(state: AppState) -> Router {
         .route("/ui/rooms-page.mjs", get(ui_rooms_page))
         .route("/ui/clock.mjs", get(ui_clock))
         .route("/ui/api-docs.mjs", get(ui_api_docs))
+        .route("/ui/dom-reconcile.mjs", get(ui_dom_reconcile))
         .route("/ui/components.mjs", get(ui_components))
         .route("/ui/escape.mjs", get(ui_escape))
         .route("/ui/batch-feedback.mjs", get(ui_batch_feedback))
@@ -2460,6 +2461,13 @@ async fn ui_api_docs() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
         include_str!("../ui/api-docs.mjs"),
+    )
+}
+
+async fn ui_dom_reconcile() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        include_str!("../ui/dom-reconcile.mjs"),
     )
 }
 
