@@ -1,6 +1,8 @@
 import { escapeHtml } from './escape.mjs';
 import { renderBatchFeedbackMarkup } from './batch-feedback.mjs';
 import { renderInfoGrid } from './page-components.mjs';
+import { renderSharedDescription, renderStatusMessage } from './primitives.mjs';
+import { blindActionAllowed, blindActionReason, blindControlReasonId, createBlindControlPolicy } from './blind-control.mjs';
 export { escapeHtml };
 export { renderDeviceList, renderHomeSupportingSections, renderInfoGrid, renderPageHeader } from './page-components.mjs';
 export { renderSnackbar, renderSnackbarRegion } from './snackbar-components.mjs';
@@ -103,8 +105,8 @@ function renderOverviewGraphic({ desktopOverview, supportsPosition, graphic, dev
         return graphic;
     return supportsPosition ? renderPositionMeter({ deviceId, blindLabel, positionClosedPercent: positionPercent }) : graphic;
 }
-export function renderControlReason({ id, message }) {
-    return `<span class="control-reason" id="${escapeHtml(id)}">${escapeHtml(message)}</span>`;
+function renderControlReason({ id, message }) {
+    return renderSharedDescription({ id, message });
 }
 export function movementStatusFromPositions(currentPercent, targetPercent) {
     const validCurrent = isPercent(currentPercent);
@@ -118,13 +120,16 @@ export function movementStatusFromPositions(currentPercent, targetPercent) {
 function isPercent(value) {
     return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 100;
 }
-export function renderBlindStatus({ positionPercent, movementStatus, compact = false, panelMode = false }) {
+export function renderBlindStatus({ positionPercent, movementStatus, compact = false, panelMode = false, positionFreshness, positionObservedAt = null, now = Date.now() }) {
     const { label, percentOpen } = blindState(positionPercent, movementStatus);
     const variants = [compact && 'blind-state--compact', panelMode && 'blind-state--panel'].filter(Boolean).join(' ');
     const moving = movementStatus === 'opening' || movementStatus === 'closing';
     const progress = percentOpen !== null && moving ? `<div class="blind-progress" role="progressbar" aria-label="${escapeHtml(label)} ${percentOpen}% open" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percentOpen}"><span style="--progress:${percentOpen}%"></span></div>` : '';
     const percent = percentOpen === null ? '' : `<span class="blind-state__percent">${percentOpen}% open</span>`;
-    return `<div class="blind-state${variants ? ` ${variants}` : ''}"><strong class="blind-state__label">${escapeHtml(label)}${moving && percentOpen !== null ? ` ${percentOpen}%` : ''}</strong>${percent}${progress}</div>`;
+    const stale = (positionFreshness === 'stale' || positionFreshness === 'unknown') && percentOpen !== null && !moving;
+    const statusLabel = stale ? `Last reported · ${label}` : label;
+    const age = stale ? `<span class="blind-state__freshness">${positionObservedAt ? `Reported ${renderRelativeTime(positionObservedAt, now)}` : 'Observation time unavailable'}</span>` : '';
+    return `<div class="blind-state${variants ? ` ${variants}` : ''}"><strong class="blind-state__label">${escapeHtml(statusLabel)}${moving && percentOpen !== null ? ` ${percentOpen}%` : ''}</strong>${percent}${age}${progress}</div>`;
 }
 export function renderPanelNotice({ label, details, tone = 'warn' }) {
     const safeTone = tone === 'bad' || tone === 'error' ? 'bad' : tone === 'good' || tone === 'success' ? 'good' : 'warn';
@@ -193,7 +198,7 @@ function renderThemeSelect(themePreference, id, compact = false) {
     const options = choices.map(([value, label]) => `<option value="${value}"${value === selected ? ' selected' : ''}>${compact && value === 'auto' ? 'Auto' : label}</option>`).join('');
     return `<select id="${escapeHtml(id)}" name="theme" aria-label="Theme" data-theme-preference>${options}</select>`;
 }
-export function renderFreshnessIndicator(label) {
+function renderFreshnessIndicator(label) {
     const name = escapeHtml(label || 'Last heard time unavailable');
     return `<span class="freshness-indicator" role="img" aria-label="${name}" title="${name}">${iconMarkup('clock')}</span>`;
 }
@@ -204,13 +209,12 @@ function cardDisplayName(label, room) {
     const match = suffix.match(/^\s*(?:[:—–-])\s*(.+)$/);
     return match?.[1]?.trim() || label;
 }
-export function renderDeviceCardHeader({ id, label, availabilityLabel, availabilityTone = '', availabilityStatus = 'unavailable', isSimulated = false, room, showRoom = false, lastSeen = '', panelMode = false }) {
-    const escapedId = escapeHtml(id);
+export function renderDeviceCardHeader({ label, availabilityLabel, availabilityTone = '', availabilityStatus = 'unavailable', isSimulated = false, room, showRoom = false, lastSeen = '', panelMode = false }) {
     const escapedLabel = escapeHtml(label);
     const title = escapeHtml(cardDisplayName(label, room));
     const freshness = lastSeen ? panelMode ? renderFreshnessIndicator(lastSeen) : `<div class="subtle last-seen">${escapeHtml(lastSeen)}</div>` : '';
     const roomLabel = showRoom ? `<span class="room-label">${escapeHtml(room || 'Unassigned')}</span>` : '';
-    return `<div class="card-top device-card-header"><div class="device-card-heading">${roomLabel}<h3><button type="button" class="card-title" data-action="details:${escapedId}" aria-label="View details for ${escapedLabel}"><span>${title}</span><span class="card-title-chevron">${iconMarkup('chevron_right')}</span></button></h3>${!panelMode && freshness ? freshness : ''}</div><div class="device-card-indicators">${panelMode ? `<span class="card-source badge${isSimulated ? ' warn' : ''}">${isSimulated ? 'Demo' : 'Hardware'}</span>` : ''}${panelMode && freshness ? freshness : ''}${renderStatusIndicator({ label: availabilityLabel, tone: availabilityTone, status: availabilityStatus })}</div></div>`;
+    return `<div class="card-top device-card-header"><div class="device-card-heading">${roomLabel}<h3 class="card-title">${title}</h3>${!panelMode && freshness ? freshness : ''}</div><div class="device-card-indicators">${panelMode ? `<span class="card-source badge${isSimulated ? ' warn' : ''}">${isSimulated ? 'Demo' : 'Hardware'}</span>` : ''}${panelMode && freshness ? freshness : ''}${renderStatusIndicator({ label: availabilityLabel, tone: availabilityTone, status: availabilityStatus })}</div></div>`;
 }
 export function renderButton({ label, action, dataAttribute, type = 'button', variant = '', disabled = false, icon = null, iconOnly = false, accessibleLabel, title = '', describedBy, }) {
     const classes = ['button', variant, iconOnly ? 'icon-action' : ''].filter(Boolean).map(escapeHtml).join(' ');
@@ -280,8 +284,7 @@ export function renderFileField({ id, label, accept, dataAttribute, hint, disabl
     return `<label class="field file-field" for="${safeId}"><span>${escapeHtml(label)}</span><input id="${safeId}" type="file" accept="${escapeHtml(accept)}"${safeDataAttribute}${describedBy}${disabled ? ' disabled' : ''}>${hintMarkup}</label>`;
 }
 export function renderInlineNotice({ message, role = 'status', dataAttribute }) {
-    const safeDataAttribute = dataAttribute && /^data-[a-z0-9-]+$/.test(dataAttribute) ? ` ${dataAttribute}=""` : '';
-    return `<p class="notice" role="${role}"${safeDataAttribute}>${escapeHtml(message)}</p>`;
+    return renderStatusMessage({ message, role, dataAttribute });
 }
 export function renderPortableConfigPreview(preview) {
     const settingChanges = preview.setting_changes.map(change => {
@@ -361,7 +364,7 @@ export function renderIconButton({ label, accessibleLabel, title, action, icon, 
         iconOnly: true,
     });
 }
-export function renderUtilityIconButton({ label, action, icon, variant = '', disabled = false }) {
+function renderUtilityIconButton({ label, action, icon, variant = '', disabled = false }) {
     return renderIconButton({
         label,
         action,
@@ -389,7 +392,7 @@ export function renderServiceHealthSummary({ summary, fields, notUsedMarkup = ''
 }
 export function renderActivitySection({ count, expanded, listMarkup, heading = 'Last 30 changes', viewAllHref }) {
     const collapsed = !expanded;
-    const countMarkup = count > 0 ? `<span class="count">${count} changes</span>` : '';
+    const countMarkup = count > 0 ? `<span class="count">${count} ${count === 1 ? 'change' : 'changes'}</span>` : '';
     const safeViewAllHref = viewAllHref?.startsWith('#') ? viewAllHref : '';
     const viewAll = safeViewAllHref ? `<a class="text-button activity-view-all" href="${escapeHtml(safeViewAllHref)}">View all activity</a>` : '';
     const label = collapsed ? 'Show' : 'Hide';
@@ -483,11 +486,11 @@ function roomPresentationAttributes(presentation) {
     const icon = iconName ? `<span class="room-heading__icon">${iconMarkup(iconName)}</span>` : '';
     return { attributes, icon };
 }
-export function renderRoomSection({ room, roomId, cardsMarkup, presentation }) {
+export function renderRoomSection({ room, roomId, cardsMarkup, presentation, batchMarkup = '' }) {
     const safeRoom = escapeHtml(room);
     const metadata = roomPresentationAttributes(presentation);
     const stableId = roomId ? ` data-room-id="${escapeHtml(roomId)}"` : '';
-    return `<section class="room-group" data-room-group="${safeRoom}"${stableId} aria-label="${safeRoom} room"><h3 class="room-heading"${metadata.attributes}>${metadata.icon}<span class="room-heading__label">${safeRoom}</span></h3><div class="grid room-group__grid">${cardsMarkup}</div></section>`;
+    return `<section class="room-group" data-room-group="${safeRoom}"${stableId} aria-label="${safeRoom} room"><h3 class="room-heading"${metadata.attributes}>${metadata.icon}<span class="room-heading__label">${safeRoom}</span></h3>${batchMarkup}<div class="grid room-group__grid">${cardsMarkup}</div></section>`;
 }
 export function renderRoomSections(groups) {
     return groups.map(group => renderRoomSection(group)).join('');
@@ -509,7 +512,7 @@ export function renderRoomCollection({ groupsMarkup, cardsMarkup = '' }) {
     const legacyCards = cardsMarkup ? `<div class="grid room-collection__grid">${cardsMarkup}</div>` : '';
     return `<div class="room-collection">${groupsMarkup}${legacyCards}</div>`;
 }
-export function roomChoiceValue(room) {
+function roomChoiceValue(room) {
     return `existing:${encodeURIComponent(room)}`;
 }
 export function roomFromChoice(choice, customName = '') {
@@ -580,7 +583,7 @@ export function renderPositionPreset({ deviceId, blindLabel, position, selectedP
         .replace('<button ', `<button aria-pressed="${position === selectedPosition}" `)
         .replace(' data-action=', ` data-position-preset="${escapeHtml(encodedId)}:${position}" data-action=`);
 }
-export function renderPositionControl({ deviceId, blindLabel, positionClosedPercent, disabled = false, disabledReasonId }) {
+function renderPositionControl({ deviceId, blindLabel, positionClosedPercent, disabled = false, disabledReasonId }) {
     const id = escapeHtml(deviceId);
     const positionOpenPercent = 100 - positionClosedPercent;
     const presets = [0, 25, 50, 75, 100]
@@ -604,7 +607,7 @@ export function renderTopbarActions({ blindCount = 0, panelMode = false, mobileM
     const addAction = demoMode || inSettings ? '' : renderAddBlindButton();
     return `${status}${panelCount}${demoBadge}${serviceButton}${demoReset}${addAction}${themeControl}${refreshButton}`;
 }
-export function renderNavigationItem({ href, label, icon, active = false, className = 'navigation-item', labelClass = '' }) {
+function renderNavigationItem({ href, label, icon, active = false, className = 'navigation-item', labelClass = '' }) {
     const safeLabelClass = labelClass ? ` class="${escapeHtml(labelClass)}"` : '';
     return `<a class="${escapeHtml(className)}" href="${escapeHtml(href)}" aria-label="${escapeHtml(label)}"${active ? ' aria-current="page"' : ''}>${icon ? iconMarkup(icon) : ''}<span${safeLabelClass}>${escapeHtml(label)}</span></a>`;
 }
@@ -650,34 +653,33 @@ export function renderDisclosure({ label, contentMarkup, variant = '' }) {
     const name = escapeHtml(label);
     return `<details class="${classes}"><summary class="disclosure__trigger"><span class="disclosure__label">${name}</span>${iconMarkup('chevron')}</summary><div class="disclosure__content">${contentMarkup}</div></details>`;
 }
-export function renderBlindActions({ deviceId, blindLabel, panelMode = false, disabled = false, busy = false, movementDisabled = false, supportsPosition = false, positionClosedPercent = 100, currentClosedPercent, currentPositionFresh = false, disabledReason = '', positionDisclosure = false }) {
-    const redundantAction = currentPositionFresh && currentClosedPercent === 0 ? 'open' : currentPositionFresh && currentClosedPercent === 100 ? 'close' : null;
-    const primaryAction = busy || movementDisabled ? 'stop' : currentPositionFresh && currentClosedPercent === 0 ? 'close' : 'open';
+export function renderBlindActions({ deviceId, blindLabel, panelMode = false, disabled = false, busy = false, movementDisabled = false, supportsPosition = false, positionClosedPercent = 100, currentClosedPercent, currentPositionFresh = false, disabledReason = '', positionDisclosure = false, policy: providedPolicy }) {
+    const policy = providedPolicy || createBlindControlPolicy({
+        serviceAvailable: !disabled,
+        deviceAvailable: !disabled,
+        serviceReason: disabledReason,
+        availabilityReason: disabledReason,
+        busy,
+        batchLocked: movementDisabled,
+        restrictionReason: disabledReason,
+        currentPositionFresh,
+        currentClosedPercent,
+    });
+    const redundantAction = policy.redundantAction;
+    const primaryAction = !policy.canMove ? 'stop' : redundantAction === 'open' ? 'close' : 'open';
     const actions = [
         ['open', 'Open'],
         ['stop', 'Stop'],
         ['close', 'Close'],
     ];
     const idPart = deviceId.replace(/[^A-Za-z0-9_-]/g, '-');
-    const reasonFor = (action) => {
-        if (disabled)
-            return disabledReason || 'Controls are unavailable while the blind or service is unavailable.';
-        if (action === 'stop')
-            return '';
-        if (busy)
-            return disabledReason || 'A command is still in progress.';
-        if (movementDisabled)
-            return disabledReason || 'Movement is paused until the current restriction clears.';
-        if (action === redundantAction)
-            return `Already reported ${action === 'open' ? 'open' : 'closed'}.`;
-        return '';
-    };
     const reasons = new Map();
-    const disabledPosition = disabled || movementDisabled || busy;
-    const positionReason = disabledPosition ? (disabledReason || 'Position control is unavailable until movement can resume.') : '';
-    const positionReasonId = positionReason ? `control-reason-${idPart}-position` : undefined;
-    if (positionReason && positionReasonId)
-        reasons.set(positionReasonId, positionReason);
+    const sharedReason = policy.movementReason;
+    const sharedReasonId = sharedReason ? blindControlReasonId(deviceId) : undefined;
+    if (sharedReason && sharedReasonId)
+        reasons.set(sharedReasonId, sharedReason);
+    const disabledPosition = !policy.canMove;
+    const positionReasonId = disabledPosition ? sharedReasonId : undefined;
     let positionControls = supportsPosition && !panelMode
         ? renderPositionControl({ deviceId, blindLabel, positionClosedPercent, disabled: disabledPosition, disabledReasonId: positionReasonId })
         : '';
@@ -686,10 +688,10 @@ export function renderBlindActions({ deviceId, blindLabel, panelMode = false, di
     const buttons = actions.map(([action, label]) => {
         const accessibleLabel = `${label} ${blindLabel}`;
         const variant = [action === primaryAction ? 'button--primary' : 'secondary', panelMode ? 'panel-target' : ''].filter(Boolean).join(' ');
-        const buttonDisabled = disabled || action === redundantAction || (movementDisabled && action !== 'stop') || (busy && action !== 'stop');
-        const reason = buttonDisabled ? reasonFor(action) : '';
-        const reasonId = reason ? `control-reason-${idPart}-${action}` : undefined;
-        if (reason && reasonId)
+        const buttonDisabled = !blindActionAllowed(policy, action);
+        const reason = buttonDisabled ? blindActionReason(policy, action) : '';
+        const reasonId = reason ? sharedReasonId || `control-reason-${idPart}-${action}` : undefined;
+        if (reason && reasonId && !sharedReason)
             reasons.set(reasonId, reason);
         return renderButton({
             label,
@@ -709,7 +711,27 @@ export function renderBlindActions({ deviceId, blindLabel, panelMode = false, di
 export function renderBatchFeedback(batch) {
     return renderBatchFeedbackMarkup(batch, escapeHtml, renderButton);
 }
-export function renderBatchControls({ blindCount = 0, eligibleCount = 0, disabled = false, busy = false, panelMode = false, mobileMode = false, batch = null, confirmingAction = null } = {}) {
+const batchExclusionLabels = { not_seen: 'not seen recently', stale: 'stale observation', ambiguous: 'ambiguous identity', unavailable: 'unavailable', cooldown: 'movement cooldown', calibration_active: 'calibration active', busy: 'command in progress', unsupported_action: 'action unavailable' };
+export function renderBatchScopeConfirmation(preview, scopeKey, disabled = false) {
+    const actionLabel = preview.action === 'open' ? 'Open' : 'Close';
+    const scopeName = preview.roomName || 'all blinds';
+    const readyCount = preview.expectedReadyIds.length;
+    const excluded = preview.excluded.length ? `<ul class="batch-preview__excluded">${preview.excluded.map(item => `<li>${escapeHtml(item.label)} · ${escapeHtml(batchExclusionLabels[item.reason] || item.reason.replaceAll('_', ' '))}</li>`).join('')}</ul>` : '';
+    const message = readyCount === 1 ? `Send a ${actionLabel.toLowerCase()} command to the 1 ready blind in ${scopeName}.` : `Send a ${actionLabel.toLowerCase()} command to ${readyCount} ready blinds in ${scopeName}.`;
+    const memberSummary = `<p class="batch-preview__members">${preview.targetIds.length} ${preview.targetIds.length === 1 ? 'blind' : 'blinds'} in this scope · ${readyCount} ready${preview.excluded.length ? ` · ${preview.excluded.length} skipped` : ''}</p>`;
+    const ready = preview.readyTargets.length ? `<div class="batch-preview__ready"><strong>Ready for this command</strong><ul>${preview.readyTargets.map(item => `<li>${escapeHtml(item.label)}</li>`).join('')}</ul></div>` : '';
+    const skipped = preview.excluded.length ? `<div class="batch-preview__skipped"><strong>Skipped from this command</strong>${excluded}</div>` : '';
+    return `<section class="confirmation-panel panel batch-preview" role="group" aria-label="${actionLabel} ${escapeHtml(scopeName)}?"><div class="confirmation-copy"><h2>${actionLabel} ${escapeHtml(scopeName)}?</h2><p>${escapeHtml(message)}</p>${memberSummary}${ready}${skipped}</div><div class="confirmation-actions">${renderButton({ label: 'Cancel', action: 'batch-action-cancel', variant: 'secondary', disabled })}${renderButton({ label: `${actionLabel} ${preview.roomName ? 'room' : 'all'}`, action: `batch-scope-confirm:${encodeURIComponent(scopeKey)}`, variant: preview.action === 'open' ? 'primary' : 'danger', disabled: disabled || readyCount === 0 })}</div></section>`;
+}
+export function renderRoomBatchControls({ room, roomId, memberCount, eligibleCount, preview, disabled = false, busy = false }) {
+    const unavailable = disabled || busy || eligibleCount < 1;
+    const action = preview?.roomId === roomId ? preview : null;
+    const scopeKey = `room~${roomId}`;
+    const actions = action ? '' : `<div class="room-batch-controls__actions">${renderButton({ label: 'Open room', action: `room-batch:open:${encodeURIComponent(roomId)}`, variant: 'secondary', disabled: unavailable })}${renderButton({ label: 'Close room', action: `room-batch:close:${encodeURIComponent(roomId)}`, variant: 'secondary', disabled: unavailable })}</div>`;
+    const confirmation = action ? renderBatchScopeConfirmation(action, scopeKey, disabled || busy) : '';
+    return `<div class="room-batch-controls"><p>${eligibleCount} of ${memberCount} ${memberCount === 1 ? 'blind' : 'blinds'} ready</p>${actions}${confirmation}</div>`;
+}
+export function renderBatchControls({ blindCount = 0, eligibleCount = 0, disabled = false, busy = false, panelMode = false, mobileMode = false, batch = null, confirmingAction = null, preview = null } = {}) {
     if (blindCount < 1 && !batch)
         return '';
     const unavailable = disabled || busy || eligibleCount < 1;
@@ -721,8 +743,8 @@ export function renderBatchControls({ blindCount = 0, eligibleCount = 0, disable
     const panelVariant = panelMode ? ' all-blinds-controls--panel' : mobileMode ? ' all-blinds-controls--mobile' : '';
     const confirmedAction = confirmingAction;
     const actionButtons = confirmedAction ? '' : `${renderButton({ label: 'Open all', accessibleLabel: 'Open all blinds', action: 'batch:open', icon: 'open', iconOnly: panelMode, title: panelMode ? 'Open all blinds' : '', variant: panelMode ? 'panel-target' : '', disabled: unavailable })}${renderButton({ label: 'Close all', accessibleLabel: 'Close all blinds', action: 'batch:close', icon: 'close', iconOnly: panelMode, title: panelMode ? 'Close all blinds' : '', variant: panelMode ? 'secondary panel-target' : 'secondary', disabled: unavailable })}`;
-    const actionMarkup = confirmedAction ? '' : `<div class="all-blinds-actions">${actionButtons}</div>`;
-    const confirmation = confirmedAction ? renderConfirmationPanel({
+    const actionMarkup = confirmedAction || preview ? '' : `<div class="all-blinds-actions">${actionButtons}</div>`;
+    const confirmation = preview ? renderBatchScopeConfirmation(preview, 'global', unavailable) : confirmedAction ? renderConfirmationPanel({
         title: `${confirmedAction === 'open' ? 'Open' : 'Close'} all blinds?`,
         message: `This will send a ${confirmedAction} command to all ${eligibleCount} ready blinds. You can stop an individual blind while it moves.`,
         confirmLabel: `${confirmedAction === 'open' ? 'Open' : 'Close'} all`,
@@ -736,17 +758,17 @@ export function renderBatchControls({ blindCount = 0, eligibleCount = 0, disable
         : '';
     return `${controls}${blindCount < 1 ? renderBatchFeedback(batch) : ''}`;
 }
-export function renderBlindCard({ id, label, isSimulated = false, room, lastSeen, availabilityLabel, availabilityTone = '', availabilityStatus = 'unavailable', positionPercent, movementStatus, blindLines = 0, controlsMarkup, messageMarkup = '', footerMarkup = '', panelMode = false, mobileMode = false, desktopOverview = false, targetPositionPercent, supportsPosition = false, showPositionCue = false, showRoom = false, }) {
+export function renderBlindCard({ id, label, isSimulated = false, room, lastSeen, availabilityLabel, availabilityTone = '', availabilityStatus = 'unavailable', positionPercent, movementStatus, blindLines = 0, controlsMarkup, messageMarkup = '', footerMarkup = '', panelMode = false, mobileMode = false, desktopOverview = false, targetPositionPercent, supportsPosition = false, showPositionCue = false, showRoom = false, positionDisabled = false, positionReasonId, positionFreshness, positionObservedAt, now = Date.now(), }) {
     const slats = '<i></i>'.repeat(Math.max(0, Math.min(11, blindLines)));
     const fill = `<span class="blind-art__fill" style="--blind-fill:${Math.max(0, Math.min(100, positionPercent ?? 0))}%">${slats}</span>`;
     const cardVariant = [panelMode && 'card--panel', mobileMode && 'card--mobile-focus', desktopOverview && 'card--overview'].filter(Boolean).map(value => ` ${value}`).join('');
     const displayVariant = panelMode ? ' blind-display--panel' : '';
     const header = renderDeviceCardHeader({ id, label, availabilityLabel, availabilityTone, availabilityStatus, isSimulated, room, showRoom, lastSeen, panelMode });
-    const status = renderBlindStatus({ positionPercent, movementStatus, panelMode });
+    const status = renderBlindStatus({ positionPercent, movementStatus, panelMode, positionFreshness, positionObservedAt, now });
     const positionReadout = movementStatus === 'opening' || movementStatus === 'closing' ? renderPositionReadout({ currentClosedPercent: positionPercent, targetClosedPercent: targetPositionPercent }) : '';
     const percentOpen = positionPercent === null || positionPercent === undefined ? null : 100 - positionPercent;
     const graphic = supportsPosition && !panelMode && !desktopOverview
-        ? `<div class="blind-art-wrap"><div class="blind-art blind-art--interactive" data-position-graphic="${escapeHtml(id)}" role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${escapeHtml(percentOpen ?? 0)}" aria-valuetext="${escapeHtml(percentOpen === null ? 'Position unavailable' : `${percentOpen}% open`)}" aria-label="Blind position for ${escapeHtml(label)}, percent open" data-movement="${escapeHtml(movementStatus)}">${fill}</div>${showPositionCue ? '<span class="position-cue">Drag to set position</span>' : ''}</div>`
+        ? `<div class="blind-art-wrap"><div class="blind-art blind-art--interactive" data-position-graphic="${escapeHtml(id)}" role="slider" tabindex="${positionDisabled ? -1 : 0}" aria-disabled="${positionDisabled}"${positionDisabled && positionReasonId ? ` aria-describedby="${escapeHtml(positionReasonId)}"` : ''} aria-valuemin="0" aria-valuemax="100" aria-valuenow="${escapeHtml(percentOpen ?? 0)}" aria-valuetext="${escapeHtml(percentOpen === null ? 'Position unavailable' : `${percentOpen}% open`)}" aria-label="Blind position for ${escapeHtml(label)}, percent open" data-movement="${escapeHtml(movementStatus)}">${fill}</div>${showPositionCue ? '<span class="position-cue">Drag to set position</span>' : ''}</div>`
         : `<div class="blind-art" data-movement="${escapeHtml(movementStatus)}" aria-hidden="true">${fill}</div>`;
     const overviewGraphic = renderOverviewGraphic({ desktopOverview, supportsPosition, graphic, deviceId: id, blindLabel: label, positionPercent });
     return `<article class="card${cardVariant}" data-device-card="${escapeHtml(id)}" data-room="${escapeHtml(room || '')}">${header}<div class="blind-display${displayVariant}">${status}${positionReadout}${overviewGraphic}</div>${controlsMarkup}<div class="card-messages" data-card-messages="${escapeHtml(id)}">${messageMarkup}</div><div class="card-foot">${footerMarkup}</div></article>`;

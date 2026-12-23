@@ -13,6 +13,7 @@ import {
   renderThemePreferenceControl,
 } from './components.mjs';
 import {escapeHtml} from './escape.mjs';
+import {renderFreshness} from './primitives.mjs';
 import type {AdminAuthStatus, Diagnostics, PortableConfigPreview, SettingsSnapshot, SetupChecks, Simulator} from './types.mjs';
 
 export type SettingsView='device'|'service'|'health'|'backup'|'account'|'maintenance'|'developer';
@@ -240,15 +241,6 @@ function isTimestampStale(value:string|null):boolean {
  if(!value)return false;
  const timestamp=Date.parse(value);
  return Number.isFinite(timestamp)&&Date.now()-timestamp>60_000;
-}
-
-function renderFreshness({label,value,error,attribute}: {label:string;value:string|null;error:string|null;attribute:string}):string {
- const timestamp=value&&Number.isFinite(Date.parse(value))?new Date(value).toISOString():null;
- const status=timestamp
-  ?`Last successful update <time datetime="${escapeHtml(timestamp)}" data-freshness="${attribute}">${escapeHtml(new Date(timestamp).toLocaleString())}</time>.`
-  :`No successful ${escapeHtml(label.toLowerCase())} update has been recorded.`;
- const failure=error?` <span class="health-refresh-error">Latest check failed: ${escapeHtml(error)}</span>`:'';
- return `<span class="health-freshness__label">${escapeHtml(label)}:</span> ${status}${failure}`;
 }
 
 function renderSystemHealth({demoMode,diagnostics,setupChecks,diagnosticsCheckedAt,diagnosticsCheckError,setupChecksCheckedAt,setupChecksError,summary}: {

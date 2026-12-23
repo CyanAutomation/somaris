@@ -2108,6 +2108,10 @@ pub fn router(state: AppState) -> Router {
         .route("/ui/components.css", get(ui_components_style))
         .route("/ui/panel.css", get(ui_panel_style))
         .route("/ui/app.mjs", get(ui_app))
+        .route("/ui/primitives.mjs", get(ui_primitives))
+        .route("/ui/blind-control.mjs", get(ui_blind_control))
+        .route("/ui/render-state.mjs", get(ui_render_state))
+        .route("/ui/batch-scope.mjs", get(ui_batch_scope))
         .route("/ui/admin-auth.mjs", get(ui_admin_auth))
         .route("/ui/add-page.mjs", get(ui_add_page))
         .route("/ui/device-discovery.mjs", get(ui_device_discovery))
@@ -2344,6 +2348,34 @@ async fn ui_app() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
         include_str!("../ui/app.mjs"),
+    )
+}
+
+async fn ui_primitives() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        include_str!("../ui/primitives.mjs"),
+    )
+}
+
+async fn ui_blind_control() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        include_str!("../ui/blind-control.mjs"),
+    )
+}
+
+async fn ui_render_state() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        include_str!("../ui/render-state.mjs"),
+    )
+}
+
+async fn ui_batch_scope() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        include_str!("../ui/batch-scope.mjs"),
     )
 }
 
@@ -4060,6 +4092,10 @@ struct BatchCommandRequest {
     action: Action,
     #[serde(default)]
     targets: Option<Vec<String>>,
+    #[serde(default)]
+    expected_ready_targets: Option<Vec<String>>,
+    #[serde(default)]
+    room_id: Option<RoomId>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -4088,6 +4124,10 @@ struct Batch {
     action: Action,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     requested_targets: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expected_ready_targets: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    room_id: Option<RoomId>,
     status: String,
     accepted_at: DateTime<Utc>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -6575,6 +6615,15 @@ fn valid_expected_label(label: &str) -> bool {
     !label.is_empty() && label.trim() == label && label.chars().count() <= 64
 }
 
+fn batch_action_supported(device: &ManagedDevice, action: Action) -> bool {
+    match action {
+        Action::Open => device.capabilities.open,
+        Action::Close => device.capabilities.close,
+        Action::Stop => device.capabilities.stop,
+        _ => false,
+    }
+}
+
 async fn queue_batch(
     RequestState(state): RequestState,
     headers: HeaderMap,
@@ -6622,6 +6671,48 @@ async fn queue_batch(
         }
         None => None,
     };
+    let expected_ready_targets = match request.expected_ready_targets.as_ref() {
+        Some(targets) if targets.len() > MAX_BATCH_TARGETS => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_batch_targets",
+                "expected_ready_targets must not contain more than 1000 enrollment IDs.",
+            );
+        }
+        Some(targets) => {
+            let unique: HashSet<_> = targets.iter().collect();
+            if unique.len() != targets.len() {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_batch_targets",
+                    "expected_ready_targets must not contain duplicate enrollment IDs.",
+                );
+            }
+            let mut sorted = targets.clone();
+            sorted.sort();
+            Some(sorted)
+        }
+        None => None,
+    };
+    if (request.room_id.is_some() || expected_ready_targets.is_some())
+        && requested_targets.is_none()
+    {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_batch_targets",
+            "Scoped batches must provide the complete targets and expected_ready_targets snapshots.",
+        );
+    }
+    if let (Some(targets), Some(ready_targets)) =
+        (requested_targets.as_ref(), expected_ready_targets.as_ref())
+        && ready_targets.iter().any(|target| !targets.contains(target))
+    {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_batch_targets",
+            "expected_ready_targets must be a subset of targets.",
+        );
+    }
     let Some(key) = idempotency_key(&headers) else {
         return error_response(
             StatusCode::BAD_REQUEST,
@@ -6629,13 +6720,17 @@ async fn queue_batch(
             "Idempotency-Key must contain 1 to 128 characters.",
         );
     };
+    let batch_now = Utc::now();
     let (batch, cancelled_movements, preemptible_movements) = {
         let mut inner = state.inner.lock().await;
         let key_id = format!("batch:{key}");
         if let Some(existing_id) = inner.batch_idempotency.get(&key_id)
             && let Some(existing) = inner.batches.get(existing_id)
         {
-            if existing.action == request.action && existing.requested_targets == requested_targets
+            if existing.action == request.action
+                && existing.requested_targets == requested_targets
+                && existing.expected_ready_targets == expected_ready_targets
+                && existing.room_id == request.room_id
             {
                 return (StatusCode::ACCEPTED, Json(envelope(existing.clone(), None)))
                     .into_response();
@@ -6648,6 +6743,58 @@ async fn queue_batch(
         }
         prune_journal(&mut inner, state.retained_command_limit);
         prune_batch_journal(&mut inner, state.retained_batch_limit);
+        if expected_ready_targets.is_some() {
+            let mut current_members: Vec<_> = inner
+                .enrollments
+                .values()
+                .filter(|enrollment| {
+                    request.room_id.is_none() || enrollment.room_id == request.room_id
+                })
+                .map(|enrollment| enrollment.id.clone())
+                .collect();
+            current_members.sort();
+            if Some(&current_members) != requested_targets.as_ref() {
+                return error_response(
+                    StatusCode::CONFLICT,
+                    "batch_scope_changed",
+                    "Blind membership changed after confirmation. Review the updated batch and confirm again.",
+                );
+            }
+            let mut current_ready: Vec<_> = inner
+                .enrollments
+                .values()
+                .filter(|enrollment| {
+                    request.room_id.is_none() || enrollment.room_id == request.room_id
+                })
+                .filter(|enrollment| {
+                    let managed = managed_device(&inner, (*enrollment).clone());
+                    managed.availability == "ready"
+                        && batch_action_supported(&managed, request.action)
+                        && (request.action == Action::Stop
+                            || !inner.calibration_sessions.contains_key(&enrollment.id))
+                        && (request.action == Action::Stop
+                            || cooldown_remaining_seconds(&inner, &enrollment.id, batch_now)
+                                .is_none())
+                        && (request.action == Action::Stop
+                            || !inner.commands.values().any(|command| {
+                                command.managed_device_id == enrollment.id
+                                    && matches!(
+                                        command.status,
+                                        CommandStatus::Queued | CommandStatus::Connecting
+                                    )
+                            }))
+                })
+                .map(|enrollment| enrollment.id.clone())
+                .collect();
+            current_ready.sort();
+            if Some(&current_ready) != expected_ready_targets.as_ref() {
+                return error_response(
+                    StatusCode::CONFLICT,
+                    "batch_scope_changed",
+                    "Blind readiness changed after confirmation. Review the updated batch and confirm again.",
+                );
+            }
+        }
         let mut enrollments: Vec<_> = if let Some(targets) = requested_targets.as_ref() {
             let mut selected = Vec::new();
             for target_id in targets {
@@ -6668,11 +6815,21 @@ async fn queue_batch(
         let ready_count = enrollments
             .iter()
             .filter(|enrollment| {
-                managed_device(&inner, (*enrollment).clone()).availability == "ready"
+                let managed = managed_device(&inner, (*enrollment).clone());
+                managed.availability == "ready"
+                    && batch_action_supported(&managed, request.action)
                     && (request.action == Action::Stop
                         || !inner.calibration_sessions.contains_key(&enrollment.id))
                     && (request.action == Action::Stop
-                        || cooldown_remaining_seconds(&inner, &enrollment.id, Utc::now()).is_none())
+                        || cooldown_remaining_seconds(&inner, &enrollment.id, batch_now).is_none())
+                    && (request.action == Action::Stop
+                        || !inner.commands.values().any(|command| {
+                            command.managed_device_id == enrollment.id
+                                && matches!(
+                                    command.status,
+                                    CommandStatus::Queued | CommandStatus::Connecting
+                                )
+                        }))
             })
             .count();
         if inner.commands.len().saturating_add(ready_count) > state.retained_command_limit
@@ -6693,8 +6850,22 @@ async fn queue_batch(
             let calibration_active = request.action != Action::Stop
                 && inner.calibration_sessions.contains_key(&enrollment.id);
             let cooling_down = request.action != Action::Stop
-                && cooldown_remaining_seconds(&inner, &enrollment.id, Utc::now()).is_some();
-            if managed.availability == "ready" && !cooling_down && !calibration_active {
+                && cooldown_remaining_seconds(&inner, &enrollment.id, batch_now).is_some();
+            let action_supported = batch_action_supported(&managed, request.action);
+            let command_busy = request.action != Action::Stop
+                && inner.commands.values().any(|command| {
+                    command.managed_device_id == enrollment.id
+                        && matches!(
+                            command.status,
+                            CommandStatus::Queued | CommandStatus::Connecting
+                        )
+                });
+            if managed.availability == "ready"
+                && action_supported
+                && !command_busy
+                && !cooling_down
+                && !calibration_active
+            {
                 if request.action == Action::Stop {
                     let mut cancelled = Vec::new();
                     for command in inner.commands.values_mut().filter(|command| {
@@ -6751,7 +6922,11 @@ async fn queue_batch(
                 skipped.push(BatchSkipped {
                     managed_device_id: enrollment.id,
                     label: enrollment.label,
-                    availability: if calibration_active {
+                    availability: if !action_supported {
+                        "unsupported_action".into()
+                    } else if command_busy {
+                        "busy".into()
+                    } else if calibration_active {
                         "calibration_active".into()
                     } else if cooling_down {
                         "cooldown".into()
@@ -6768,11 +6943,13 @@ async fn queue_batch(
                 "No enrolled device is eligible for this batch action; devices may be unseen, stale, ambiguous, or cooling down.",
             );
         }
-        let now = Utc::now();
+        let now = batch_now;
         let batch = Batch {
             id: Uuid::new_v4().to_string(),
             action: request.action,
             requested_targets,
+            expected_ready_targets,
+            room_id: request.room_id,
             status: "queued".into(),
             accepted_at: now,
             started_at: None,
@@ -6793,7 +6970,13 @@ async fn queue_batch(
             Some(batch.action),
             Some(batch.status.clone()),
             (batch.skipped_count > 0)
-                .then(|| format!("{} unavailable blinds skipped", batch.skipped_count)),
+                .then(|| {
+                    format!(
+                        "{} unavailable blind{} skipped",
+                        batch.skipped_count,
+                        if batch.skipped_count == 1 { "" } else { "s" }
+                    )
+                }),
         );
         inner.batch_idempotency.insert(key_id, batch.id.clone());
         inner.batches.insert(batch.id.clone(), batch.clone());
@@ -12321,6 +12504,10 @@ mod security_hardening_tests {
                 .message
                 .contains("does not test client reachability")
         );
+
+        let invalid = network_scope_setup_check(Some("not-an-ip"));
+        assert_eq!(invalid.status, "unknown");
+        assert!(invalid.message.contains("did not report a published host address"));
 
         let loopback = network_scope_setup_check(Some("127.0.0.1"));
         assert_eq!(loopback.status, "local_only");

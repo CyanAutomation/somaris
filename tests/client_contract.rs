@@ -316,6 +316,37 @@ async fn client_covers_room_lifecycle_and_selected_batch_targets() {
 }
 
 #[tokio::test]
+async fn client_submits_confirmation_safe_room_batch_snapshots() {
+    let requests: Requests = Arc::default();
+    let client = test_client(requests.clone()).await;
+    let targets = vec!["managed-1".to_owned(), "managed-2".to_owned()];
+    let ready = vec!["managed-1".to_owned()];
+    client
+        .submit_batch_in_scope(
+            RemoteBatchAction::Open,
+            Some(&targets),
+            Some(&ready),
+            Some("room-uuid"),
+            "room-open-reviewed",
+        )
+        .await
+        .unwrap();
+
+    let requests = requests.lock().await;
+    assert_eq!(requests[0].0, "POST");
+    assert_eq!(
+        requests[0].3,
+        json!({
+            "action": "open",
+            "targets": ["managed-1", "managed-2"],
+            "expected_ready_targets": ["managed-1"],
+            "room_id": "room-uuid"
+        })
+    );
+    assert_eq!(requests[0].2["idempotency-key"], "room-open-reviewed");
+}
+
+#[tokio::test]
 async fn client_rejects_unsafe_ids_and_invalid_idempotency_keys_before_sending() {
     for invalid in [
         "", "  ", " edge", "edge ", "a/b", "a\\b", "a?b", "a#b", "a..b",

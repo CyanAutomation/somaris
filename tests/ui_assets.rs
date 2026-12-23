@@ -18,6 +18,26 @@ async fn dashboard_and_assets_are_served_with_correct_content_types() {
         ("/sw.js", "text/javascript", "precache-manifest"),
         ("/ui/app.mjs", "text/javascript", "resolveDisplayMode"),
         (
+            "/ui/primitives.mjs",
+            "text/javascript",
+            "renderStatusMessage",
+        ),
+        (
+            "/ui/blind-control.mjs",
+            "text/javascript",
+            "createBlindControlPolicy",
+        ),
+        (
+            "/ui/render-state.mjs",
+            "text/javascript",
+            "shouldDeferRefreshRender",
+        ),
+        (
+            "/ui/batch-scope.mjs",
+            "text/javascript",
+            "buildBatchScopePreview",
+        ),
+        (
             "/ui/admin-auth.mjs",
             "text/javascript",
             "changeAdministratorPassphrase",

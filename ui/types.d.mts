@@ -197,8 +197,11 @@ export interface BatchState {
   status: BatchStatus;
   idempotencyKey?: string;
   targetIds?: string[];
+  expectedReadyTargetIds?: string[];
+  roomId?: string;
   data?: Partial<BatchResponse> | null;
   error?: string | null;
+  errorCode?: string | null;
   target_count?: number;
   acknowledged_count?: number;
   failed_count?: number;

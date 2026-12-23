@@ -114,6 +114,16 @@
 .confirmation-copy h2{font-size:18px;letter-spacing:-.02em;margin:0 0 8px}
 .confirmation-copy p{color:var(--color-muted);line-height:1.5;margin:0}
 .confirmation-actions{display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap}
+.batch-preview{border-color:var(--color-border)}
+.batch-preview__members{font-size:13px;margin-top:10px!important}
+.batch-preview__ready,.batch-preview__skipped{margin-top:12px;font-size:13px}
+.batch-preview__ready ul,.batch-preview__excluded{margin:6px 0 0;padding-left:20px;max-height:180px;overflow:auto}
+.batch-preview__skipped{color:var(--color-muted)}
+.batch-preview__excluded{color:var(--color-muted)}
+.room-batch-controls{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin:8px 0 16px}
+.room-batch-controls>p{margin:0;color:var(--color-muted);font-size:13px}
+.room-batch-controls__actions{display:flex;gap:8px;flex-wrap:wrap}
+.room-batch-controls .batch-preview{flex:1 1 100%;margin:0}
 @media(max-width:600px){.confirmation-actions>.button{flex:1 1 140px}}
 
 .snackbar-region{

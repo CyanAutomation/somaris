@@ -71,7 +71,11 @@ test('service worker reloads only after a user-requested waiting worker activati
 
 test('static app changes advance the offline shell cache version',()=>{
  const worker=readFileSync(new URL('../sw.js',import.meta.url),'utf8');
- assert.match(worker,/const CACHE_NAME = 'somaris-shell-v11'/);
+ assert.match(worker,/const CACHE_NAME = 'somaris-shell-v12'/);
+ assert.match(worker,/\/ui\/primitives\.mjs/);
+ assert.match(worker,/\/ui\/blind-control\.mjs/);
+ assert.match(worker,/\/ui\/render-state\.mjs/);
+ assert.match(worker,/\/ui\/batch-scope\.mjs/);
  assert.match(worker,/\/ui\/portable-config-import\.mjs/);
  assert.match(worker,/\/ui\/remembered-config-url\.mjs/);
  assert.match(worker,/\/ui\/lan-enrollment\.mjs/);
@@ -83,6 +87,7 @@ test('availability and relative timestamps use plain language',()=>{
  ]);
  assert.equal(relativeAt('2026-11-16T11:57:00.000Z',Date.parse('2026-11-16T12:00:00.000Z')),'Last heard from 3 min ago');
  assert.equal(relativeAt('2026-11-15T12:00:00.000Z',Date.parse('2026-11-16T12:00:00.000Z')),'Last heard from 1 day ago');
+ assert.equal(relativeAt(null,Date.parse('2026-11-16T12:00:00.000Z')),'No observation recorded');
 });
 
 test('refresh pauses while a drag, focused input, or confirmation is active',()=>{
@@ -280,6 +285,18 @@ test('targeted batch submission preserves the selected enrollment IDs and reject
  assert.equal(await submitBlindBatch(emptyState,request,'open',()=>{},()=> 'empty-key',[]),false);
 });
 
+test('scoped batch submission sends the exact membership and ready-target snapshots',async()=>{
+ const {submitBlindBatch}=await import('../app.mjs');
+ const state:RefreshTarget&{batch:BatchState|null}={batch:null};
+ let captured:Record<string,unknown>|undefined;
+ const request:ApiRequest=async(_path,options)=>{
+  captured=requestBody(options);
+  return {id:'room-batch',action:'close',status:'queued',target_count:1};
+ };
+ assert.equal(await submitBlindBatch(state,request,'close',()=>{},()=> 'scope-key',['blind-a','blind-b'],{roomId:'room-1',expectedReadyIds:['blind-a']}),true);
+ assert.deepEqual(captured,{action:'close',targets:['blind-a','blind-b'],expected_ready_targets:['blind-a'],room_id:'room-1'});
+});
+
 test('batch polling preserves an unknown outcome for a known batch ID and updates terminal results', async () => {
  const {checkBlindBatch} = await import('../app.mjs');
  const state: RefreshTarget & {batch: BatchState | null; notifications: Notification[]} = {
@@ -456,7 +473,7 @@ test('managed device cards preserve targets, status details, and panel safety st
  };
  const device: ManagedDevice = {
   enrollment:{id:'blind-1',logical_id:'logical-1',advertised_name:'Study shade',label:'Study shade',room:'Study',is_simulated:true},
-  availability:'ready',position:{current_closed_percent:42,target_closed_percent:60},
+  availability:'ready',position:{current_closed_percent:42,target_closed_percent:60},position_freshness:'fresh',
   last_seen_at:'2026-11-15T16:59:00Z',capabilities:{set_position:true},
  };
  const secondDevice:ManagedDevice={...device,enrollment:{...device.enrollment,id:'blind-2',logical_id:'logical-2',label:'Bedroom shade'}};
@@ -488,10 +505,10 @@ test('managed device cards preserve targets, status details, and panel safety st
   ...device,availability:'stale',calibration_mode_active:true,
   gatt_readiness:{cooldown_until:'2026-11-15T17:01:00Z'},
  },dashboard,true,now);
- assert.match(panel,/panel-notice__label">Movement paused/);
- assert.match(panel,/aria-label="Movement paused\. The outcome is uncertain/);
+ assert.match(panel,/panel-notice__label">Blind unavailable/);
+ assert.match(panel,/aria-label="Blind unavailable\. Controls are unavailable until this blind is uniquely observed again/);
  assert.match(panel,/Controls are unavailable until this blind is uniquely observed again/);
- assert.match(panel,/Endpoint calibration is active/);
+ assert.doesNotMatch(panel,/Endpoint calibration is active/);
  assert.doesNotMatch(panel,/position-control/);
  assert.match(panel,/data-action="command:open:blind-1"[^>]*disabled/);
 });

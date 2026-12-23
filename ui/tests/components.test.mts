@@ -16,7 +16,6 @@ import {
   renderBadge,
   renderStatusIndicator,
   renderDeviceCardHeader,
-  renderFreshnessIndicator,
   renderButton,
   renderTextField,
   renderPasswordField,
@@ -45,6 +44,7 @@ import {
   renderRoomManagementCard,
   renderMobileTabs,
   renderBatchControls,
+  renderBatchScopeConfirmation,
   renderBatchFeedback,
   renderSnackbar,
   renderSnackbarRegion,
@@ -109,6 +109,16 @@ test('blind status renders the state and percentage-open progress', () => {
   assert.doesNotMatch(renderBlindStatus({positionPercent:null, movementStatus:'unavailable'}), /% closed/);
   assert.match(renderBlindStatus({positionPercent:50,movementStatus:'stop_queued'}), /Stop queued/);
   assert.match(renderBlindStatus({positionPercent:50,movementStatus:'stopping'}), /Stopping/);
+});
+
+test('stale position stays visibly labelled as a last report with its observation age',()=>{
+ const now=Date.parse('2026-12-23T12:00:00Z');
+ const stale=parseMarkup(renderBlindStatus({positionPercent:25,movementStatus:'at_target',positionFreshness:'stale',positionObservedAt:'2026-12-23T11:52:00Z',now}));
+ assert.match(stale.querySelector('.blind-state__label')?.textContent||'',/Last reported · Partially open/);
+ assert.equal(stale.querySelector('.blind-state__percent')?.textContent,'75% open');
+ assert.match(stale.querySelector('.blind-state__freshness')?.textContent||'',/8 min ago/);
+ const fresh=renderBlindStatus({positionPercent:25,movementStatus:'at_target',positionFreshness:'fresh'});
+ assert.doesNotMatch(fresh,/Last reported/);
 });
 
 test('position readout pairs the last reported and target percentages during movement',()=>{
@@ -216,6 +226,19 @@ test('movement cooldown disables Open and Close while leaving Stop available', (
   const reasonId=open?.getAttribute('aria-describedby');
   assert.ok(reasonId);
   assert.match(root.querySelector(`#${reasonId}`)?.textContent||'',/paused while bluetooth cools down/i);
+});
+
+test('unavailable blind controls share one accessible explanation',()=>{
+ const root=parseMarkup(renderBlindActions({
+  deviceId:'blind-1',blindLabel:'Bedroom Left',disabled:true,supportsPosition:true,
+  disabledReason:'Somaris is disconnected. Reconnect before sending commands.',
+ }));
+ const reasons=[...root.querySelectorAll('.control-reason')];
+ assert.equal(reasons.length,1);
+ const reasonId=reasons[0].id;
+ assert.match(reasons[0].textContent||'',/Somaris is disconnected/);
+ assert.ok([...root.querySelectorAll('button[disabled],input[disabled]')]
+  .every(control=>control.getAttribute('aria-describedby')===reasonId));
 });
 
 test('fully open or closed blinds mute the redundant action and emphasize the next action', () => {
@@ -675,10 +698,10 @@ test('device badge and header expose escaped labels and accessible device detail
     id:'blind-<1>', label:'Bedroom <Left>', availabilityLabel:'Ready',
     availabilityTone:'', availabilityStatus:'ready', isSimulated:false, lastSeen:'Seen just now',
   }));
-  const details = header.querySelector('h3 button');
+  const details = header.querySelector('h3');
   assert.equal(details?.textContent, 'Bedroom <Left>');
-  assert.equal(details?.getAttribute('aria-label'), 'View details for Bedroom <Left>');
-  assert.equal(details?.getAttribute('data-action'), 'details:blind-<1>');
+  assert.equal(details?.getAttribute('aria-label'), null);
+  assert.equal(details?.getAttribute('data-action'), null);
   const status = header.querySelector('[role="img"]');
   assert.equal(status?.getAttribute('aria-label'), 'Ready');
   assert.equal(header.querySelector('img'), null);
@@ -757,11 +780,13 @@ test('device cards expose blind identity, reported status, and named actions in 
       availabilityLabel:'Online', availabilityStatus:'ready', positionPercent:100,
       movementStatus:'opening',
       controlsMarkup:renderBlindActions({deviceId:'blind-1', blindLabel:'Bedroom Left', panelMode}),
+      footerMarkup:renderButton({label:'Details',accessibleLabel:'View details for Bedroom Left',action:'details:blind-1'}),
       panelMode,
     }));
 
-    assert.equal(card.querySelector('article h3 button')?.textContent, 'Bedroom Left');
-    assert.equal(card.querySelector('article h3 button')?.getAttribute('aria-label'), 'View details for Bedroom Left');
+    assert.equal(card.querySelector('article h3')?.textContent, 'Bedroom Left');
+    assert.equal(card.querySelector('article h3 button'), null);
+    assert.equal(card.querySelectorAll('[data-action="details:blind-1"]').length,1);
     assert.equal(card.querySelector('.blind-state__label')?.textContent, 'Opening… 0%');
     assert.equal(card.querySelector('.blind-state__percent')?.textContent, '0% open');
     assert.equal(card.querySelector('.status-indicator[role="img"]')?.getAttribute('aria-label'), 'Online');
@@ -844,9 +869,16 @@ test('batch feedback distinguishes progress, acknowledgements, failures, and ski
   const unknown = renderBatchFeedback({action:'open',status:'outcome_unknown',error:'Network unavailable'});
   assert.match(unknown, /Retry original request/);
   assert.match(unknown, /Network unavailable/);
-  assert.equal(renderBatchFeedback({action:'open',status:'completed',target_count:3,acknowledged_count:3}), '');
-  assert.equal(renderBatchFeedback({action:'open',status:'partial',target_count:3,acknowledged_count:2,failed_count:1}), '');
-  assert.equal(renderBatchFeedback({action:'open',status:'failed',target_count:3,failed_count:3}), '');
+  const completed=renderBatchFeedback({action:'open',status:'completed',target_count:3,acknowledged_count:3});
+  assert.match(completed,/commands acknowledged for 3 of 3/);
+  assert.match(completed,/position feedback/i);
+  assert.doesNotMatch(completed,/blinds opened/i);
+  const partial=renderBatchFeedback({action:'open',status:'partial',target_count:3,acknowledged_count:2,failed_count:1});
+  assert.match(partial,/2 of 3/);
+  assert.match(partial,/1 failed/i);
+  assert.match(partial,/position/i);
+  const failed=renderBatchFeedback({action:'open',status:'failed',target_count:3,failed_count:3});
+  assert.match(failed,/3 failed/i);
 });
 
 test('batch feedback covers each active queue stage and escapes blind details', () => {
@@ -1137,6 +1169,20 @@ test('activity section describes the retained window, hides the empty count, and
  const filled=parseMarkup(renderActivitySection({count:4,expanded:false,listMarkup:'<ol></ol>'}));
  assert.equal(filled.querySelector('.count')?.textContent,'4 changes');
  assert.equal(filled.querySelector('[data-action="activity-toggle"]')?.textContent?.trim(),'Show');
+ const singular=parseMarkup(renderActivitySection({count:1,expanded:true,listMarkup:'<ol></ol>'}));
+ assert.equal(singular.querySelector('.count')?.textContent,'1 change');
+});
+
+test('batch confirmation lists the exact ready and excluded members in its scope',()=>{
+ const root=parseMarkup(renderBatchScopeConfirmation({
+  action:'close',roomId:'room-1',roomName:'Office',targetIds:['a','b'],
+  expectedReadyIds:['a'],readyTargets:[{id:'a',label:'Office blind'}],
+  excluded:[{id:'b',label:'Guest blind',reason:'stale'}],
+ },'room~room-1'));
+ assert.equal(root.querySelector('h2')?.textContent,'Close Office?');
+ assert.deepEqual([...root.querySelectorAll('.batch-preview__ready li')].map(item=>item.textContent),['Office blind']);
+ assert.deepEqual([...root.querySelectorAll('.batch-preview__excluded li')].map(item=>item.textContent),['Guest blind · stale observation']);
+ assert.equal(root.querySelector('[data-action="batch-scope-confirm:room~room-1"]')?.textContent?.trim(),'Close room');
 });
 
 test('service health summary has a plain-language lead and demo-only details can be grouped',()=>{
@@ -1245,7 +1291,7 @@ test('room-aware cards show their room label inside their own room section', () 
   assert.equal(card.querySelector('.room-label')?.textContent, 'Living Room');
   assert.equal(card.querySelector('.device-kind'), null);
   assert.equal(card.querySelector('.last-seen'), null);
-  assert.ok(card.querySelector('.card-title-chevron'));
+  assert.equal(card.querySelector('.card-title-chevron'),null);
   assert.equal(card.querySelector('.blind-state__label')?.textContent, 'Partially open');
   const caseVariant = parseMarkup(renderBlindCard({
     id:'demo-living-side', label:'living room - Side Window', room:'Living Room', isSimulated:true,

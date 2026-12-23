@@ -246,6 +246,87 @@ async fn batches_are_idempotent_and_report_child_command_results() {
 }
 
 #[tokio::test]
+async fn scoped_room_batch_rejects_membership_changes_after_confirmation() {
+    let app = router(AppState::new());
+    let first = enroll_device(&app, "Office blind one").await;
+    let second = enroll_device(&app, "Office blind two").await;
+    let (status, _, room) = request(
+        &app,
+        Method::POST,
+        "/api/control/v1/rooms",
+        &[],
+        Some(json!({"name": "Office"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let room_id = room.unwrap()["data"]["id"].as_str().unwrap().to_owned();
+    for managed_id in [&first, &second] {
+        let (status, _, _) = request(
+            &app,
+            Method::PATCH,
+            &format!("/api/control/v1/devices/{managed_id}"),
+            &[],
+            Some(json!({"room_id": room_id.clone()})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let snapshot = json!({
+        "action": "open",
+        "room_id": room_id.clone(),
+        "targets": [first.clone(), second.clone()],
+        "expected_ready_targets": [first.clone(), second.clone()]
+    });
+    let stale_readiness = json!({
+        "action": "open",
+        "room_id": room_id.clone(),
+        "targets": [first.clone(), second.clone()],
+        "expected_ready_targets": [first.clone()]
+    });
+    let (status, _, changed) = request(
+        &app,
+        Method::POST,
+        "/api/control/v1/batches",
+        &[("idempotency-key", "office-batch-stale-readiness")],
+        Some(stale_readiness),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(changed.unwrap()["error"]["code"], "batch_scope_changed");
+
+    let (status, _, batch) = request(
+        &app,
+        Method::POST,
+        "/api/control/v1/batches",
+        &[("idempotency-key", "office-batch-1")],
+        Some(snapshot.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(batch.unwrap()["data"]["room_id"], room_id);
+
+    let (status, _, _) = request(
+        &app,
+        Method::PATCH,
+        &format!("/api/control/v1/devices/{second}"),
+        &[],
+        Some(json!({"room_id": null})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, changed) = request(
+        &app,
+        Method::POST,
+        "/api/control/v1/batches",
+        &[("idempotency-key", "office-batch-2")],
+        Some(snapshot),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(changed.unwrap()["error"]["code"], "batch_scope_changed");
+}
+
+#[tokio::test]
 async fn history_can_be_enabled_and_paged_from_a_persistent_file() {
     let directory = tempfile::tempdir().unwrap();
     let history_path = directory.path().join("history.jsonl");

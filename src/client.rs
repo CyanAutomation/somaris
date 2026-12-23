@@ -273,20 +273,54 @@ impl RemoteApiClient {
         target_ids: Option<&[String]>,
         idempotency_key: &str,
     ) -> Result<Value, String> {
+        self.submit_batch_in_scope(action, target_ids, None, None, idempotency_key)
+            .await
+    }
+
+    pub async fn submit_batch_in_scope(
+        &self,
+        action: RemoteBatchAction,
+        target_ids: Option<&[String]>,
+        expected_ready_target_ids: Option<&[String]>,
+        room_id: Option<&str>,
+        idempotency_key: &str,
+    ) -> Result<Value, String> {
         validate_idempotency_key(idempotency_key)?;
-        if let Some(targets) = target_ids
-            && (targets.is_empty()
-                || targets
-                    .iter()
-                    .collect::<std::collections::HashSet<_>>()
-                    .len()
-                    != targets.len())
-        {
-            return Err("Batch targets must be non-empty and contain no duplicates.".into());
+        for (name, targets, allow_empty) in [
+            ("Batch targets", target_ids, false),
+            ("Expected ready batch targets", expected_ready_target_ids, true),
+        ] {
+            if let Some(targets) = targets
+                && ((!allow_empty && targets.is_empty())
+                    || targets
+                        .iter()
+                        .collect::<std::collections::HashSet<_>>()
+                        .len()
+                        != targets.len())
+            {
+                return Err(format!("{name} must be non-empty and contain no duplicates."));
+            }
         }
         let mut body = json!({"action": action});
         if let Some(targets) = target_ids {
             body["targets"] = json!(targets);
+        }
+        if let Some(targets) = expected_ready_target_ids {
+            if target_ids.is_none() {
+                return Err("Expected ready batch targets require a complete target list.".into());
+            }
+            if target_ids.is_some_and(|selected| {
+                targets.iter().any(|target| !selected.contains(target))
+            }) {
+                return Err("Expected ready batch targets must be part of the selected scope.".into());
+            }
+            body["expected_ready_targets"] = json!(targets);
+        }
+        if let Some(room_id) = room_id {
+            if expected_ready_target_ids.is_none() || target_ids.is_none() {
+                return Err("Room batches require complete membership and readiness snapshots.".into());
+            }
+            body["room_id"] = json!(room_id);
         }
         let request = self
             .client

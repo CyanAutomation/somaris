@@ -1,0 +1,35 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {buildBatchScopePreview,sameBatchScope} from '../batch-scope.mjs';
+import type {ManagedDevice} from '../types.mjs';
+
+const device=(id:string,overrides:Partial<ManagedDevice>={}):ManagedDevice=>({enrollment:{id,label:`Blind ${id}`},availability:'ready',...overrides});
+
+test('batch preview records exact membership, ready targets and exclusion reasons',()=>{
+ const preview=buildBatchScopePreview({action:'open',devices:[
+  device('ready'),
+  device('cooldown',{gatt_readiness:{cooldown_until:'2030-01-01T00:00:00.000Z'}}),
+  device('stale',{availability:'stale'}),
+ ],now:Date.parse('2029-12-31T00:00:00.000Z')});
+ assert.deepEqual(preview.targetIds,['cooldown','ready','stale']);
+ assert.deepEqual(preview.expectedReadyIds,['ready']);
+ assert.deepEqual(preview.excluded.map(item=>[item.id,item.reason]),[['cooldown','cooldown'],['stale','stale']]);
+});
+
+test('batch confirmation is invalidated when scope membership or readiness changes',()=>{
+ const before=buildBatchScopePreview({action:'close',roomId:'room-a',devices:[device('one'),device('two',{availability:'stale'})]});
+ assert.equal(sameBatchScope(before,buildBatchScopePreview({action:'close',roomId:'room-a',devices:[device('one'),device('two',{availability:'stale'})]})),true);
+ assert.equal(sameBatchScope(before,buildBatchScopePreview({action:'close',roomId:'room-a',devices:[device('one')]})),false);
+ assert.equal(sameBatchScope(before,buildBatchScopePreview({action:'close',roomId:'room-a',devices:[device('one'),device('two')]})),false);
+ assert.equal(sameBatchScope(before,buildBatchScopePreview({action:'close',roomId:'room-b',devices:[device('one'),device('two',{availability:'stale'})]})),false);
+});
+
+test('batch preview excludes unsupported and already queued movement actions',()=>{
+ const preview=buildBatchScopePreview({action:'close',devices:[
+  device('unsupported',{capabilities:{close:false}}),
+  device('busy',{gatt_readiness:{status:'connecting'}}),
+  device('ready'),
+ ]});
+ assert.deepEqual(preview.expectedReadyIds,['ready']);
+ assert.deepEqual(preview.excluded.map(item=>[item.id,item.reason]),[['busy','busy'],['unsupported','unsupported_action']]);
+});
