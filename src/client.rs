@@ -288,7 +288,11 @@ impl RemoteApiClient {
         validate_idempotency_key(idempotency_key)?;
         for (name, targets, allow_empty) in [
             ("Batch targets", target_ids, false),
-            ("Expected ready batch targets", expected_ready_target_ids, true),
+            (
+                "Expected ready batch targets",
+                expected_ready_target_ids,
+                true,
+            ),
         ] {
             if let Some(targets) = targets
                 && ((!allow_empty && targets.is_empty())
@@ -298,7 +302,9 @@ impl RemoteApiClient {
                         .len()
                         != targets.len())
             {
-                return Err(format!("{name} must be non-empty and contain no duplicates."));
+                return Err(format!(
+                    "{name} must be non-empty and contain no duplicates."
+                ));
             }
         }
         let mut body = json!({"action": action});
@@ -309,16 +315,20 @@ impl RemoteApiClient {
             if target_ids.is_none() {
                 return Err("Expected ready batch targets require a complete target list.".into());
             }
-            if target_ids.is_some_and(|selected| {
-                targets.iter().any(|target| !selected.contains(target))
-            }) {
-                return Err("Expected ready batch targets must be part of the selected scope.".into());
+            if target_ids
+                .is_some_and(|selected| targets.iter().any(|target| !selected.contains(target)))
+            {
+                return Err(
+                    "Expected ready batch targets must be part of the selected scope.".into(),
+                );
             }
             body["expected_ready_targets"] = json!(targets);
         }
         if let Some(room_id) = room_id {
             if expected_ready_target_ids.is_none() || target_ids.is_none() {
-                return Err("Room batches require complete membership and readiness snapshots.".into());
+                return Err(
+                    "Room batches require complete membership and readiness snapshots.".into(),
+                );
             }
             body["room_id"] = json!(room_id);
         }
