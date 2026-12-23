@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {parseHTML} from 'linkedom';
 import {readFileSync} from 'node:fs';
-import type {SettingsSnapshot} from '../types.mjs';
+import type {PortableConfigPreview,SettingsSnapshot} from '../types.mjs';
 import {
   blindState,
   movementStatusFromPositions,
@@ -1025,6 +1025,23 @@ test('account, service, backup and maintenance remain separated while service se
  assert.equal(account.querySelector<HTMLInputElement>('[data-admin-change-passphrase] input[name="current_passphrase"]')?.getAttribute('autocomplete'),'current-password');
  assert.equal(account.querySelector<HTMLInputElement>('[data-admin-change-passphrase] input[name="new_passphrase"]')?.dataset.codepointMin,'10');
  assert.equal(account.querySelector<HTMLInputElement>('[data-admin-change-passphrase] input[name="confirm_new_passphrase"]')?.getAttribute('autocomplete'),'new-password');
+});
+
+test('backup uses the explicit preview-ready state instead of preview object presence',async()=>{
+ const {renderSettingsPage}=await import('../settings-page.mjs');
+ const preview:PortableConfigPreview={
+  setting_changes:[{key:'log_level',current:'info',imported:'debug',requires_restart:false}],
+  rooms_added:[],rooms_renamed:[],skipped_environment_settings:[],pending_restart:[],
+ };
+ const options={
+  themePreference:'auto',displayPreference:'auto',demoMode:false,diagnostics:null,simulators:null,managedCount:0,
+  serviceError:null,serverSettings:null,serverSettingsError:null,
+  adminAuth:{configured:true,authenticated:true,setup_required:false},adminAuthError:null,setupChecks:null,
+  view:'backup' as const,portableConfigPreview:preview,portableConfigPreviewReady:false,portableConfigCanApply:false,
+ };
+ const backup=parseMarkup(renderSettingsPage(options));
+ assert.equal(backup.querySelector('[data-config-preview-ready]'),null);
+ assert.equal(backup.querySelector('.portable-config-preview'),null);
 });
 
 test('battery and relative-time primitives show the last reading without cached jargon or duplicate info controls',()=>{
