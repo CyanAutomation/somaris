@@ -1,5 +1,6 @@
 import { movementStatusFromPositions, renderBackButton, renderBlindStatus, renderInfoGrid, renderPageHeader, renderPasswordField, renderTextField, renderPortableConfigImport, renderButton, renderSectionNavigation, renderServiceHealthSummary, renderThemePreferenceControl, } from './components.mjs';
 import { escapeHtml } from './escape.mjs';
+import { renderFreshness } from './primitives.mjs';
 const sectionItems = [
     { view: 'device', label: 'This device' },
     { view: 'service', label: 'Service' },
@@ -142,14 +143,6 @@ function isTimestampStale(value) {
         return false;
     const timestamp = Date.parse(value);
     return Number.isFinite(timestamp) && Date.now() - timestamp > 60_000;
-}
-function renderFreshness({ label, value, error, attribute }) {
-    const timestamp = value && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : null;
-    const status = timestamp
-        ? `Last successful update <time datetime="${escapeHtml(timestamp)}" data-freshness="${attribute}">${escapeHtml(new Date(timestamp).toLocaleString())}</time>.`
-        : `No successful ${escapeHtml(label.toLowerCase())} update has been recorded.`;
-    const failure = error ? ` <span class="health-refresh-error">Latest check failed: ${escapeHtml(error)}</span>` : '';
-    return `<span class="health-freshness__label">${escapeHtml(label)}:</span> ${status}${failure}`;
 }
 function renderSystemHealth({ demoMode, diagnostics, setupChecks, diagnosticsCheckedAt, diagnosticsCheckError, setupChecksCheckedAt, setupChecksError, summary }) {
     return `${renderHealthStatusCard(summary, diagnosticsCheckedAt, diagnosticsCheckError)}${renderHealthProblemNote(setupChecks)}${renderBluetoothStatus(demoMode, diagnostics, setupChecks)}${renderSetupChecks(setupChecks, demoMode, setupChecksCheckedAt, setupChecksError)}${renderTechnicalDiagnostics(demoMode, diagnostics)}${renderNetworkAccessNote()}`;

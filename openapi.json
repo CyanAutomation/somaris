@@ -1149,13 +1149,13 @@
       "post": {
         "operationId": "submitBlindBatch",
         "summary": "Queue an action for all ready enrolled blinds or an explicit enrollment-ID subset",
-        "description": "The service snapshots enrolled blinds with a unique, fresh supported observation at acceptance. Enrollments that are not seen, stale, ambiguous, or in a movement cooldown are returned in skipped and do not count as failures; Stop batches bypass cooldown. The durable batch processes targets sequentially in label order. Stop batches cancel queued movement and preempt in-flight movement before its GATT write on every accepted target, reserve adapter access for the batch, make one attempt for each blind, then retry eligible confirmed pre-write failures. Each target rechecks identity and freshness before connecting and reports its ordinary child command status. A failed target does not prevent later targets from running. A batch is idempotent by its required Idempotency-Key; repeating that key with a different action or target selection returns 409. Explicit targets are captured in the durable batch record. A write_acknowledged child does not confirm physical movement. If no enrolled blind is eligible for the requested action, the request returns 409 no_available_blinds.",
+        "description": "The service snapshots enrolled blinds with a unique, fresh supported observation at acceptance. Enrollments that are not seen, stale, ambiguous, unsupported, busy, or in a movement cooldown are returned in skipped and do not count as failures; Stop batches bypass cooldown and queued-command restrictions. The durable batch processes targets sequentially in label order. Stop batches cancel queued movement and preempt in-flight movement before its GATT write on every accepted target, reserve adapter access for the batch, make one attempt for each blind, then retry eligible confirmed pre-write failures. Each target rechecks identity and freshness before connecting and reports its ordinary child command status. A failed target does not prevent later targets from running. A batch is idempotent by its required Idempotency-Key; repeating that key with different action, targets, room, or expected-ready targets returns 409. For a reviewed room or global batch, clients can send the complete target membership, the exact expected_ready_targets list, and an optional room_id; the service rechecks membership and readiness under its state lock and returns 409 batch_scope_changed if either snapshot changed. Explicit targets are captured in the durable batch record. A write_acknowledged child does not confirm physical movement. If no enrolled blind is eligible for the requested action, the request returns 409 no_available_blinds.",
         "parameters": [
           {
             "name": "Idempotency-Key",
             "in": "header",
             "required": true,
-            "description": "Client-generated key for this batch. Repeating the same key, action, and target selection returns the original batch record.",
+            "description": "Client-generated key for this batch. Repeating the same key with identical action, targets, room_id, and expected_ready_targets returns the original batch record.",
             "schema": {
               "type": "string",
               "minLength": 1,
@@ -3701,7 +3701,21 @@
             "items": {
               "type": "string"
             },
-            "description": "Optional enrollment IDs to target. Omit to preserve the existing all-ready-enrolled-blinds behavior. Explicit targets are snapshotted when the batch is accepted."
+            "description": "Optional complete enrollment-ID scope to target. For confirmation-safe scoped batches, include every current member, including members that are not ready. Omit to preserve the existing all-ready-enrolled-blinds behavior."
+          },
+          "expected_ready_targets": {
+            "type": "array",
+            "maxItems": 1000,
+            "uniqueItems": true,
+            "items": {
+              "type": "string"
+            },
+            "description": "Exact enrollment IDs that were ready and eligible for this action when the user reviewed the preview. Must be a subset of targets. When supplied, targets must be supplied too; an empty list is valid as a snapshot but the batch will be rejected if no blind is eligible."
+          },
+          "room_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Optional stable room ID that constrains targets to that room. Requires complete targets and expected_ready_targets snapshots."
           }
         }
       },
@@ -3754,7 +3768,10 @@
               "not_seen",
               "stale",
               "ambiguous",
-              "cooldown"
+              "cooldown",
+              "busy",
+              "calibration_active",
+              "unsupported_action"
             ]
           }
         }
@@ -3848,6 +3865,19 @@
             "description": "Explicit enrollment IDs requested by the caller. Absent means all enrolled blinds were considered.",
             "minItems": 1,
             "uniqueItems": true
+          },
+          "expected_ready_targets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Ready enrollment IDs snapshotted by a confirmation-safe scoped request.",
+            "uniqueItems": true
+          },
+          "room_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Stable room record ID used to constrain a scoped batch."
           }
         }
       },

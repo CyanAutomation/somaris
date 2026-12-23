@@ -5,6 +5,8 @@ const batchSkipLabels = {
     ambiguous: 'ambiguous device',
     cooldown: 'movement cooldown',
     calibration_active: 'calibration active',
+    busy: 'command in progress',
+    unsupported_action: 'action unavailable',
 };
 function runningBatchFeedback(action, data) {
     const acknowledged = data.acknowledged_count || 0;
@@ -20,20 +22,33 @@ function runningBatchFeedback(action, data) {
 }
 function batchFeedbackMessage(action, status, data) {
     const actionLabel = action === 'close' ? 'Close' : 'Open';
+    return terminalBatchFeedback(actionLabel, status, data) || progressBatchFeedback(action, actionLabel, status, data);
+}
+function terminalBatchFeedback(actionLabel, status, data) {
+    const acknowledged = data.acknowledged_count || 0;
+    const total = data.target_count || 0;
+    const failed = data.failed_count || 0;
+    if (status === 'completed')
+        return { text: `${actionLabel} commands acknowledged for ${acknowledged} of ${total} ready blinds. Position feedback is still needed to confirm movement.`, tone: '' };
+    if (status === 'partial')
+        return { text: `${actionLabel} commands acknowledged for ${acknowledged} of ${total} ready blinds; ${failed} failed. Check each reported position before trying again.`, tone: 'warn' };
+    if (status === 'failed')
+        return { text: `${actionLabel} batch had ${failed} failed commands and ${acknowledged} of ${total} acknowledgements. No movement is confirmed by the command result.`, tone: 'warn' };
+    return null;
+}
+function progressBatchFeedback(action, actionLabel, status, data) {
     switch (status) {
-        case 'submitting':
-            return { text: `Sending ${actionLabel.toLowerCase()} commands to ready blinds…`, tone: '' };
-        case 'checking':
-            return { text: `Checking the ${actionLabel.toLowerCase()} batch…`, tone: '' };
-        case 'outcome_unknown':
-            return { text: `The ${actionLabel.toLowerCase()} batch result is unknown. Check its status before starting another batch.`, tone: 'warn' };
-        case 'queued':
-            return { text: `${actionLabel} batch queued for ${data.target_count || 0} ready blinds.`, tone: '' };
-        case 'running':
-            return runningBatchFeedback(action, data);
-        default:
-            return null;
+        case 'submitting': return { text: `Sending ${actionLabel.toLowerCase()} commands to ready blinds…`, tone: '' };
+        case 'checking': return { text: `Checking the ${actionLabel.toLowerCase()} batch…`, tone: '' };
+        case 'outcome_unknown': return { text: `The ${actionLabel.toLowerCase()} batch result is unknown. Check its status before starting another batch.`, tone: 'warn' };
+        case 'queued': return { text: `${actionLabel} batch queued for ${data.target_count || 0} ready blinds.`, tone: '' };
+        case 'running': return runningBatchFeedback(action, data);
+        case 'rejected': return { text: `Could not start the ${actionLabel.toLowerCase()} batch${batchErrorSuffix(data)}.`, tone: 'warn' };
+        default: return null;
     }
+}
+function batchErrorSuffix(data) {
+    return data.error ? `: ${data.error}` : '';
 }
 function skippedBatchMarkup(items, escapeHtml) {
     if (!items?.length)
@@ -63,8 +78,8 @@ export function renderBatchFeedbackMarkup(batch, escapeHtml, renderButton) {
     const retry = status === 'outcome_unknown'
         ? renderButton({ label: batch.id ? 'Check batch status' : 'Retry original request', action: 'batch:check', variant: 'secondary' })
         : '';
-    const errorDetail = status === 'outcome_unknown' && batch.error
-        ? `<span class="subtle">${escapeHtml(batch.error)}</span>`
+    const errorDetail = ['outcome_unknown', 'rejected', 'failed'].includes(status || '') && (batch.error || data.error)
+        ? `<span class="subtle">${escapeHtml(batch.error || data.error || '')}</span>`
         : '';
     return `<div class="batch-feedback${content.tone ? ` batch-feedback--${content.tone}` : ''}" role="status" aria-live="polite"><p>${escapeHtml(content.text)}</p>${errorDetail}${skippedBatchMarkup(data.skipped, escapeHtml)}${failedBatchMarkup(data.targets, escapeHtml)}${retry}</div>`;
 }

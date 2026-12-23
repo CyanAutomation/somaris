@@ -1,4 +1,4 @@
-import { escapeHtml, renderBlindActions, renderBlindCard, renderBlindStatus, movementStatusFromPositions, renderIcon, renderButton, renderIconButton, renderLinkButton, renderDismissButton, renderDemoBanner, renderRoomGroup, renderRoomSections, renderRoomCollection, renderRoomPicker, roomFromChoice, renderServiceSummary, renderIconLinkButton, renderDestructiveButton, renderConfirmationPanel, renderDeviceList, renderChoiceField, renderTopbarActions, DISPLAY_MODE_OPTIONS, renderHomeSupportingSections, syncLanComponentField, renderBatchControls, renderPanelNotice, renderInfoGrid, renderBatteryReading, renderRelativeTime, relativeTimeLabel, renderActivitySection, renderBackButton, renderMotorSpeedControl, renderCalibrationControls, renderEmptyState, renderHomeContent, renderEnrollmentConfirmation, renderPageHeader, renderDisclosure, renderMobileTabs, renderSnackbar, renderSnackbarRegion, } from './components.mjs';
+import { escapeHtml, renderBlindActions, renderBlindCard, renderBlindStatus, movementStatusFromPositions, renderIcon, renderButton, renderIconButton, renderLinkButton, renderDismissButton, renderDemoBanner, renderRoomGroup, renderRoomSections, renderRoomCollection, renderRoomPicker, roomFromChoice, renderServiceSummary, renderIconLinkButton, renderDestructiveButton, renderConfirmationPanel, renderDeviceList, renderChoiceField, renderTopbarActions, DISPLAY_MODE_OPTIONS, renderHomeSupportingSections, syncLanComponentField, renderBatchControls, renderRoomBatchControls, renderPanelNotice, renderInfoGrid, renderBatteryReading, renderRelativeTime, relativeTimeLabel, renderActivitySection, renderBackButton, renderMotorSpeedControl, renderCalibrationControls, renderEmptyState, renderHomeContent, renderEnrollmentConfirmation, renderPageHeader, renderDisclosure, renderMobileTabs, renderSnackbar, renderSnackbarRegion, } from './components.mjs';
 import { UI_PAGE_SIZE, windowPage, renderLoadMore } from './pagination.mjs';
 import { changeAdministratorPassphrase, passphraseConfirmationError, passphraseLengthError } from './admin-auth.mjs';
 import { createLazyModule } from './lazy-module.mjs';
@@ -7,6 +7,10 @@ import { SnackbarQueue } from './snackbar.mjs';
 import { PortableConfigImportSession, createGitHubRawConfigSource, portableConfigPreviewHasChanges } from './portable-config-import.mjs';
 import { clearRememberedConfigUrl, readRememberedConfigUrl, rememberConfigUrl } from './remembered-config-url.mjs';
 import { mountClock } from './clock.mjs';
+import { blindActionReason, blindCommandAllowed, blindControlReasonId, createBlindControlPolicy, positionKeyboardValue } from './blind-control.mjs';
+import { captureOpenDisclosures, restoreOpenDisclosures, scrollPositionAfterRender, shouldDeferRefreshRender } from './render-state.mjs';
+import { buildBatchScopePreview, sameBatchScope } from './batch-scope.mjs';
+export { shouldDeferRefreshRender };
 export { escapeHtml };
 const displayModes = new Set(DISPLAY_MODE_OPTIONS.map(([value]) => value));
 const themeModes = new Set(['auto', 'dark', 'light', 'high-contrast']);
@@ -178,6 +182,7 @@ let creatingRoom = false;
 let selectedMobileBlindId = null;
 let selectedMobileRoomName = null;
 let positionInteraction = false;
+let pendingQuietRender = false;
 const positionStartValues = new Map();
 let positionInteractionId = null;
 const lastPositionCommit = new Map();
@@ -190,7 +195,7 @@ const routeScrollPositions = new Map();
 const esc = escapeHtml;
 export function relativeAt(date, now) {
     if (!date)
-        return 'Never heard from';
+        return 'No observation recorded';
     const seconds = Math.max(0, Math.floor((now - new Date(date).getTime()) / 1000));
     if (!Number.isFinite(seconds))
         return 'Time unavailable';
@@ -324,7 +329,7 @@ export function availability(value) {
     return value ? availabilityLabels[value] : availabilityLabels.unavailable;
 }
 export function shouldPauseRefresh({ dragging = false, focusedTag = '', confirmationOpen = false, documentHidden = false } = {}) {
-    return documentHidden || dragging || confirmationOpen || ['INPUT', 'SELECT', 'TEXTAREA'].includes(focusedTag.toUpperCase());
+    return shouldDeferRefreshRender({ documentHidden, dragging, confirmationOpen, focusedTag });
 }
 export function validateDisplayName(value) {
     const label = value.trim();
@@ -433,6 +438,19 @@ function managedRoomGroups(devices, savedRooms) {
 export function renderDashboardRoomHeading(room) {
     return renderRoomGroup({ room });
 }
+function roomBatchMarkup(group) {
+    if (!roomBatchAvailable(group))
+        return '';
+    const preview = confirmingBatchAction?.roomId === group.roomId ? confirmingBatchAction : null;
+    const eligible = buildBatchScopePreview({ action: 'open', roomId: group.roomId, roomName: group.room, devices: group.devices });
+    return renderRoomBatchControls({ room: group.room, roomId: group.roomId, memberCount: group.devices.length, eligibleCount: eligible.expectedReadyIds.length, preview, disabled: !!state.serviceError || globalThis.navigator?.onLine === false, busy: roomBatchLocked(preview) });
+}
+function roomBatchAvailable(group) {
+    return group.devices.length >= 2 && !group.roomId.startsWith('name:') && group.roomId !== 'unassigned' && document.documentElement.dataset.displayMode !== 'panel';
+}
+function roomBatchLocked(preview) {
+    return blindBatchIsLocked(state.batch) || state.busy.size > 0 || !!confirmingBatchAction && !preview;
+}
 const terminalBatchStatuses = new Set(['completed', 'partial', 'failed', 'rejected']);
 function blindBatchIsLocked(batch) {
     return !!batch && !terminalBatchStatuses.has(batch.status);
@@ -452,6 +470,10 @@ function batchRequestOptions(batch) {
     const body = { action: batch.action };
     if (batch.targetIds)
         body.targets = batch.targetIds;
+    if (batch.expectedReadyTargetIds)
+        body.expected_ready_targets = batch.expectedReadyTargetIds;
+    if (batch.roomId)
+        body.room_id = batch.roomId;
     return {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Idempotency-Key': batch.idempotencyKey ?? '' },
@@ -498,6 +520,14 @@ function batchResultNotification(batch) {
         visibleDetails.push(`${details.length - visibleDetails.length} more details`);
     return { key: `batch:${batch.id || batch.idempotencyKey || 'current'}:result`, ...copy, details: visibleDetails };
 }
+function rememberTerminalBatch(batch) {
+    if (!['completed', 'partial', 'failed', 'rejected'].includes(batch.status))
+        return;
+    try {
+        globalThis.localStorage?.setItem('somaris-last-batch', JSON.stringify(batch));
+    }
+    catch { /* The inline result remains available for this session. */ }
+}
 function applyBatchResult(target, batch, result, onChange) {
     if (target.batch !== batch)
         return false;
@@ -505,6 +535,7 @@ function applyBatchResult(target, batch, result, onChange) {
     batch.data = result;
     batch.status = result.status;
     batch.error = result.error || null;
+    rememberTerminalBatch(batch);
     const notification = batchResultNotification(batch);
     if (notification) {
         dismissTargetNotification(target, `batch:${batch.id || batch.idempotencyKey || 'current'}:unknown`);
@@ -513,12 +544,23 @@ function applyBatchResult(target, batch, result, onChange) {
     onChange();
     return true;
 }
-export async function submitBlindBatch(target, request, action, onChange = () => { }, createKey = newIdempotencyKey, targetIds) {
+function restoreLastBatch() {
+    try {
+        const raw = globalThis.localStorage?.getItem('somaris-last-batch');
+        if (!raw)
+            return;
+        const value = JSON.parse(raw);
+        if ((value.action === 'open' || value.action === 'close') && ['completed', 'partial', 'failed', 'rejected'].includes(value.status || ''))
+            state.batch = value;
+    }
+    catch { /* Ignore unavailable or invalid local storage. */ }
+}
+export async function submitBlindBatch(target, request, action, onChange = () => { }, createKey = newIdempotencyKey, targetIds, scope) {
     if (!['open', 'close'].includes(action) || blindBatchIsLocked(target.batch))
         return false;
     if (targetIds && (!targetIds.length || new Set(targetIds).size !== targetIds.length))
         return false;
-    const batch = { action, status: 'submitting', idempotencyKey: createKey(), id: null, data: null, error: null, targetIds: targetIds ? [...targetIds] : undefined };
+    const batch = { action, status: 'submitting', idempotencyKey: createKey(), id: null, data: null, error: null, targetIds: targetIds ? [...targetIds] : undefined, roomId: scope?.roomId, expectedReadyTargetIds: scope?.expectedReadyIds ? [...scope.expectedReadyIds] : undefined };
     target.batch = batch;
     onChange();
     try {
@@ -530,8 +572,10 @@ export async function submitBlindBatch(target, request, action, onChange = () =>
             return false;
         const failure = apiError(error);
         batch.error = String(failure.message || error);
+        batch.errorCode = failure.code || null;
         const statusCode = failure.status ?? 0;
         batch.status = statusCode >= 400 && statusCode < 500 ? 'rejected' : 'outcome_unknown';
+        rememberTerminalBatch(batch);
         if (batch.status === 'rejected') {
             const notification = batchResultNotification(batch);
             if (notification)
@@ -637,9 +681,31 @@ function cardCalibrationDetail(device) {
         ? 'Endpoint calibration is active. Normal movement is paused until calibration ends.'
         : '';
 }
-export function cardMessageMarkup(panelMode, message, tone, availabilityDetail, cooldownDetail, calibrationDetail) {
+function controlPolicyFor(device, dashboard, now = Date.now()) {
+    const id = device.enrollment.id;
+    const serviceAvailable = !dashboard.serviceError && globalThis.navigator?.onLine !== false;
+    const cooldownReason = cardCooldownDetail(device.gatt_readiness?.cooldown_until, now);
+    const calibrationReason = cardCalibrationDetail(device);
+    const command = dashboard.commands[id];
+    return createBlindControlPolicy({
+        serviceAvailable,
+        deviceAvailable: device.availability === 'ready',
+        serviceReason: serviceAvailable ? '' : 'Somaris is disconnected. Reconnect before sending commands.',
+        availabilityReason: cardAvailabilityDetail(device),
+        uncertain: dashboard.reconciliationRequired.has(id) || ['outcome_unknown', 'write_failed'].includes(command?.status || ''),
+        busy: dashboard.busy.has(id),
+        coolingDown: !!cooldownReason,
+        cooldownReason,
+        calibrationActive: device.calibration_mode_active === true,
+        calibrationReason,
+        batchLocked: blindBatchIsLocked(dashboard.batch),
+        currentPositionFresh: device.position_freshness === 'fresh',
+        currentClosedPercent: device.position?.current_closed_percent,
+    });
+}
+export function cardMessageMarkup(panelMode, message, tone, availabilityDetail, cooldownDetail, calibrationDetail, showRefreshAction = false) {
     if (!panelMode)
-        return regularCardMessageMarkup(message, tone, availabilityDetail, cooldownDetail, calibrationDetail);
+        return regularCardMessageMarkup(message, tone, availabilityDetail, cooldownDetail, calibrationDetail, showRefreshAction);
     const details = [message, availabilityDetail, cooldownDetail, calibrationDetail].filter(Boolean);
     if (!details.length)
         return '';
@@ -654,6 +720,10 @@ function panelCardNoticeLabel(message, availability, cooldown, calibration) {
         return 'Movement paused';
     if (calibration)
         return 'Calibration active';
+    if (availability.toLowerCase().includes('outcome is uncertain'))
+        return 'Command uncertain';
+    if (availability.toLowerCase().includes('command is in progress'))
+        return 'Command in progress';
     if (availability)
         return 'Blind unavailable';
     return message ? 'Command update' : '';
@@ -663,13 +733,11 @@ function panelCardNoticeTone(tone, availability, cooldown, calibration) {
         return tone;
     return availability || cooldown || calibration ? 'warn' : 'good';
 }
-function regularCardMessageMarkup(message, tone, availability, cooldown, calibration) {
-    return [
-        message ? `<p class="message ${tone}" role="status">${esc(message)}</p>` : '',
-        availability ? `<p class="message warn">${esc(availability)}</p>` : '',
-        cooldown ? `<p class="message warn">${esc(cooldown)}</p>` : '',
-        calibration ? `<p class="message warn">${esc(calibration)}</p>` : '',
-    ].join('');
+function regularCardMessageMarkup(message, tone, availability, cooldown, calibration, showRefreshAction = false) {
+    const notes = [...new Set([message, availability, cooldown, calibration].filter(Boolean))];
+    const messageMarkup = notes.map((note, index) => `<p class="message ${index === 0 && message ? tone : 'warn'}" role="status">${esc(note)}</p>`).join('');
+    const recovery = showRefreshAction ? renderButton({ label: 'Refresh status', action: 'refresh', variant: 'secondary card-message-action' }) : '';
+    return `${messageMarkup}${recovery}`;
 }
 export function renderManagedDeviceCard(device, dashboard, panelMode, now = Date.now(), showRoom = false, mobileMode = false, desktopOverview = false) {
     const e = device.enrollment, o = observationFor(device, dashboard.observations), [label, tone] = availability(device.availability), p = device.position?.current_closed_percent;
@@ -684,19 +752,8 @@ export function renderManagedDeviceCard(device, dashboard, panelMode, now = Date
     const calibrationDetail = cardCalibrationDetail(device);
     const desktopOverviewMode = !panelMode && !mobileMode && desktopOverview;
     const command = dashboard.commands[e.id];
-    let disabledReason = '';
-    if (disabled)
-        disabledReason = dashboard.serviceError || globalThis.navigator?.onLine === false
-            ? 'Somaris is disconnected. Reconnect before sending commands.'
-            : availabilityDetail;
-    else if (dashboard.reconciliationRequired.has(e.id) || ['outcome_unknown', 'write_failed'].includes(command?.status || ''))
-        disabledReason = 'The command outcome is uncertain. Movement is locked until a newer position is reported.';
-    else if (dashboard.busy.has(e.id))
-        disabledReason = 'A command is in progress. Stop remains available.';
-    else if (cooldownDetail || calibrationDetail)
-        disabledReason = cooldownDetail || calibrationDetail;
-    else if (blindBatchIsLocked(dashboard.batch))
-        disabledReason = 'Movement is paused while the whole-home command finishes.';
+    const policy = controlPolicyFor(device, dashboard, now);
+    const visibleCommandMessage = policy.movementReason && /outcome is uncertain/i.test(message) ? '' : message;
     const controlsMarkup = renderBlindActions({
         deviceId: e.id, blindLabel,
         panelMode,
@@ -706,10 +763,10 @@ export function renderManagedDeviceCard(device, dashboard, panelMode, now = Date
         positionClosedPercent: targetPercent,
         currentClosedPercent: p,
         currentPositionFresh: device.position_freshness === 'fresh',
-        disabledReason,
+        policy,
         positionDisclosure: desktopOverviewMode,
     });
-    let messageMarkup = cardMessageMarkup(panelMode, message, msgTone, availabilityDetail, cooldownDetail, calibrationDetail);
+    let messageMarkup = cardMessageMarkup(panelMode, visibleCommandMessage, msgTone, policy.movementReason, '', '', !policy.canStop || policy.movementReason.includes('outcome is uncertain'));
     const detailsButton = renderButton({ label: 'Details ›', accessibleLabel: `View details for ${blindLabel}`, action: `details:${e.id}`, variant: 'details-link-button' });
     const footerMarkup = `${batteryDisplay(o?.battery, now)}${detailsButton}`;
     return renderBlindCard({
@@ -717,9 +774,14 @@ export function renderManagedDeviceCard(device, dashboard, panelMode, now = Date
         availabilityLabel: label, availabilityTone: tone,
         availabilityStatus: device.availability,
         positionPercent: p, targetPositionPercent: device.position?.target_closed_percent ?? p,
+        positionFreshness: device.position_freshness === 'fresh' ? 'fresh' : device.position_freshness === 'stale' ? 'stale' : 'unknown',
+        positionObservedAt: device.position_observed_at,
+        now,
         movementStatus: commandAwareMovementStatus(o?.movement_status ?? 'unavailable', command), blindLines: lines,
         controlsMarkup, messageMarkup, footerMarkup, panelMode, mobileMode, desktopOverview: desktopOverviewMode,
         supportsPosition: device.capabilities?.set_position === true,
+        positionDisabled: !policy.canMove,
+        positionReasonId: policy.movementReason ? blindControlReasonId(e.id) : undefined,
         showPositionCue: !positionCueDismissed && dashboard.managed.find(item => item.capabilities?.set_position === true)?.enrollment.id === e.id,
         showRoom: showRoom && !panelMode,
     });
@@ -755,7 +817,7 @@ function home() {
         panelMode,
         mobileMode,
         batch: state.batch,
-        confirmingAction: confirmingBatchAction,
+        preview: confirmingBatchAction?.roomId ? null : confirmingBatchAction,
     });
     const loadingError = state.serviceError && !state.managed.length ? `<div class="panel error-state" role="alert"><span class="error-state__icon" role="img" aria-label="Connection problem">${renderIcon('warning')}</span><h3>Somaris is disconnected</h3><p>${esc(globalThis.navigator?.onLine === false ? 'You are offline. Reconnect and try again.' : 'Could not load your blinds. Check the connection and try again.')}</p>${renderIconButton({ label: 'Retry loading blinds', action: 'refresh', icon: 'refresh', variant: 'secondary' })}</div>` : '';
     const desktopOverview = !panelMode && !mobileMode;
@@ -768,15 +830,12 @@ function home() {
         selectedMobileBlindId = mobileDevice.enrollment.id;
     const roomGroups = !panelMode && state.managed.length ? managedRoomGroups(state.managed, state.rooms) : [];
     const visibleRoomGroups = roomGroups.filter(group => group.devices.some(device => visibleIds.has(device.enrollment.id)));
-    const roomGroupsMarkup = desktopOverview && state.managed.length
-        ? renderRoomCollection({ groupsMarkup: renderRoomSections(visibleRoomGroups.map(group => ({
-                room: group.room, roomId: group.roomId, presentation: group.presentation,
-                cardsMarkup: group.devices.filter(device => visibleIds.has(device.enrollment.id)).map(device => card(device, false, false, true)).join(''),
-            }))) })
-        : visibleRoomGroups.length ? renderRoomCollection({ groupsMarkup: renderRoomSections(visibleRoomGroups.map(group => ({
-                room: group.room, roomId: group.roomId, presentation: group.presentation,
-                cardsMarkup: group.devices.filter(device => visibleIds.has(device.enrollment.id)).map(device => card(device, true)).join(''),
-            }))) }) : '';
+    const roomSectionsMarkup = renderRoomSections(visibleRoomGroups.map(group => ({
+        room: group.room, roomId: group.roomId, presentation: group.presentation,
+        batchMarkup: roomBatchMarkup(group),
+        cardsMarkup: group.devices.filter(device => visibleIds.has(device.enrollment.id)).map(device => card(device, !desktopOverview, false, desktopOverview)).join(''),
+    })));
+    const roomGroupsMarkup = (desktopOverview && state.managed.length > 0) || visibleRoomGroups.length > 0 ? renderRoomCollection({ groupsMarkup: roomSectionsMarkup }) : '';
     const mobilePicker = mobileMode && state.managed.length > 1 ? renderChoiceField({
         id: 'mobile-blind-picker', label: 'Choose a blind', name: 'blind', selectedValue: mobileDevice?.enrollment.id || '',
         options: state.managed.map(device => ({
@@ -1315,20 +1374,43 @@ function rememberSetupChecksResult(result) {
     else
         setupChecksError = errorMessage(result.reason);
 }
+function restoreRenderFocus(app, focus) {
+    restoreAppFocus(app, focus.action);
+    if (focus.positionGraphic) {
+        app.querySelector(`[data-position-graphic="${CSS.escape(focus.positionGraphic)}"]`)?.focus({ preventScroll: true });
+        return;
+    }
+    if (focus.positionInput) {
+        app.querySelector(`[data-position-input="${CSS.escape(focus.positionInput)}"]`)?.focus({ preventScroll: true });
+        return;
+    }
+    if (focus.inputId) {
+        document.getElementById(focus.inputId)?.focus({ preventScroll: true });
+        return;
+    }
+    if (!focus.routeChanged && focus.summaryIndex >= 0)
+        app.querySelectorAll('summary')[focus.summaryIndex]?.focus({ preventScroll: true });
+}
 function healthFreshnessRenderProps() {
     return { diagnosticsCheckedAt, diagnosticsCheckError, setupChecksCheckedAt, setupChecksError };
 }
 function render() {
     if (!app)
         return;
+    pendingQuietRender = false;
     const route = page();
     document.documentElement.dataset.mobileScreen = document.documentElement.dataset.displayMode === 'mobile' && route === 'home' ? 'focus' : 'scroll';
     if (isSettingsRoute(route) && !serverSettings && !serverSettingsError)
         loadServerSettings();
     const revision = ++pageRenderRevision;
+    const routeChanged = route !== lastCommittedRoute;
     const scrollY = window.scrollY;
+    const openDisclosures = !routeChanged ? captureOpenDisclosures(app) : [];
     const mobileScrollTop = app.querySelector('.device-list--mobile')?.scrollTop ?? 0;
     const activeElement = document.activeElement;
+    const focusedSummaryIndex = activeElement instanceof HTMLElement && activeElement.tagName === 'SUMMARY' && app.contains(activeElement)
+        ? [...app.querySelectorAll('summary')].indexOf(activeElement)
+        : -1;
     const advancedSettings = app.querySelector('[data-settings-advanced]');
     if (advancedSettings)
         serviceSettingsAdvancedExpanded = advancedSettings.open;
@@ -1345,6 +1427,7 @@ function render() {
         app.removeAttribute('aria-busy');
         app.removeAttribute('aria-label');
         app.innerHTML = `${state.demoMode ? renderDemoBanner() : ''}${content}${document.documentElement.dataset.displayMode === 'panel' ? '' : renderMobileTabs(route)}`;
+        restoreOpenDisclosures(app, openDisclosures);
         for (const input of app.querySelectorAll('[data-codepoint-min], [data-codepoint-max]'))
             syncPassphraseLengthValidity(input);
         for (const popover of app.querySelectorAll('[popover]'))
@@ -1356,21 +1439,14 @@ function render() {
         const mobileScroll = app.querySelector('.device-list--mobile');
         if (mobileScroll)
             mobileScroll.scrollTop = mobileScrollTop;
-        restoreAppFocus(app, focusedAction);
-        if (focusedPositionGraphic)
-            app.querySelector(`[data-position-graphic="${CSS.escape(focusedPositionGraphic)}"]`)?.focus({ preventScroll: true });
-        else if (focusedPositionInput)
-            app.querySelector(`[data-position-input="${CSS.escape(focusedPositionInput)}"]`)?.focus({ preventScroll: true });
-        else if (focusedInputId)
-            document.getElementById(focusedInputId)?.focus({ preventScroll: true });
-        const routeChanged = route !== lastCommittedRoute;
+        restoreRenderFocus(app, { action: focusedAction, positionGraphic: focusedPositionGraphic, positionInput: focusedPositionInput, inputId: focusedInputId, summaryIndex: focusedSummaryIndex, routeChanged });
         if (isSettingsRoute(route)) {
             const view = route.slice('settings/'.length);
             const names = { device: 'This device', service: 'Service', health: 'System health', backup: 'Backup & restore', account: 'Account', maintenance: 'Maintenance', developer: 'Developer' };
             document.title = `${names[view] || 'Settings'} · Settings · Somaris`;
             if (routeChanged)
                 app.querySelector('[data-settings-heading]')?.focus({ preventScroll: true });
-            window.scrollTo({ top: 0, behavior: 'instant' });
+            window.scrollTo({ top: scrollPositionAfterRender({ settingsRoute: true, routeChanged, scrollY }), behavior: 'instant' });
         }
         else {
             document.title = 'Somaris';
@@ -1773,17 +1849,31 @@ export async function removeEnrolledBlind(target, request, refreshData, managedD
     return true;
 }
 async function refresh(quiet = false) {
-    const active = document.activeElement;
-    if (quiet && (shouldPauseRefresh({ dragging: positionInteraction, focusedTag: active?.tagName || '', confirmationOpen: !!state.confirmingRemovalId || !!confirmingRoomRemoval || !!confirmingBatchAction, documentHidden: document.hidden }) || active instanceof HTMLElement && active.matches('button,a,summary,[role="slider"]')))
-        return;
     await refreshService(state, api);
-    if (quiet && document.hidden)
+    const active = document.activeElement;
+    const shouldDefer = quiet && shouldPauseRefresh({ dragging: positionInteraction, focusedTag: active?.tagName || '', confirmationOpen: !!state.confirmingRemovalId || !!confirmingRoomRemoval || !!confirmingBatchAction, documentHidden: document.hidden });
+    if (shouldDefer) {
+        pendingQuietRender = true;
+        cancelLockedPositionInteraction();
+        return;
+    }
+    if (document.hidden)
         return;
     updatePositionFeedback();
-    if (quiet)
+    if (quiet && !pendingQuietRender)
         patchCards();
     else
         render();
+    pendingQuietRender = false;
+}
+function cancelLockedPositionInteraction() {
+    if (!positionInteractionId)
+        return;
+    const id = positionInteractionId;
+    const device = state.managed.find(item => item.enrollment.id === id);
+    if (!device || controlPolicyFor(device, state).canMove)
+        return;
+    cancelPositionInteraction(id);
 }
 function beginPositionInteraction(id, initial) {
     dismissPositionCue();
@@ -1821,8 +1911,13 @@ function commitPosition(id, value) {
         return;
     lastPositionCommit.set(id, { value: position, at: Date.now() });
     const device = state.managed.find(item => item.enrollment.id === id);
-    if (!device || device.capabilities?.set_position !== true || state.serviceError || device.availability !== 'ready')
+    if (!device || device.capabilities?.set_position !== true)
         return;
+    if (!controlPolicyFor(device, state).canMove) {
+        if (previous !== undefined)
+            previewPosition(id, previous);
+        return;
+    }
     void sendCommand(id, 'set_position', closedPercentFromOpenPercent(position));
 }
 function cancelPositionInteraction(id) {
@@ -2078,14 +2173,15 @@ export function buildCommandRequestBody(device, action, positionClosedPercent, m
     return body;
 }
 async function sendCommand(id, action, positionClosedPercent, motorSpeedPercent) {
-    if ((state.busy.has(id) || state.reconciliationRequired.has(id) || blindBatchIsLocked(state.batch)) && action !== 'stop')
-        return;
     const target = state.managed.find(device => device.enrollment.id === id);
     if (!target?.enrollment.label) {
         snackbarQueue.push({ key: `command-target:${id}`, message: 'Refresh the blind list before sending a command.', tone: 'warning' });
         render();
         return;
     }
+    const policy = controlPolicyFor(target, state);
+    if (!blindCommandAllowed(policy, action, target.capabilities?.set_position === true, state.busy.has(id)))
+        return;
     const previousTarget = target.position?.target_closed_percent ?? target.position?.current_closed_percent;
     const requestStartedAt = Date.now();
     const activeAction = document.activeElement instanceof HTMLElement ? document.activeElement.dataset.action : null;
@@ -2208,19 +2304,11 @@ function pollBlindBatch(batch) {
         pollBlindBatch(batch);
     }, 1500);
 }
-async function startBlindBatch(action) {
-    confirmingBatchAction = null;
-    const previous = new Map();
-    for (const device of state.managed) {
-        const position = device.position?.target_closed_percent ?? device.position?.current_closed_percent;
-        if (device.availability === 'ready' && device.calibration_mode_active !== true && typeof position === 'number' && Number.isInteger(position) && position >= 0 && position <= 100)
-            previous.set(device.enrollment.id, position);
-    }
-    batchUndo = { id: 'pending', previous, expires: Date.now() + 120000 };
-    const accepted = await submitBlindBatch(state, api, action, render);
+async function startBlindBatch(preview) {
+    batchUndo = { id: 'pending', previous: captureBatchUndoTargets(preview), expires: Date.now() + 120000 };
+    const accepted = await submitBlindBatch(state, api, preview.action, render, newIdempotencyKey, preview.targetIds, { roomId: preview.roomId, expectedReadyIds: preview.expectedReadyIds });
     if (!accepted) {
-        if (state.batch?.status === 'rejected')
-            await refresh();
+        await recoverRejectedBatchStart(preview);
         return;
     }
     const batch = state.batch;
@@ -2231,6 +2319,40 @@ async function startBlindBatch(action) {
             completeBatchUndo(batch);
         await refresh();
     }
+}
+function captureBatchUndoTargets(preview) {
+    const selected = new Set(preview.expectedReadyIds);
+    const previous = new Map();
+    for (const device of state.managed) {
+        if (!selected.has(device.enrollment.id))
+            continue;
+        const position = batchUndoPosition(device);
+        if (position !== null)
+            previous.set(device.enrollment.id, position);
+    }
+    return previous;
+}
+function batchUndoPosition(device) {
+    if (device.availability !== 'ready' || device.calibration_mode_active === true)
+        return null;
+    const position = device.position?.target_closed_percent ?? device.position?.current_closed_percent;
+    return isValidBatchUndoPosition(position) ? position : null;
+}
+function isValidBatchUndoPosition(position) {
+    return typeof position === 'number' && Number.isInteger(position) && position >= 0 && position <= 100;
+}
+async function recoverRejectedBatchStart(preview) {
+    if (state.batch?.errorCode === 'batch_scope_changed') {
+        await refreshService(state, api);
+        if (state.serviceError)
+            return;
+        const devices = batchScopeDevices(preview);
+        confirmingBatchAction = buildBatchScopePreview({ action: preview.action, roomId: preview.roomId, roomName: preview.roomName, devices });
+        snackbarQueue.push({ message: 'Blind membership or readiness changed. Review the updated batch before confirming.', tone: 'warning' });
+        render();
+    }
+    else if (state.batch?.status === 'rejected')
+        await refresh();
 }
 async function retryBlindBatchCheck() {
     const batch = state.batch;
@@ -2329,11 +2451,62 @@ function handleBatchClick(argument) {
         void retryBlindBatchCheck();
     else if (argument === 'open' || argument === 'close') {
         if (!state.busy.size && !blindBatchIsLocked(state.batch)) {
-            confirmingBatchAction = argument;
+            confirmingBatchAction = buildBatchScopePreview({ action: argument, devices: state.managed });
             render();
         }
     }
     return true;
+}
+function handleRoomBatchClick(action, encodedRoomId) {
+    if (!['open', 'close'].includes(action) || state.busy.size || blindBatchIsLocked(state.batch))
+        return true;
+    const roomId = decodeURIComponent(encodedRoomId);
+    const group = managedRoomGroups(state.managed, state.rooms).find(item => item.roomId === roomId);
+    if (!group)
+        return true;
+    confirmingBatchAction = buildBatchScopePreview({ action: action, roomId, roomName: group.room, devices: group.devices });
+    render();
+    return true;
+}
+async function confirmBatchScope(scopeKey) {
+    const requested = confirmingBatchAction;
+    if (!requested)
+        return;
+    if (decodeURIComponent(scopeKey) !== batchScopeKey(requested))
+        return;
+    await refreshService(state, api);
+    if (confirmingBatchAction !== requested || page() !== 'home')
+        return;
+    if (state.serviceError) {
+        snackbarQueue.push({ message: 'Somaris could not refresh the batch scope. Reconnect and review the blinds before trying again.', tone: 'error' });
+        render();
+        return;
+    }
+    const currentDevices = batchScopeDevices(requested);
+    const current = buildBatchScopePreview({ action: requested.action, roomId: requested.roomId, roomName: requested.roomName, devices: currentDevices });
+    if (!sameBatchScope(requested, current)) {
+        showChangedBatchScope(current);
+        return;
+    }
+    if (!current.expectedReadyIds.length) {
+        confirmingBatchAction = current;
+        render();
+        return;
+    }
+    confirmingBatchAction = null;
+    render();
+    await startBlindBatch(current);
+}
+function batchScopeKey(scope) {
+    return scope.roomId ? `room~${scope.roomId}` : 'global';
+}
+function batchScopeDevices(scope) {
+    return scope.roomId ? state.managed.filter(device => device.enrollment.room_id === scope.roomId) : state.managed;
+}
+function showChangedBatchScope(scope) {
+    confirmingBatchAction = scope;
+    snackbarQueue.push({ message: 'Blind membership or readiness changed. Review the updated batch before confirming.', tone: 'warning' });
+    render();
 }
 function handlePositionClick(argument, id) {
     if (document.documentElement.dataset.displayMode === 'panel')
@@ -2381,20 +2554,16 @@ const clickActionHandlers = {
     'snackbar-dismiss': (_argument, _id, deviceId) => { snackbarQueue.dismiss(deviceId); return true; },
     command: (argument, id) => dispatchBlindCommand(argument, id),
     batch: argument => handleBatchClick(argument),
+    'room-batch': (argument, id) => handleRoomBatchClick(argument, id),
+    'batch-scope-confirm': argument => { void confirmBatchScope(argument); return true; },
     'batch-open-confirm': () => {
-        if (confirmingBatchAction === 'open') {
-            confirmingBatchAction = null;
-            render();
-            void startBlindBatch('open');
-        }
+        if (confirmingBatchAction?.action === 'open')
+            void confirmBatchScope('global');
         return true;
     },
     'batch-close-confirm': () => {
-        if (confirmingBatchAction === 'close') {
-            confirmingBatchAction = null;
-            render();
-            void startBlindBatch('close');
-        }
+        if (confirmingBatchAction?.action === 'close')
+            void confirmBatchScope('global');
         return true;
     },
     'batch-action-cancel': () => { confirmingBatchAction = null; render(); return true; },
@@ -3145,30 +3314,41 @@ if (app) {
                 void refresh(true).finally(schedulePeriodicRefresh);
             }
         });
+        document.addEventListener('focusout', () => {
+            setTimeout(() => {
+                const active = document.activeElement;
+                if (!pendingQuietRender || shouldPauseRefresh({ dragging: positionInteraction, focusedTag: active?.tagName || '', confirmationOpen: !!state.confirmingRemovalId || !!confirmingRoomRemoval || !!confirmingBatchAction, documentHidden: document.hidden }))
+                    return;
+                pendingQuietRender = false;
+                updatePositionFeedback();
+                render();
+            }, 0);
+        });
         document.addEventListener('keydown', (event) => {
             const graphic = closestHtmlElement(event.target, '[data-position-graphic]');
             const range = closestHtmlElement(event.target, '[data-position-input]');
             if (!graphic && !(range instanceof HTMLInputElement))
                 return;
             const id = graphic?.dataset.positionGraphic || (range.dataset.positionInput) || '';
-            const current = graphic ? Number(graphic.getAttribute('aria-valuenow') || 0) : Number(range.value);
-            let next = current;
-            const step = event.shiftKey ? 10 : 1;
-            if (event.key === 'ArrowUp' || event.key === 'ArrowRight')
-                next += step;
-            else if (event.key === 'ArrowDown' || event.key === 'ArrowLeft')
-                next -= step;
-            else if (event.key === 'Home')
-                next = 0;
-            else if (event.key === 'End')
-                next = 100;
-            else if (event.key === 'Enter') {
+            const device = state.managed.find(item => item.enrollment.id === id);
+            if (!device || !controlPolicyFor(device, state).canMove) {
                 event.preventDefault();
-                commitPosition(id, current);
                 return;
             }
-            else
+            const current = graphic ? Number(graphic.getAttribute('aria-valuenow') || 0) : Number(range.value);
+            const next = positionKeyboardValue(current, event.key, event.shiftKey);
+            if (next === null) {
+                if (event.key === 'Enter' && graphic) {
+                    event.preventDefault();
+                    commitPosition(id, current);
+                }
                 return;
+            }
+            if (range instanceof HTMLInputElement) {
+                if (!positionInteraction)
+                    beginPositionInteraction(id, current);
+                return;
+            }
             event.preventDefault();
             if (graphic)
                 dismissPositionCue();
@@ -3204,6 +3384,9 @@ if (app) {
             const range = closestHtmlElement(event.target, '[data-position-input]');
             if (graphic) {
                 const id = graphic.dataset.positionGraphic || '';
+                const device = state.managed.find(item => item.enrollment.id === id);
+                if (!device || !controlPolicyFor(device, state).canMove)
+                    return;
                 const value = Number(graphic.getAttribute('aria-valuenow') || 0);
                 dismissPositionCue();
                 beginPositionInteraction(id, value);
@@ -3213,7 +3396,9 @@ if (app) {
             else if (range instanceof HTMLInputElement) {
                 const id = range.dataset.positionInput || '';
                 const device = state.managed.find(item => item.enrollment.id === id);
-                const closed = device?.position?.target_closed_percent ?? device?.position?.current_closed_percent;
+                if (!device || !controlPolicyFor(device, state).canMove)
+                    return;
+                const closed = device.position?.target_closed_percent ?? device.position?.current_closed_percent;
                 range.setPointerCapture?.(event.pointerId);
                 beginPositionInteraction(id, typeof closed === 'number' ? openPercentFromClosedPercent(closed) : Number(range.value));
             }
@@ -3423,6 +3608,7 @@ if (app) {
         });
         app.addEventListener('submit', (event) => void handleFormSubmit(event));
         const initializeDashboard = async () => {
+            restoreLastBatch();
             try {
                 const mode = await api('/api/v1/demo');
                 state.demoMode = mode.demo_mode === true;
