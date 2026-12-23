@@ -228,6 +228,11 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .portable-config-tools__actions .button{min-height:44px}
 .portable-config-tools .field{margin:0}
 .portable-config-preview{display:grid;gap:10px;padding:16px;border:1px solid var(--color-border);border-radius:var(--radius-card);background:var(--color-raised)}
+.portable-config-preview__group{display:grid;gap:8px;padding-top:10px;border-top:1px solid var(--color-border)}
+.portable-config-preview__group h4{margin:0;font-size:14px;letter-spacing:.01em}
+.portable-config-preview__metadata{padding:0 0 8px;border-bottom:1px solid var(--color-border)}
+.portable-config-preview__metadata summary{display:flex;align-items:center;min-height:44px;cursor:pointer;font-weight:650}
+.portable-config-preview__metadata p{margin:0;overflow-wrap:anywhere}
 .portable-config-preview__changes{display:grid;gap:8px;margin:0;padding-left:20px}
 .portable-config-preview__changes li{display:grid;gap:3px}
 .portable-config-preview .message,.portable-config-preview .notice{margin:0}
@@ -375,6 +380,7 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .settings-row .setting-value{display:block;margin-top:8px;overflow-wrap:anywhere}
 .settings-row .field{max-width:620px;margin:9px 0 0}
 .settings-row .field>span{font-weight:600}
+.settings-row .field .field-number-unit__suffix{font-weight:500}
 .setting-source{margin-top:6px;color:var(--color-muted);font-size:12px;line-height:1.45}
 .setting-source summary,.settings-advanced summary,.settings-diagnostics summary,.setup-check details summary{display:flex;align-items:center;min-height:44px;cursor:pointer;font-weight:650}
 .setting-source p{margin:5px 0;overflow-wrap:anywhere}
@@ -465,6 +471,17 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .activity-actions{flex-wrap:wrap;justify-content:flex-end}
 .activity-view-all{display:inline-flex;align-items:center;min-height:44px;padding:0 8px;color:var(--token-accent-soft);text-decoration:none}
 .activity-view-all:hover{text-decoration:underline}
+.activity-filters{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 10px}
+.activity-filter{min-height:44px;white-space:normal;user-select:none;-webkit-tap-highlight-color:transparent}
+.activity-filter[aria-pressed="true"]{border-color:var(--color-accent);background:var(--color-raised);color:var(--color-text)}
+.activity-filter-summary{margin:0 0 10px;color:var(--color-muted);font-size:13px}
+.activity-origin{justify-self:start;padding:3px 7px;border:1px solid var(--color-border);border-radius:999px;color:var(--color-muted);font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase}
+.availability-summary{margin:0 0 14px;padding:10px 12px;border:1px solid var(--color-border);border-radius:12px;background:var(--color-raised);color:var(--color-text);font-size:14px;font-weight:650;line-height:1.4;overflow-wrap:anywhere}
+.settings-row--inactive .setting-help{color:var(--color-text-secondary)}
+.field-number-unit{display:flex;align-items:stretch;min-height:44px;border:1px solid var(--color-border);border-radius:10px;background:var(--color-surface);overflow:hidden}
+.field-number-unit input{flex:1;min-width:0;border:0!important;border-radius:0!important}
+.field-number-unit__suffix{display:flex;align-items:center;flex:none;padding:0 12px;border-left:1px solid var(--color-border);background:var(--color-raised);color:var(--color-muted);font-size:14px}
+.settings-row--inactive .field-number-unit{background:var(--color-raised)}
 .topbar-theme-control{display:flex;flex:none;align-items:center}
 .topbar-theme-control select{width:132px;max-width:clamp(100px,12vw,132px);min-height:44px;padding:8px 9px;border:1px solid var(--color-border);border-radius:12px;background:var(--color-surface);color:var(--color-text)}
 .settings-row__heading{display:flex;align-items:center;gap:10px;flex-wrap:wrap}

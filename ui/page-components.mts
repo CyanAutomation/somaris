@@ -10,6 +10,7 @@ interface DeviceListOptions {
   paginationMarkup?: string;
   groupsMarkup?: string;
   headingActionsMarkup?: string;
+  statusSummaryMarkup?: string;
   title?: string;
 }
 
@@ -19,13 +20,13 @@ interface InfoItemOptions {
   contentMarkup?: string;
 }
 
-export function renderDeviceList({count, panelMode = false, mobileMode = false, cardsMarkup = '', emptyMarkup = '', toolbarMarkup = '', paginationMarkup = '', groupsMarkup = '', headingActionsMarkup = '', title = 'Your blinds'}: DeviceListOptions): string {
+export function renderDeviceList({count, panelMode = false, mobileMode = false, cardsMarkup = '', emptyMarkup = '', toolbarMarkup = '', paginationMarkup = '', groupsMarkup = '', headingActionsMarkup = '', statusSummaryMarkup='', title = 'Your blinds'}: DeviceListOptions): string {
   const titleContent = panelMode ? '' : `<h2>${escapeHtml(title)}</h2>`;
   const countLabel = panelMode ? '' : `<span class="count">${count} ${count === 1 ? 'blind' : 'blinds'}</span>`;
   const content = groupsMarkup || (cardsMarkup ? `<div class="grid">${cardsMarkup}</div>` : emptyMarkup);
   const headingMeta = `${countLabel}${headingActionsMarkup ? `<div class="device-list-heading__actions">${headingActionsMarkup}</div>` : ''}`;
   const heading = panelMode ? '' : `<div class="section-heading device-list-heading${mobileMode?' visually-hidden':''}">${titleContent}<div class="device-list-heading__meta">${headingMeta}</div></div>`;
-  return `<section class="device-list${panelMode ? ' device-list--panel' : ''}${mobileMode ? ' device-list--mobile' : ''}" aria-label="${escapeHtml(title)}">${heading}${toolbarMarkup}${content}${paginationMarkup}</section>`;
+  return `<section class="device-list${panelMode ? ' device-list--panel' : ''}${mobileMode ? ' device-list--mobile' : ''}" aria-label="${escapeHtml(title)}">${heading}${statusSummaryMarkup}${toolbarMarkup}${content}${paginationMarkup}</section>`;
 }
 
 export function renderPageHeader({title, description = '', backMarkup = '', actionsMarkup = ''}: {

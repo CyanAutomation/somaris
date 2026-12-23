@@ -483,12 +483,13 @@ test('file input and portable configuration preview reuse accessible UI primitiv
   rooms_presentation_changed:[{id:'room-old',name:'Family Room',changes:[{key:'color',current:null,imported:'blue'}]}],
   skipped_environment_settings:['simulator_enabled'],pending_restart:['adapter_concurrency'],
  }));
- assert.match(preview.textContent||'',/adapter_concurrency/i);
+ assert.match(preview.textContent||'',/Simultaneous Bluetooth operations/i);
+ assert.match(preview.querySelector('[data-preview-group="service"]')?.textContent||'',/1 operation → 2 operations/i);
  assert.match(preview.textContent||'',/Restart required/i);
  assert.match(preview.textContent||'',/Lounge.*Family Room/);
  assert.match(preview.textContent||'',/Study/);
- assert.match(preview.textContent||'',/display order: 2.*color: green.*icon: home/);
- assert.match(preview.textContent||'',/Updated room appearance.*Family Room.*color: not set.*blue/);
+ assert.match(preview.querySelector('[data-preview-group="rooms"]')?.textContent||'',/Display order: 2.*Room color: Green.*Room icon: Home/);
+ assert.match(preview.querySelector('[data-preview-group="presentation"]')?.textContent||'',/Family Room appearance.*Room color: not set.*Blue/);
  assert.match(preview.textContent||'',/managed by this service's environment/i);
 });
 
@@ -578,7 +579,8 @@ test('portable configuration preview explains merge behavior and labels imported
  assert.match(preview.textContent||'',/Schema version 2/);
  assert.match(preview.textContent||'',/SHA-256 abc123/);
  assert.match(preview.textContent||'',/omitted values stay as they are/i);
- assert.match(preview.textContent||'',/display mode.*auto.*panel.*Saved on this device/i);
+ assert.match(preview.querySelector('[data-preview-group="presentation"]')?.textContent||'',/Display layout.*Automatic.*Wall panel.*Saved on this device/i);
+ assert.equal(preview.querySelector('[data-preview-metadata]')?.hasAttribute('open'),false);
 });
 
 test('panel blind controls omit percentage positioning while other views retain it', () => {
@@ -1275,6 +1277,11 @@ test('activity section describes the retained window, hides the empty count, and
  assert.equal(filled.querySelector('[data-action="activity-toggle"]')?.textContent?.trim(),'Show');
  const singular=parseMarkup(renderActivitySection({count:1,expanded:true,listMarkup:'<ol></ol>'}));
  assert.equal(singular.querySelector('.count')?.textContent,'1 change');
+ const filtered=parseMarkup(renderActivitySection({count:8,filteredCount:3,filter:'movement',expanded:true,listMarkup:'<ol></ol>'}));
+ assert.equal(filtered.querySelectorAll('.activity-filter').length,4);
+ assert.equal(filtered.querySelector('[data-action="activity-filter:movement"]')?.getAttribute('aria-pressed'),'true');
+ assert.equal(filtered.querySelector('.count')?.textContent,'3 of 8 changes');
+ assert.equal(filtered.querySelector('[data-action="activity-toggle"]'),null);
 });
 
 test('batch confirmation lists the exact ready and excluded members in its scope',()=>{

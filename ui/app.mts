@@ -185,7 +185,7 @@ export function activityMessage(activity: ActivityEntry): string {
     queued:'queued',connecting:'being sent',deferred:'paused by the Bluetooth cooldown',
     write_acknowledged:'sent · movement not confirmed',connection_failed:'not sent · could not connect',
     write_failed:'delivery uncertain · check reported position',outcome_unknown:'delivery uncertain · check reported position',
-    expired:'expired before sending',cancelled:'cancelled before sending',completed:'completed',
+    expired:'expired before sending',cancelled:'cancelled before sending',completed:'completed · movement not confirmed',
     partial:'partly completed · some blinds may not have moved',failed:'failed · no movement confirmed',rejected:'could not be started',
   };
   const action = activity.action ? actionLabels[activity.action] || activity.action.replaceAll('_',' ').replace(/^./,letter=>letter.toUpperCase()) : '';
@@ -203,6 +203,14 @@ export function activityMessage(activity: ActivityEntry): string {
     case 'simulator_reset': return `Reset simulator · ${subject}${activity.detail ? ` · ${activity.detail}` : ''}`;
     default: return `Changed ${subject}`;
   }
+}
+function activityDeviceType(activity:ActivityEntry):string|null {
+ if(activity.kind!=='command'&&activity.kind!=='batch')return null;
+ const subject=activity.subject?.trim().toLocaleLowerCase();
+ if(!subject)return 'Device type unavailable';
+ const matches=state.managed.filter(device=>device.enrollment.label?.trim().toLocaleLowerCase()===subject);
+ if(matches.length!==1)return 'Device type unavailable';
+ return matches[0]?.enrollment.is_simulated?'Simulated':'Physical';
 }
 export function observationFor(
   managed: {enrollment: Pick<ManagedDevice['enrollment'], 'logical_id' | 'advertised_name' | 'is_simulated'>},
@@ -243,6 +251,8 @@ let themePreference = storedPreference('somaris-theme','auto');
 let hintDismissed = storedFlag('somaris-demo-hint-dismissed');
 let positionCueDismissed = storedFlag('somaris-position-cue-dismissed');
 let activityCollapsedByUser: boolean | null = null;
+type ActivityFilter='all'|'movement'|'setup'|'simulator';
+let activityFilter:ActivityFilter='all';
 let confirmingBatchAction: BatchScopePreview|null = null;
 let editingRoomName: string | null = null;
 let confirmingRoomRemoval: string | null = null;
@@ -845,19 +855,34 @@ export function renderManagedDeviceCard(
 function card(device: ManagedDevice, showRoom = false, mobileMode = false, desktopOverview = false): string {
  return renderManagedDeviceCard(device,state,document.documentElement.dataset.displayMode==='panel',Date.now(),showRoom,mobileMode,desktopOverview);
 }
+function activityEntriesForFilter(entries:ActivityEntry[],filter:ActivityFilter):ActivityEntry[] {
+ if(filter==='all')return entries;
+ if(filter==='movement')return entries.filter(entry=>entry.kind==='command'||entry.kind==='batch');
+ if(filter==='simulator')return entries.filter(entry=>entry.kind==='simulator_settings_changed'||entry.kind==='simulator_reset');
+ return entries.filter(entry=>entry.kind!=='command'&&entry.kind!=='batch'&&entry.kind!=='simulator_settings_changed'&&entry.kind!=='simulator_reset');
+}
+function activityEntryMarkup(entry:ActivityEntry):string {
+ const occurredAt=entry.completed_at||entry.occurred_at;
+ const deviceType=activityDeviceType(entry);
+ const source=deviceType?`<span class="activity-origin">${esc(deviceType)}</span>`:'';
+ const hasDetail=entry.detail&&entry.kind!=='command'&&entry.kind!=='simulator_settings_changed'&&entry.kind!=='simulator_reset';
+ const detail=hasDetail?`<span class="subtle">${esc(entry.detail)}</span>`:'';
+ return `<li class="activity-item"><span class="activity-copy">${source}${esc(activityMessage(entry))}${detail}</span>${renderRelativeTime(occurredAt,Date.now())}</li>`;
+}
+function activityEmptyMarkup(entries:ActivityEntry[],filter:ActivityFilter):string {
+ if(!entries.length)return '<div class="panel activity-empty"><p>Changes you make will show up here.</p></div>';
+ const names:Record<ActivityFilter,string>={all:'matching',movement:'movement',setup:'setup or room',simulator:'simulator'};
+ return `<div class="panel activity-empty"><p>No ${names[filter]} activity in the retained history.</p></div>`;
+}
 function activityPanel(expandedOverride?:boolean) {
- const entries = state.activity || [];
+ const entries=state.activity||[];
  const activityRoute=expandedOverride===true;
- const visibleEntries=activityRoute?entries:entries.slice(0,5);
- const list = entries.length
-  ? `<ol class="activity-list">${visibleEntries.map(entry=>{
-   const occurredAt=entry.completed_at||entry.occurred_at;
-   const detail=entry.detail&&entry.kind!=='command'&&entry.kind!=='simulator_settings_changed'&&entry.kind!=='simulator_reset'?`<span class="subtle">${esc(entry.detail)}</span>`:'';
-   return `<li class="activity-item"><span class="activity-copy">${esc(activityMessage(entry))}${detail}</span>${renderRelativeTime(occurredAt,Date.now())}</li>`;
-  }).join('')}</ol>`
-  : '<div class="panel activity-empty"><p>Changes you make will show up here.</p></div>';
+ const filter=activityRoute?activityFilter:'all';
+ const filteredEntries=activityEntriesForFilter(entries,filter);
+ const visibleEntries=activityRoute?filteredEntries:filteredEntries.slice(0,5);
+ const list=visibleEntries.length?`<ol class="activity-list">${visibleEntries.map(activityEntryMarkup).join('')}</ol>`:activityEmptyMarkup(entries,filter);
  const expanded=expandedOverride??activityCollapsedByUser??document.documentElement.dataset.displayMode!=='mobile';
- return renderActivitySection({count:entries.length,expanded,listMarkup:list,heading:'Recent activity',viewAllHref:activityRoute?undefined:'#activity'});
+ return renderActivitySection({count:entries.length,expanded,listMarkup:list,heading:'Recent activity',viewAllHref:activityRoute?undefined:'#activity',filter:activityRoute?filter:undefined,filteredCount:filteredEntries.length});
 }
 function home() {
  const panelMode = document.documentElement.dataset.displayMode === 'panel';
@@ -908,6 +933,7 @@ function home() {
   cardsMarkup:panelMode?page.items.map(device=>card(device)).join(''):'', emptyMarkup:loadingError||empty, toolbarMarkup:mobileMode?'':batchControls,
   paginationMarkup:mobileMode||desktopOverview?'':renderLoadMore({shown:page.items.length,total:page.total,action:'more-managed',singular:'blind',plural:'blinds'}),
   headingActionsMarkup:state.managed.length&&!panelMode?renderLinkButton({label:'Manage rooms',href:'#rooms',variant:'secondary'}):'',
+  statusSummaryMarkup:state.managed.length?(()=>{const ready=state.managed.filter(device=>device.availability==='ready').length;const attention=state.managed.length-ready;const attentionText=`${attention} ${attention===1?'blind needs':'blinds need'} attention`;return `<p class="availability-summary" role="status" aria-label="${ready} ready, ${attentionText}">${ready} ready · ${attentionText}</p>`;})():'',
   groupsMarkup,
  });
  const serviceMarkup=renderServiceSummary(scannerSummary());
@@ -1204,6 +1230,8 @@ function serviceSettingsDraftFromForm(form:HTMLFormElement):Record<string,string
   const entries=values.getAll(key);
   if(entries.length)draft[key]=String(entries.at(-1)||'');
  }
+ const inactiveRetention=form.querySelector<HTMLInputElement>('#setting-history_retention:disabled');
+ if(inactiveRetention)draft.history_retention=inactiveRetention.value;
  return draft;
 }
 function persistServiceSettingsDraft(draft:Record<string,string>|null):void {
@@ -1216,6 +1244,7 @@ function updateServiceSettingsDraftStatus(form:HTMLFormElement):void {
  serviceSettingsDraft=serviceSettingsDraftFromForm(form);
  serviceSettingsSaveStatus=null;
  persistServiceSettingsDraft(serviceSettingsDraft);
+ syncHistoryRetentionAvailability(form);
  const changed=serviceSettingsHasChanges(serviceSettingsDraft,serverSettings);
  const invalid=!form.checkValidity()||serviceSettingsDraftIsInvalid(serviceSettingsDraft,serverSettings);
  const save=form.querySelector<HTMLButtonElement>('[data-service-save]');
@@ -1224,6 +1253,18 @@ function updateServiceSettingsDraftStatus(form:HTMLFormElement):void {
  if(discard)discard.disabled=!changed;
  const status=form.querySelector<HTMLElement>('.settings-draft-status');
  if(status)status.textContent=changed?'Unsaved changes':invalid?'Enter values within the allowed ranges.':'';
+}
+function syncHistoryRetentionAvailability(form:HTMLFormElement):void {
+ const history=form.querySelector<HTMLInputElement>('#setting-history_api_enabled');
+ const retention=form.querySelector<HTMLInputElement>('#setting-history_retention');
+ const row=form.querySelector<HTMLElement>('[data-setting="history_retention"]');
+ const help=form.querySelector<HTMLElement>('[data-history-retention-help]');
+ if(!history||!retention||!row||!help)return;
+ const inactive=!history.checked;
+ retention.disabled=inactive;
+ row.classList.toggle('settings-row--inactive',inactive);
+ row.toggleAttribute('data-inactive',inactive);
+ help.textContent=inactive?help.dataset.helpInactive||help.textContent:help.dataset.helpActive||help.textContent;
 }
 function syncSimulatorPicker(select:HTMLSelectElement):void {
  const simulator=state.simulators?.find(item=>item.id===select.value);
@@ -2404,6 +2445,7 @@ const clickActionHandlers: Record<string, ClickActionHandler> = {
  'batch-action-cancel':()=>{confirmingBatchAction=null;render();return true;},
  position:(_argument,id,deviceId)=>handlePositionClick(deviceId,id),
  'activity-toggle':()=>{const expanded=activityCollapsedByUser??document.documentElement.dataset.displayMode!=='mobile';activityCollapsedByUser=!expanded;render();return true;},
+ 'activity-filter':argument=>{if(argument==='all'||argument==='movement'||argument==='setup'||argument==='simulator'){activityFilter=argument;render();}return true;},
  'more-managed':()=>{visibleManagedCount+=UI_PAGE_SIZE;render();return true;},
  'more-nearby':()=>{visibleNearbyCount+=UI_PAGE_SIZE;render();return true;},
  'enrollment-confirmation-dismiss':()=>{recentEnrollmentConfirmation=null;render();return true;},
@@ -2999,6 +3041,69 @@ async function restartService():Promise<void> {
  }catch(error){snackbarQueue.push({message:`Restart failed: ${errorMessage(error)}`,tone:'error'});}
 }
 
+type DelegatedChangeHandler=(target:EventTarget|null)=>boolean;
+
+function handleChangedSimulator(target:EventTarget|null):boolean {
+ const control=closestHtmlElement(target,'[data-simulator-picker]');
+ if(!(control instanceof HTMLSelectElement))return false;
+ syncSimulatorPicker(control);
+ return true;
+}
+
+function handleChangedServiceDraft(target:EventTarget|null):boolean {
+ const control=closestHtmlElement(target,'[data-service-draft]');
+ const form=control?.closest<HTMLFormElement>('[data-service-settings]');
+ if(!form)return false;
+ updateServiceSettingsDraftStatus(form);
+ return true;
+}
+
+function handleChangedLanDriver(target:EventTarget|null):boolean {
+ const control=closestHtmlElement(target,'[data-lan-driver]');
+ if(!(control instanceof HTMLSelectElement))return false;
+ const form=control.closest<HTMLFormElement>('[data-enroll-lan]');
+ if(form)syncLanComponentField(form);
+ return true;
+}
+
+function handleChangedMobilePicker(target:EventTarget|null):boolean {
+ const blind=closestHtmlElement(target,'[data-mobile-blind-picker]');
+ if(blind instanceof HTMLSelectElement){selectedMobileBlindId=blind.value;render();return true;}
+ const room=closestHtmlElement(target,'[data-mobile-room-picker]');
+ if(room instanceof HTMLSelectElement){selectedMobileRoomName=room.value;render();return true;}
+ return false;
+}
+
+function handleChangedAppearance(target:EventTarget|null,applyDisplayMode:()=>boolean):boolean {
+ const display=closestHtmlElement(target,'[data-display-preference]');
+ if(display instanceof HTMLSelectElement){changeDisplayMode(display.value,applyDisplayMode,display.id);return true;}
+ const theme=closestHtmlElement(target,'[data-theme-preference]');
+ if(theme instanceof HTMLSelectElement){changeTheme(theme.value,theme.id);return true;}
+ return false;
+}
+
+function handleChangedRoomChoice(target:EventTarget|null):boolean {
+ const room=closestHtmlElement(target,'[data-room-choice]');
+ if(!(room instanceof HTMLSelectElement))return false;
+ const picker=room.closest('.room-picker');
+ const customField=picker?.querySelector<HTMLElement>('[data-room-custom-field]');
+ if(customField)customField.hidden=room.value!=='custom';
+ if(room.value==='custom')return true;
+ picker?.querySelector<HTMLInputElement>('[data-room-custom-input]')?.setAttribute('aria-invalid','false');
+ const error=picker?.querySelector<HTMLElement>('[data-room-error]');
+ if(error){error.textContent='';error.hidden=true;}
+ return true;
+}
+
+function handleChangedPosition(target:EventTarget|null):boolean {
+ const control=closestHtmlElement(target,'[data-position-input]');
+ if(!(control instanceof HTMLInputElement))return false;
+ const id=control.dataset.positionInput||'';
+ if(!positionInteraction)beginPositionInteraction(id,Number(control.value));
+ commitPosition(id,Number(control.value));
+ return true;
+}
+
 if(app){
  const actionRoot=document.querySelector<HTMLElement>('.app-shell');
  if(actionRoot){
@@ -3191,56 +3296,18 @@ if(app){
   if(!positionInteraction){const device=state.managed.find(item=>item.enrollment.id===id);const closed=device?.position?.target_closed_percent??device?.position?.current_closed_percent;beginPositionInteraction(id,typeof closed==='number'?openPercentFromClosedPercent(closed):Number(range.value));}
   previewPosition(id,Number(range.value));
  });
- app.addEventListener('change',(event:Event)=>{
-  if(handlePortableConfigSourceChange(event.target))return;
-  const simulatorPicker=closestHtmlElement(event.target,'[data-simulator-picker]');
-  if(simulatorPicker instanceof HTMLSelectElement){syncSimulatorPicker(simulatorPicker);return;}
-  const serviceDraftInput=closestHtmlElement(event.target,'[data-service-draft]');
-  const serviceForm=serviceDraftInput?.closest<HTMLFormElement>('[data-service-settings]');
-  if(serviceForm){updateServiceSettingsDraftStatus(serviceForm);return;}
-  const lanDriver=closestHtmlElement(event.target,'[data-lan-driver]');
-  if(lanDriver instanceof HTMLSelectElement){
-   const form=lanDriver.closest<HTMLFormElement>('[data-enroll-lan]');
-   if(form)syncLanComponentField(form);
-   return;
-  }
-  const mobileBlindPicker=closestHtmlElement(event.target,'[data-mobile-blind-picker]');
-  if(mobileBlindPicker instanceof HTMLSelectElement){
-   selectedMobileBlindId=mobileBlindPicker.value;
-   render();
-   return;
-  }
-  const mobileRoomPicker=closestHtmlElement(event.target,'[data-mobile-room-picker]');
-  if(mobileRoomPicker instanceof HTMLSelectElement){
-   selectedMobileRoomName=mobileRoomPicker.value;
-   render();
-   return;
-  }
-  const displayPreferenceControl=closestHtmlElement(event.target,'[data-display-preference]');
-  if(displayPreferenceControl instanceof HTMLSelectElement){
-   changeDisplayMode(displayPreferenceControl.value,applyDisplayMode,displayPreferenceControl.id);
-   return;
-  }
-  const themePreferenceControl=closestHtmlElement(event.target,'[data-theme-preference]');
-  if(themePreferenceControl instanceof HTMLSelectElement){
-   changeTheme(themePreferenceControl.value,themePreferenceControl.id);
-   return;
-  }
-  const roomChoice=closestHtmlElement(event.target,'[data-room-choice]');
-  if(roomChoice instanceof HTMLSelectElement){
-   const picker=roomChoice.closest('.room-picker');
-   const customField=picker?.querySelector<HTMLElement>('[data-room-custom-field]');
-   if(customField)customField.hidden=roomChoice.value!=='custom';
-   if(roomChoice.value!=='custom'){
-    const input=picker?.querySelector<HTMLInputElement>('[data-room-custom-input]');
-    input?.setAttribute('aria-invalid','false');
-    const error=picker?.querySelector<HTMLElement>('[data-room-error]');
-    if(error){error.textContent='';error.hidden=true;}
-   }
-   return;
-  }
-  const range=closestHtmlElement(event.target,'[data-position-input]');
-  if(range instanceof HTMLInputElement){const id=range.dataset.positionInput||'';if(!positionInteraction)beginPositionInteraction(id,Number(range.value));commitPosition(id,Number(range.value));}
+ const changeHandlers:DelegatedChangeHandler[]=[
+  target=>handlePortableConfigSourceChange(target),
+  handleChangedSimulator,
+  handleChangedServiceDraft,
+  handleChangedLanDriver,
+  handleChangedMobilePicker,
+  target=>handleChangedAppearance(target,applyDisplayMode),
+  handleChangedRoomChoice,
+  handleChangedPosition,
+ ];
+ actionRoot.addEventListener('change',(event:Event)=>{
+  for(const handle of changeHandlers)if(handle(event.target))return;
  });
  actionRoot.addEventListener('toggle',(event:Event)=>{
   const popover=event.target;

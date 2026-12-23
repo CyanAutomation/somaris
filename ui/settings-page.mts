@@ -167,21 +167,38 @@ function renderServiceSettingsRow({key,label,setting,kind,draft,authenticated,de
 }):string {
  const editable=authenticated&&!demoMode&&!setting.locked;
  const value=draft?.[key]??setting.value;
+ const historyEnabled=valueAsBoolean(draft?.history_api_enabled??historyEnabledValue);
+ const retentionInactive=key==='history_retention'&&!historyEnabled;
  const labelId=`setting-label-${key}`;
  const helpId=`setting-help-${key}`;
  const helpText=settingHelpText(key,setting.constraints,draft?.history_api_enabled??historyEnabledValue);
  const control=editable
-  ?renderSettingControl(key,kind,value,labelId,helpId)
-  :`<span class="setting-value" aria-labelledby="${labelId}" aria-describedby="${helpId}">${escapeHtml(settingDisplayValue(setting))}</span>`;
+  ?renderSettingControl(key,kind,value,labelId,helpId,serviceSettingUnit(key),retentionInactive)
+  :`<span class="setting-value" aria-labelledby="${labelId}" aria-describedby="${helpId}">${escapeHtml(settingDisplayValue(setting,key))}</span>`;
  const lock=setting.locked||setting.source==='env'?'<span class="setting-lock"><span aria-hidden="true">🔒</span> Managed by deployment</span>':'';
  const className=editable?' settings-row--editable':'';
  const lockedAttribute=setting.locked?' data-locked="true"':'';
- return `<div class="settings-row${className}" data-setting="${key}"${lockedAttribute}><div><div class="settings-row__heading" id="${labelId}"><strong>${escapeHtml(label)}</strong>${lock}</div>${control}<p class="setting-help" id="${helpId}">${escapeHtml(helpText)}</p>${renderSettingSourceDetails(key,setting)}</div></div>`;
+ const inactiveAttribute=retentionInactive?' data-inactive="true"':'';
+ const helpMarkup=key==='history_retention'?`<p class="setting-help" id="${helpId}" data-history-retention-help data-help-active="${escapeHtml(humanReadableSettingLimit(key,setting.constraints))}" data-help-inactive="${escapeHtml(helpText)}">${escapeHtml(helpText)}</p>`:`<p class="setting-help" id="${helpId}">${escapeHtml(helpText)}</p>`;
+ return `<div class="settings-row${className}${retentionInactive?' settings-row--inactive':''}" data-setting="${key}"${lockedAttribute}${inactiveAttribute}><div><div class="settings-row__heading" id="${labelId}"><strong>${escapeHtml(label)}</strong>${lock}</div>${control}${helpMarkup}${renderSettingSourceDetails(key,setting)}</div></div>`;
 }
 
-function settingDisplayValue(setting:ServiceSetting):string {
+function valueAsBoolean(value:unknown):boolean{return value===true||value==='true';}
+function serviceSettingUnit(key:ServiceSettingKey):string {
+ const units:Partial<Record<ServiceSettingKey,string>>={history_retention:'samples',queue_max_outstanding:'commands',queue_max_queued_per_device:'commands',adapter_concurrency:'operations',adapter_scan_window_ms:'ms',queue_wait_timeout_seconds:'seconds'};
+ return units[key]||'';
+}
+function settingDisplayValue(setting:ServiceSetting,key:ServiceSettingKey):string {
  const value=setting.value;
- return Array.isArray(value)?value.join(', ')||'None':typeof value==='boolean'?value?'On':'Off':String(value);
+ if(Array.isArray(value))return value.join(', ')||'None';
+ if(typeof value==='boolean')return value?'On':'Off';
+ const unit=serviceSettingUnit(key);
+ return `${typeof value==='number'?new Intl.NumberFormat('en-US').format(value):String(value)}${unit?` ${unitForValue(unit,Number(value))}`:''}`;
+}
+
+function unitForValue(unit:string,value:number):string {
+ if(value!==1)return unit;
+ return ({samples:'sample',commands:'command',operations:'operation',seconds:'second'} as Record<string,string>)[unit]||unit;
 }
 
 function renderSettingSourceDetails(key:ServiceSettingKey,setting:ServiceSetting):string {
@@ -336,9 +353,10 @@ function renderDeveloper({demoMode,simulators,serverSettings}: {demoMode:boolean
  return renderSimulatorControls(simulators);
 }
 
-function renderSettingControl(key: string,kind: string,value: unknown,labelId:string,helpId:string):string {
+function renderSettingControl(key: string,kind: string,value: unknown,labelId:string,helpId:string,unit='',disabled=false):string {
   const id=`setting-${key}`;
-  const accessible=`aria-labelledby="${labelId}" aria-describedby="${helpId}"`;
+  const unitId=`setting-unit-${key}`;
+  const accessible=`aria-labelledby="${labelId}" aria-describedby="${helpId}${unit?` ${unitId}`:''}"`;
   if(kind==='boolean'){
     const selected=value===true||value==='true';
     return `<label class="settings-toggle" for="${id}"><input type="hidden" name="${key}" value="false"><input id="${id}" name="${key}" type="checkbox" value="true" ${accessible} data-service-draft${selected?' checked':''}><span class="visually-hidden">Toggle setting</span></label>`;
@@ -355,7 +373,9 @@ function renderSettingControl(key: string,kind: string,value: unknown,labelId:st
   const ranges:Record<string,[number,number,number]>={history_retention:[100,500000,1],queue_max_outstanding:[1,1000,1],queue_max_queued_per_device:[1,1000,1],adapter_concurrency:[1,64,1],adapter_scan_window_ms:[100,10000,1],queue_wait_timeout_seconds:[1,86400,1]};
   const [min,max,step]=ranges[key]||[1,1000,1];
   const text=typeof value==='string'?value:String(Number(value));
-  return `<label class="field" for="${id}"><span class="visually-hidden">${escapeHtml(key.replaceAll('_',' '))}</span><input id="${id}" name="${key}" type="number" min="${min}" max="${max}" step="${step}" value="${escapeHtml(text)}" required ${accessible} data-service-draft></label>`;
+  const input=`<input id="${id}" name="${key}" type="number" min="${min}" max="${max}" step="${step}" value="${escapeHtml(text)}" required ${accessible} data-service-draft${disabled?' disabled':''}>`;
+  const control=unit?`<span class="field-number-unit">${input}<span id="${unitId}" class="field-number-unit__suffix">${escapeHtml(unit)}</span></span>`:input;
+  return `<label class="field" for="${id}"><span class="visually-hidden">${escapeHtml(key.replaceAll('_',' '))}</span>${control}</label>`;
 }
 
 function humanReadableSettingLimit(key:string,constraints:readonly string[]):string {
