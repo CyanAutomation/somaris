@@ -33,3 +33,18 @@ test('batch preview excludes unsupported and already queued movement actions',()
  assert.deepEqual(preview.expectedReadyIds,['ready']);
  assert.deepEqual(preview.excluded.map(item=>[item.id,item.reason]),[['busy','busy'],['unsupported','unsupported_action']]);
 });
+
+test('batch preview excludes uncertain delivery and redundant actions only from fresh position',()=>{
+ const devices=[
+  device('uncertain',{gatt_readiness:{status:'outcome_unknown'}}),
+  device('already-open',{position:{current_closed_percent:0},position_freshness:'fresh'}),
+  device('possibly-open',{position:{current_closed_percent:0},position_freshness:'stale'}),
+  device('ready'),
+ ];
+ const open=buildBatchScopePreview({action:'open',devices});
+ const close=buildBatchScopePreview({action:'close',devices});
+ assert.deepEqual(open.expectedReadyIds,['possibly-open','ready']);
+ assert.deepEqual(open.excluded.map(item=>[item.id,item.reason]),[['already-open','already_open'],['uncertain','outcome_uncertain']]);
+ assert.deepEqual(close.expectedReadyIds,['already-open','possibly-open','ready']);
+ assert.deepEqual(close.excluded.map(item=>[item.id,item.reason]),[['uncertain','outcome_uncertain']]);
+});

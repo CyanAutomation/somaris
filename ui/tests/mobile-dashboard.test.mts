@@ -90,7 +90,7 @@ test('WebKit: short-phone bulk Close still requires an explicit confirmation', a
     if(request.method()==='POST'&&new URL(request.url()).pathname==='/api/control/v1/batches')commandRequests.push(request.url());
   });
   try {
-    await page.getByRole('button',{name:'Close all blinds',exact:true}).tap();
+    await page.getByRole('button',{name:/Close all blinds/}).tap();
     const confirmation = page.getByRole('group',{name:'Close all blinds?',exact:true});
     await confirmation.waitFor({state:'visible'});
     const cancel = confirmation.getByRole('button',{name:'Cancel',exact:true});

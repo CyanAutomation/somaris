@@ -32,6 +32,14 @@ test('Stop is unavailable only when Somaris or the device cannot accept controls
  assert.equal(blindActionAllowed(createBlindControlPolicy({...ready,deviceAvailable:false}), 'stop'),false);
 });
 
+test('uncertain command status takes priority over availability while Stop keeps its availability reason',()=>{
+ const policy=createBlindControlPolicy({...ready,deviceAvailable:false,availabilityReason:'The last Bluetooth observation is stale.',uncertain:true});
+ assert.equal(policy.canMove,false);
+ assert.equal(policy.canStop,false);
+ assert.match(policy.movementReason,/outcome is uncertain/i);
+ assert.match(policy.stopReason,/last Bluetooth observation is stale/i);
+});
+
 test('command gate applies capability and calibration rules without blocking Stop',()=>{
  const policy=createBlindControlPolicy(ready);
  assert.equal(blindCommandAllowed(policy,'set_position',false,false),false);

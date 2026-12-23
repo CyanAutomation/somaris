@@ -101,7 +101,7 @@ test('settings sections deep-link, update navigation state, and support browser 
 test('system health reports synthetic adapter problems and network caveats without claiming everything works',async()=>{
  const page=await openSettings();
  try{
-  assert.match(await page.locator('.settings-health-card').innerText(),/Needs attention/);
+  assert.match(await page.locator('.settings-health-card').innerText(),/Service setup problem/);
   assert.match(await page.locator('.settings-setup-checks').innerText(),/No BlueZ adapter is available/);
   assert.doesNotMatch(await page.locator('.settings-view').innerText(),/Everything is working/);
   assert.match(await page.locator('.settings-network-note').innerText(),/does not authenticate requests to the physical blind-control API/);
@@ -111,6 +111,38 @@ test('system health reports synthetic adapter problems and network caveats witho
   await page.getByRole('button',{name:'Refresh checks'}).click();
   await refreshedChecks;
   assert.ok(setupChecksRequests.length>before,'Refresh checks reloads the service setup checks');
+ }finally{await page.close();}
+});
+
+test('entering Health refreshes setup checks and recovers after a failed request',async()=>{
+ let setupCheckRequests=0;
+ let finishFirstCheck!:()=>void;
+ const firstCheck=new Promise<void>(resolve=>{finishFirstCheck=resolve;});
+ const healthy={checks:[
+  {key:'dbus',label:'D-Bus system socket',status:'ok',message:'Socket path exists.'},
+  {key:'bluetooth',label:'BlueZ adapter',status:'ok',message:'Adapter available.'},
+  {key:'data_directory',label:'Persistent data directory',status:'ok',message:'Writable.'},
+  {key:'network_scope',label:'Network access',status:'local_only',message:'Loopback bind configured.'},
+ ]};
+ const page=await openSettings(1280,900,'Desktop Chrome','service',async route=>{
+  const request=route.request();
+  if(request.method()==='GET'&&new URL(request.url()).pathname==='/api/control/v1/setup-checks'){
+   setupCheckRequests++;
+   if(setupCheckRequests===1){await route.fulfill({status:503,json:{error:{message:'synthetic setup-check failure'}}});finishFirstCheck();return true;}
+   await route.fulfill({json:{data:healthy}});return true;
+  }
+  return fixtureApi(route);
+ });
+ try{
+  await firstCheck;
+  await page.locator('#setting-history_retention').waitFor();
+  assert.equal(setupCheckRequests,1);
+  await page.locator('.settings-section-nav a[href="#settings/health"]').click();
+  await page.waitForURL('**/#settings/health');
+  await page.getByText(/local-only bind configured/i).waitFor();
+  assert.ok(setupCheckRequests>=2,'Health entry retries setup checks after the earlier request failed');
+  assert.match(await page.locator('.settings-health-card').innerText(),/Local-only bind configured/);
+  assert.doesNotMatch(await page.locator('.settings-health-card').innerText(),/unavailable|failed/i);
  }finally{await page.close();}
 });
 

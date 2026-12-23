@@ -4,12 +4,12 @@ export function blindControlReasonId(deviceId) {
 export function createBlindControlPolicy(input) {
     const canStop = input.serviceAvailable && input.deviceAvailable;
     const stopReason = unavailableReason(input);
-    const movementReason = stopReason || movementRestriction(input);
     const redundantAction = input.currentPositionFresh && input.currentClosedPercent === 0
         ? 'open'
         : input.currentPositionFresh && input.currentClosedPercent === 100
             ? 'close'
             : null;
+    const movementReason = input.uncertain ? movementRestriction(input) : stopReason || movementRestriction(input);
     return { canMove: canStop && !movementReason, canStop, movementReason, stopReason, redundantAction };
 }
 function unavailableReason(input) {

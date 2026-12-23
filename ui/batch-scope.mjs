@@ -5,6 +5,7 @@ function exclusionReason(device, action, now) {
         readinessRestriction(device),
         calibrationRestriction(device),
         cooldownRestriction(device, now),
+        redundantActionRestriction(device, action),
     ];
     return restrictions.find(Boolean) || '';
 }
@@ -15,7 +16,10 @@ function actionRestriction(device, action) {
     return device.capabilities?.[action] === false ? 'unsupported_action' : '';
 }
 function readinessRestriction(device) {
-    return device.gatt_readiness?.status === 'queued' || device.gatt_readiness?.status === 'connecting' ? 'busy' : '';
+    const status = device.gatt_readiness?.status;
+    if (status === 'outcome_unknown' || status === 'write_failed')
+        return 'outcome_uncertain';
+    return status === 'queued' || status === 'connecting' ? 'busy' : '';
 }
 function calibrationRestriction(device) {
     return device.calibration_mode_active === true ? 'calibration_active' : '';
@@ -23,6 +27,16 @@ function calibrationRestriction(device) {
 function cooldownRestriction(device, now) {
     const cooldownUntil = Date.parse(device.gatt_readiness?.cooldown_until || '');
     return Number.isFinite(cooldownUntil) && cooldownUntil > now ? 'cooldown' : '';
+}
+function redundantActionRestriction(device, action) {
+    if (device.position_freshness !== 'fresh')
+        return '';
+    const current = device.position?.current_closed_percent;
+    if (action === 'open' && current === 0)
+        return 'already_open';
+    if (action === 'close' && current === 100)
+        return 'already_closed';
+    return '';
 }
 export function buildBatchScopePreview({ action, devices, roomId, roomName, now = Date.now() }) {
     const members = [...devices].sort((left, right) => left.enrollment.id.localeCompare(right.enrollment.id));

@@ -44,6 +44,7 @@ import {
   renderRoomManagementCard,
   renderMobileTabs,
   renderBatchControls,
+  renderRoomBatchControls,
   renderBatchScopeConfirmation,
   renderBatchFeedback,
   renderSnackbar,
@@ -117,6 +118,9 @@ test('stale position stays visibly labelled as a last report with its observatio
  assert.match(stale.querySelector('.blind-state__label')?.textContent||'',/Last reported · Partially open/);
  assert.equal(stale.querySelector('.blind-state__percent')?.textContent,'75% open');
  assert.match(stale.querySelector('.blind-state__freshness')?.textContent||'',/8 min ago/);
+ const staleMotion=parseMarkup(renderBlindStatus({positionPercent:25,movementStatus:'opening',positionFreshness:'stale',positionObservedAt:'2026-12-23T11:52:00Z',now}));
+ assert.match(staleMotion.querySelector('.blind-state__label')?.textContent||'',/Last reported · Opening/);
+ assert.equal(staleMotion.querySelector('[role="progressbar"]'),null);
  const fresh=renderBlindStatus({positionPercent:25,movementStatus:'at_target',positionFreshness:'fresh'});
  assert.doesNotMatch(fresh,/Last reported/);
 });
@@ -858,10 +862,10 @@ test('all-blinds batch controls are reusable, accessible, and disabled while una
   const controls = renderBatchControls({blindCount:3, eligibleCount:2});
   assert.match(controls, /aria-label="All blinds controls"/);
   assert.match(controls, /data-action="batch:open"/);
-  assert.match(controls, /aria-label="Open all blinds"/);
+  assert.match(controls, /aria-label="Open all blinds · 2 ready"/);
   assert.match(controls, /data-action="batch:close"/);
-  assert.match(controls, /aria-label="Close all blinds"/);
-  assert.match(controls, /2 available blinds in sequence/);
+  assert.match(controls, /aria-label="Close all blinds · 2 ready"/);
+  assert.match(controls, /Open: 2 ready · Close: 2 ready/);
 
   const unavailable = renderBatchControls({blindCount:3, eligibleCount:0});
   assert.match(unavailable, /data-action="batch:open"[^>]*disabled/);
@@ -873,10 +877,10 @@ test('all-blinds batch controls are reusable, accessible, and disabled while una
   assert.equal(panelControls.querySelectorAll('.all-blinds-actions .panel-target').length, 2);
   assert.deepEqual([...panelControls.querySelectorAll('.all-blinds-actions button')].map(button => button.textContent), ['', '']);
   assert.deepEqual([...panelControls.querySelectorAll('.all-blinds-actions button')].map(button => button.getAttribute('title')),
-    ['Open all blinds', 'Close all blinds']);
+    ['Open all blinds · 2 ready', 'Close all blinds · 2 ready']);
   const regularControls = parseMarkup(renderBatchControls({blindCount:3, eligibleCount:2}));
   assert.deepEqual([...regularControls.querySelectorAll('.all-blinds-actions button')].map(button => button.textContent), ['Open all', 'Close all']);
-  assert.match(renderBatchControls({blindCount:1, eligibleCount:1}), /the available blind/);
+  assert.match(renderBatchControls({blindCount:1, eligibleCount:1}), /Open: 1 ready · Close: 1 ready/);
 
   const panelList = renderDeviceList({count:3, panelMode:true, toolbarMarkup:controls, cardsMarkup:'<article>Blind</article>'});
   const regularList = renderDeviceList({count:3, panelMode:false, toolbarMarkup:controls, cardsMarkup:'<article>Blind</article>'});
@@ -884,6 +888,26 @@ test('all-blinds batch controls are reusable, accessible, and disabled while una
     assert.ok(list.indexOf('data-action="batch:open"') < list.indexOf('<article>Blind</article>'));
     assert.match(list, /data-action="batch:close"/);
   }
+});
+
+test('all-blinds controls report and enable each action from its own ready count',()=>{
+ const controls=parseMarkup(renderBatchControls({blindCount:2,openReadyCount:1,closeReadyCount:2} as never));
+ assert.match(controls.querySelector('.all-blinds-copy')?.textContent||'',/Open: 1 ready.*Close: 2 ready/i);
+ assert.equal(controls.querySelector('[data-action="batch:open"]')?.hasAttribute('disabled'),false);
+ assert.equal(controls.querySelector('[data-action="batch:close"]')?.hasAttribute('disabled'),false);
+ const noOpen=parseMarkup(renderBatchControls({blindCount:2,openReadyCount:0,closeReadyCount:2} as never));
+ assert.equal(noOpen.querySelector('[data-action="batch:open"]')?.hasAttribute('disabled'),true);
+ assert.equal(noOpen.querySelector('[data-action="batch:close"]')?.hasAttribute('disabled'),false);
+});
+
+test('room batch controls report and enable Open and Close from separate counts',()=>{
+ const controls=parseMarkup(renderRoomBatchControls({room:'Office',roomId:'room-1',memberCount:3,openReadyCount:1,closeReadyCount:2}));
+ assert.match(controls.querySelector('p')?.textContent||'',/Open: 1 ready · Close: 2 ready of 3 blinds/);
+ assert.equal(controls.querySelector('[data-action="room-batch:open:room-1"]')?.hasAttribute('disabled'),false);
+ assert.equal(controls.querySelector('[data-action="room-batch:close:room-1"]')?.hasAttribute('disabled'),false);
+ const noClose=parseMarkup(renderRoomBatchControls({room:'Office',roomId:'room-1',memberCount:3,openReadyCount:1,closeReadyCount:0}));
+ assert.equal(noClose.querySelector('[data-action="room-batch:open:room-1"]')?.hasAttribute('disabled'),false);
+ assert.equal(noClose.querySelector('[data-action="room-batch:close:room-1"]')?.hasAttribute('disabled'),true);
 });
 
 test('whole-home Open and Close both require confirmation before sending commands',()=>{
@@ -1051,8 +1075,8 @@ test('settings navigation renders one deep-linkable view and keeps demo settings
  const warning=parseMarkup(renderSettingsPage({...base,demoMode:false,view:'health',diagnostics:{demo_mode:false,scanner:{adapter_available:true}},setupChecks:{checks:[
   {key:'network_scope',label:'Network access',status:'local_only' as const,message:'Published on localhost'},
   {key:'dbus',label:'D-Bus socket',status:'attention' as const,message:'Missing socket'},
- ]},lastCheckedAt:new Date().toISOString()}));
- assert.match(warning.querySelector('.settings-health-card')?.textContent||'',/Needs attention/);
+ ]},lastCheckedAt:new Date().toISOString(),setupChecksCheckedAt:new Date().toISOString()}));
+ assert.match(warning.querySelector('.settings-health-card')?.textContent||'',/Service setup problem/);
  assert.match(warning.querySelector('.settings-section-nav a[aria-current="page"]')?.textContent||'',/Review needed/);
  assert.equal(warning.querySelector('.setup-checks article')?.getAttribute('data-check-status'),'attention');
  assert.match(warning.querySelector('.settings-network-note')?.textContent||'',/does not authenticate requests to the physical blind-control API/i);
@@ -1082,6 +1106,39 @@ test('health distinguishes unknown publishing configuration and independent chec
  assert.equal(page.querySelector('[data-freshness="service-status"]')?.getAttribute('datetime'),diagnosticsCheckedAt);
  assert.equal(page.querySelector('[data-freshness="setup-checks"]')?.getAttribute('datetime'),setupChecksCheckedAt);
  assert.match(page.querySelector('[data-check-status="unknown"]')?.textContent||'',/Not reported/);
+});
+
+test('health treats missing freshness as unverified, local-only as informational, and failed setup checks as bad',async()=>{
+ const {renderSettingsPage}=await import('../settings-page.mjs');
+ const base={
+  themePreference:'auto' as const,displayPreference:'desktop' as const,demoMode:false,
+  diagnostics:{demo_mode:false,scanner:{adapter_available:true}},simulators:null,managedCount:0,
+  serviceError:null,serverSettings:null,serverSettingsError:null,adminAuth:null,adminAuthError:null,
+  setupChecks:{checks:[
+   {key:'dbus',label:'D-Bus system socket',status:'ok' as const,message:'Socket path exists.'},
+   {key:'bluetooth',label:'BlueZ adapter',status:'ok' as const,message:'Adapter available.'},
+   {key:'data_directory',label:'Persistent data directory',status:'ok' as const,message:'Writable.'},
+   {key:'network_scope',label:'Network access',status:'local_only' as const,message:'Loopback bind configured.'},
+  ]},view:'health' as const,
+ };
+ const unknownTime=parseMarkup(renderSettingsPage({...base,diagnosticsCheckedAt:'not-a-time',setupChecksCheckedAt:null}));
+ assert.match(unknownTime.querySelector('.settings-health-card')?.textContent||'',/freshness unverified/i);
+ const loopback=parseMarkup(renderSettingsPage({...base,diagnosticsCheckedAt:new Date().toISOString(),setupChecksCheckedAt:new Date().toISOString()}));
+ assert.match(loopback.querySelector('.settings-health-card')?.textContent||'',/local-only bind configured/i);
+ assert.match(loopback.querySelector('.settings-health-card')?.className||'',/settings-health-card--good/);
+ assert.doesNotMatch(loopback.querySelector('.settings-section-nav a[href="#settings/health"]')?.textContent||'',/Review needed/);
+ const bad=parseMarkup(renderSettingsPage({...base,setupChecks:{checks:[
+  {key:'dbus',label:'D-Bus system socket',status:'attention',message:'Missing socket.'},
+  ...base.setupChecks.checks.slice(1),
+ ]},diagnosticsCheckedAt:new Date().toISOString(),setupChecksCheckedAt:new Date().toISOString()}));
+ assert.match(bad.querySelector('.settings-health-card')?.className||'',/settings-health-card--bad/);
+ assert.match(bad.querySelector('.settings-section-nav a[href="#settings/health"]')?.textContent||'',/Review needed/);
+ const networkRisk=parseMarkup(renderSettingsPage({...base,setupChecks:{checks:[
+  ...base.setupChecks.checks.slice(0,3),
+  {key:'network_scope',label:'Network access',status:'attention',message:'Non-loopback address configured.'},
+ ]},diagnosticsCheckedAt:new Date().toISOString(),setupChecksCheckedAt:new Date().toISOString()}));
+ assert.match(networkRisk.querySelector('.settings-health-card')?.textContent||'',/Network exposure needs review/);
+ assert.match(networkRisk.querySelector('.settings-health-card')?.className||'',/settings-health-card--warn/);
 });
 
 test('health does not report Bluetooth unavailable when hardware checks do not apply',async()=>{
@@ -1235,6 +1292,9 @@ test('batch confirmation leaves Cancel available when no targets are ready',()=>
  },'global'));
  assert.equal(root.querySelector('[data-action="batch-scope-confirm:global"]')?.hasAttribute('disabled'),true);
  assert.equal(root.querySelector('[data-action="batch-action-cancel"]')?.hasAttribute('disabled'),false);
+ const offline=parseMarkup(renderBatchScopeConfirmation({action:'close',targetIds:['blind-1'],expectedReadyIds:['blind-1'],readyTargets:[{id:'blind-1',label:'Hallway'}],excluded:[]},'global',true));
+ assert.equal(offline.querySelector('[data-action="batch-scope-confirm:global"]')?.hasAttribute('disabled'),true);
+ assert.equal(offline.querySelector('[data-action="batch-action-cancel"]')?.hasAttribute('disabled'),false);
 });
 
 test('service health summary has a plain-language lead and demo-only details can be grouped',()=>{
