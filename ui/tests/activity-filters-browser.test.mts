@@ -119,3 +119,34 @@ test('dashboard header reports ready and attention counts on desktop, phone and 
   }finally{await page.close();}
  }
 });
+
+test('dashboard stays legible from one to six blinds across desktop phone and wall panel',async()=>{
+ const now=new Date().toISOString();
+ for(const count of [1,2,3,6]){
+  const managed=Array.from({length:count},(_,index)=>({
+   enrollment:{id:`count-${count}-${index}`,logical_id:`count-${count}-${index}`,room:index%2?'Office':'Bedroom',label:index===0?'Bedroom window with a long descriptive label':index===count-1?undefined:`Blind ${index+1}`,is_simulated:index%2===0},
+   availability:index===count-1?'stale':'ready',last_seen_at:now,
+   position:{current_closed_percent:25+index*5},position_freshness:index===count-1?'stale':'fresh',position_observed_at:now,
+   capabilities:{set_position:index%2===0},
+  }));
+  for(const view of [
+   {device:'Desktop Chrome',width:1280,height:900},
+   {device:'Pixel 7',width:360,height:800},
+   {device:'Desktop Chrome',width:480,height:480},
+  ]){
+   const page=await openDashboard(browser,view.device,view.width,view.height,async route=>{
+    if(route.request().method()==='GET'&&new URL(route.request().url()).pathname==='/api/control/v1/devices'){
+     await route.fulfill({json:{data:managed}});return true;
+    }
+    return false;
+   });
+   try{
+    page.setDefaultTimeout(5000);
+    await page.locator('[data-device-card]').first().waitFor();
+    assert.equal(await page.locator('.availability-summary').innerText(),`${count-1} ready · 1 blind needs attention`);
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,`${count} blinds fit ${view.width}px without horizontal overflow`);
+    assert.match(await page.locator('[data-device-card]').first().innerText(),/Bedroom window with a long descriptive label/);
+   }finally{await page.close();}
+  }
+ }
+});
