@@ -255,7 +255,7 @@ export interface AdminAuthStatus {
 export interface SetupCheck {
   key: string;
   label: string;
-  status: 'ok' | 'attention' | 'not_applicable' | 'not_configured' | 'local_only';
+  status: 'ok' | 'attention' | 'not_applicable' | 'not_configured' | 'local_only' | 'unknown';
   message: string;
   fix?: string;
 }

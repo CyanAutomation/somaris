@@ -7517,22 +7517,27 @@ async fn get_setup_checks(State(state): State<AppState>) -> Response {
         let inner = state.inner.lock().await;
         (inner.scanner.adapter_available, inner.simulator_enabled)
     };
+    let hardware_checks_applicable = !state.demo_mode && state.ble_enabled;
     let writable = state
         .data_path
         .as_deref()
         .and_then(Path::parent)
         .is_some_and(directory_is_writable);
-    let host_ip = std::env::var("SOMARIS_HOST_IP").unwrap_or_else(|_| "127.0.0.1".into());
-    let host_is_loopback = host_ip
-        .parse::<std::net::IpAddr>()
-        .map(|ip| ip.is_loopback())
-        .unwrap_or(true);
+    let host_ip = std::env::var("SOMARIS_HOST_IP").ok();
     let checks = vec![
         SetupCheck {
             key: "dbus",
             label: "D-Bus system socket",
-            status: if dbus_present { "ok" } else { "attention" },
-            message: if dbus_present {
+            status: if !hardware_checks_applicable {
+                "not_applicable"
+            } else if dbus_present {
+                "ok"
+            } else {
+                "attention"
+            },
+            message: if !hardware_checks_applicable {
+                "Host Bluetooth integration is not enabled in this service mode.".into()
+            } else if dbus_present {
                 format!(
                     "Found {}. This confirms the path exists, but host D-Bus may still deny Somaris.",
                     dbus_socket.display()
@@ -7543,21 +7548,21 @@ async fn get_setup_checks(State(state): State<AppState>) -> Response {
                     dbus_socket.display()
                 )
             },
-            fix: (!dbus_present).then_some(
+            fix: (!dbus_present && hardware_checks_applicable).then_some(
                 "volumes:\n  - type: bind\n    source: ${SOMARIS_DBUS_DIR:-/run/dbus}\n    target: /run/dbus\n    read_only: true\n    bind:\n      create_host_path: false",
             ),
         },
         SetupCheck {
             key: "bluetooth",
             label: "BlueZ adapter",
-            status: if state.demo_mode || !state.ble_enabled {
+            status: if !hardware_checks_applicable {
                 "not_applicable"
             } else if adapter_available {
                 "ok"
             } else {
                 "attention"
             },
-            message: if state.demo_mode || !state.ble_enabled {
+            message: if !hardware_checks_applicable {
                 "Bluetooth is not used by this service mode.".into()
             } else if adapter_available {
                 "A Bluetooth adapter is available.".into()
@@ -7566,7 +7571,7 @@ async fn get_setup_checks(State(state): State<AppState>) -> Response {
             } else {
                 "Somaris cannot access a BlueZ adapter.".into()
             },
-            fix: (!state.demo_mode && state.ble_enabled && !adapter_available).then_some(
+            fix: (hardware_checks_applicable && !adapter_available).then_some(
                 concat!(
                     "Host checks: systemctl is-active dbus bluetooth; bluetoothctl list; rfkill ",
                     "list bluetooth.\nSocket: confirm /run/dbus/system_bus_socket is mounted.\n",
@@ -7598,23 +7603,40 @@ async fn get_setup_checks(State(state): State<AppState>) -> Response {
                 "For a local bind mount, grant UID 10001 write access to the mounted data directory, for example: `sudo chown 10001:10001 ./data`.",
             ),
         },
-        SetupCheck {
-            key: "network_scope",
-            label: "Network access",
-            status: if host_is_loopback {
-                "local_only"
-            } else {
-                "attention"
-            },
-            message: if host_is_loopback {
-                "The Compose port is published on localhost only. This is the safe default while control routes remain unauthenticated.".into()
-            } else {
-                format!("The Compose port is published on {host_ip}; control routes remain unauthenticated. Restrict access to a trusted network.")
-            },
-            fix: None,
-        },
+        network_scope_setup_check(host_ip.as_deref()),
     ];
     Json(envelope(SetupChecks { checks }, None)).into_response()
+}
+
+fn network_scope_setup_check(host_ip: Option<&str>) -> SetupCheck {
+    let parsed = host_ip.and_then(|value| value.parse::<IpAddr>().ok());
+    match parsed {
+        Some(ip) if ip.is_loopback() => SetupCheck {
+            key: "network_scope",
+            label: "Network access",
+            status: "local_only",
+            message: format!(
+                "Deployment configuration reports a loopback bind address ({ip}). This does not confirm client reachability."
+            ),
+            fix: None,
+        },
+        Some(ip) => SetupCheck {
+            key: "network_scope",
+            label: "Network access",
+            status: "attention",
+            message: format!(
+                "Deployment configuration reports a non-loopback bind address ({ip}). Control routes remain unauthenticated; restrict access to a trusted network. This does not confirm client reachability."
+            ),
+            fix: None,
+        },
+        None => SetupCheck {
+            key: "network_scope",
+            label: "Network access",
+            status: "unknown",
+            message: "The deployment did not report a published host address. Confirm port publishing and firewall settings; this check does not test client reachability.".into(),
+            fix: None,
+        },
+    }
 }
 
 fn directory_is_writable(directory: &Path) -> bool {
@@ -12282,11 +12304,59 @@ mod security_hardening_tests {
                 .iter()
                 .any(|check| { check["key"] == "data_directory" && check["status"] == "ok" })
         );
+        assert!(checks.iter().any(|check| {
+            check["key"] == "network_scope"
+                && check["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains("client reachability"))
+        }));
+    }
+
+    #[test]
+    fn network_scope_reports_unknown_or_configured_bind_without_claiming_reachability() {
+        let unknown = network_scope_setup_check(None);
+        assert_eq!(unknown.status, "unknown");
         assert!(
-            checks.iter().any(|check| {
-                check["key"] == "network_scope" && check["status"] == "local_only"
-            })
+            unknown
+                .message
+                .contains("does not test client reachability")
         );
+
+        let loopback = network_scope_setup_check(Some("127.0.0.1"));
+        assert_eq!(loopback.status, "local_only");
+        assert!(loopback.message.contains("loopback bind address"));
+        assert!(
+            loopback
+                .message
+                .contains("does not confirm client reachability")
+        );
+
+        let lan = network_scope_setup_check(Some("192.168.1.14"));
+        assert_eq!(lan.status, "attention");
+        assert!(lan.message.contains("non-loopback bind address"));
+        assert!(lan.message.contains("does not confirm client reachability"));
+    }
+
+    #[tokio::test]
+    async fn setup_checks_mark_host_bluetooth_checks_not_applicable_in_demo_mode() {
+        let app = router(AppState::demo());
+        let (status, _, body) = call_json(
+            &app,
+            axum::http::Method::GET,
+            "/api/control/v1/setup-checks",
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let checks = body["data"]["checks"].as_array().unwrap();
+        for key in ["dbus", "bluetooth"] {
+            assert!(
+                checks
+                    .iter()
+                    .any(|check| { check["key"] == key && check["status"] == "not_applicable" })
+            );
+        }
     }
 
     struct UnavailableDriver;

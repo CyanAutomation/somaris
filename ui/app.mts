@@ -1050,6 +1050,9 @@ let adminAuth: AdminAuthStatus | null = null;
 let adminAuthError: string | null = null;
 let setupChecks: SetupChecks | null = null;
 let diagnosticsCheckedAt:string|null=null;
+let diagnosticsCheckError:string|null=null;
+let setupChecksCheckedAt:string|null=null;
+let setupChecksError:string|null=null;
 const serviceSettingsDraftKey='somaris-service-settings-draft';
 const serviceSettingsDraftKeys=['simulator_enabled','allowed_origins','log_level','history_api_enabled','history_retention','queue_max_outstanding','queue_max_queued_per_device','adapter_concurrency','adapter_scan_window_ms','queue_wait_timeout_seconds'] as const;
 function readServiceSettingsDraft():Record<string,string>|null {
@@ -1279,10 +1282,19 @@ function loadServerSettings(force=false): Promise<void> {
   if(previousAuthenticated!==undefined&&previousAuthenticated!==(adminAuth?.authenticated===true)&&portableConfigImport.snapshot.previewReady){
    portableConfigImport.invalidatePreview('Administrator session changed. Sign in if needed, then preview this file again.');
   }
-  setupChecks=checksResult.status==='fulfilled'?checksResult.value:null;
-  if(state.diagnostics)diagnosticsCheckedAt=new Date().toISOString();
+  rememberSetupChecksResult(checksResult);
  })().finally(()=>{serverSettingsLoad=null;if(isSettingsRoute(page()))render();});
  return serverSettingsLoad;
+}
+function rememberSetupChecksResult(result:PromiseSettledResult<SetupChecks>):void {
+ if(result.status==='fulfilled'){
+  setupChecks=result.value;
+  setupChecksCheckedAt=new Date().toISOString();
+  setupChecksError=null;
+ }else setupChecksError=errorMessage(result.reason);
+}
+function healthFreshnessRenderProps(){
+ return {diagnosticsCheckedAt,diagnosticsCheckError,setupChecksCheckedAt,setupChecksError};
 }
 function render(): void {
  if(!app)return;
@@ -1364,7 +1376,7 @@ function render(): void {
    serviceSaveStatus:serviceSettingsSaveStatus,
    serviceSaving:serviceSettingsSaving,
    advancedExpanded:serviceSettingsAdvancedExpanded,
-   lastCheckedAt:diagnosticsCheckedAt,
+   ...healthFreshnessRenderProps(),
    ...portableConfigRenderProps(),
   }));
   return;
@@ -1430,7 +1442,7 @@ function render(): void {
      serviceSaveStatus:serviceSettingsSaveStatus,
      serviceSaving:serviceSettingsSaving,
      advancedExpanded:serviceSettingsAdvancedExpanded,
-     lastCheckedAt:diagnosticsCheckedAt,
+     ...healthFreshnessRenderProps(),
      ...portableConfigRenderProps(),
    }));
   void content.then(commit).catch(()=>commit('<div class="notice" role="alert">This page could not be loaded. Try opening it again.</div>'));
@@ -1451,9 +1463,16 @@ export function refreshService(target: RefreshTarget, request: ApiRequest, optio
  }
  const refreshPromise=(async()=>{
   try {
+   const diagnosticsRequest=request('/api/v1/diagnostics').then(value=>{
+    if(target===state){diagnosticsCheckedAt=new Date().toISOString();diagnosticsCheckError=null;}
+    return value;
+   },error=>{
+    if(target===state)diagnosticsCheckError=errorMessage(error);
+    throw error;
+   });
    const [managed, observations, diagnostics, simulators, activity, rooms] = await Promise.all([
     request('/api/control/v1/devices'), request('/api/v1/devices'),
-    request('/api/v1/diagnostics'), request('/api/dev/simulators').catch(() => null),
+    diagnosticsRequest, request('/api/dev/simulators').catch(() => null),
     request('/api/control/v1/audit-log'),
     request('/api/control/v1/rooms').catch(() => null),
    ]);
@@ -1466,7 +1485,6 @@ export function refreshService(target: RefreshTarget, request: ApiRequest, optio
     simulators:simulators as Simulator[] | null,
     activity:activity as ActivityEntry[],
    });
-   if(target===state)diagnosticsCheckedAt=new Date().toISOString();
    serviceRecovered(target);
    const released = releaseReconciledCommandLocks(target);
    if (released) notifyTarget(target,{message:'A fresh position is available. Verify it before trying again.',tone:'warning'});

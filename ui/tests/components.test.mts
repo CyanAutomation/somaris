@@ -984,6 +984,62 @@ test('settings navigation renders one deep-linkable view and keeps demo settings
  assert.match(warning.querySelector('.settings-network-note a')?.getAttribute('href')||'',/#api$/);
 });
 
+test('health distinguishes unknown publishing configuration and independent check freshness',async()=>{
+ const {renderSettingsPage}=await import('../settings-page.mjs');
+ const diagnosticsCheckedAt=new Date(Date.now()-2000).toISOString();
+ const setupChecksCheckedAt=new Date(Date.now()-1000).toISOString();
+ const page=parseMarkup(renderSettingsPage({
+  themePreference:'auto',displayPreference:'auto',demoMode:false,
+  diagnostics:{demo_mode:false,scanner:{adapter_available:true}},simulators:null,managedCount:0,
+  serviceError:null,serverSettings:null,serverSettingsError:null,adminAuth:null,adminAuthError:null,
+  setupChecks:{checks:[
+   {key:'dbus',label:'D-Bus system socket',status:'ok',message:'Socket path exists.'},
+   {key:'bluetooth',label:'BlueZ adapter',status:'ok',message:'Adapter available.'},
+   {key:'data_directory',label:'Persistent data directory',status:'ok',message:'Writable.'},
+   {key:'network_scope',label:'Network access',status:'unknown',message:'Published host address not reported.'},
+  ]} as never,
+  view:'health',
+  diagnosticsCheckedAt,
+  setupChecksCheckedAt,
+ } as Parameters<typeof renderSettingsPage>[0]));
+ const summary=page.querySelector('.settings-health-card')?.textContent||'';
+ assert.match(summary,/Publishing configuration unconfirmed/);
+ assert.equal(page.querySelector('[data-freshness="service-status"]')?.getAttribute('datetime'),diagnosticsCheckedAt);
+ assert.equal(page.querySelector('[data-freshness="setup-checks"]')?.getAttribute('datetime'),setupChecksCheckedAt);
+ assert.match(page.querySelector('[data-check-status="unknown"]')?.textContent||'',/Not reported/);
+});
+
+test('health does not report Bluetooth unavailable when hardware checks do not apply',async()=>{
+ const {renderSettingsPage}=await import('../settings-page.mjs');
+ const page=parseMarkup(renderSettingsPage({
+  themePreference:'auto',displayPreference:'auto',demoMode:false,
+  diagnostics:{demo_mode:false,scanner:{adapter_available:false}},simulators:null,managedCount:0,
+  serviceError:null,serverSettings:null,serverSettingsError:null,adminAuth:null,adminAuthError:null,
+  setupChecks:{checks:[
+   {key:'dbus',label:'D-Bus system socket',status:'not_applicable',message:'Bluetooth integration disabled.'},
+   {key:'bluetooth',label:'BlueZ adapter',status:'not_applicable',message:'Bluetooth integration disabled.'},
+   {key:'data_directory',label:'Persistent data directory',status:'ok',message:'Writable.'},
+   {key:'network_scope',label:'Network access',status:'local_only',message:'Loopback bind configured.'},
+  ]},
+  view:'health',
+ }));
+ assert.match(page.querySelector('.settings-bluetooth')?.textContent||'',/Bluetooth is not used in this service mode/);
+ assert.doesNotMatch(page.querySelector('.settings-bluetooth')?.textContent||'',/adapter is reported unavailable/i);
+});
+
+test('health distinguishes reported adapter absence from unknown hardware applicability',async()=>{
+ const {renderSettingsPage}=await import('../settings-page.mjs');
+ const page=parseMarkup(renderSettingsPage({
+  themePreference:'auto',displayPreference:'auto',demoMode:false,
+  diagnostics:{demo_mode:false,scanner:{adapter_available:false}},simulators:null,managedCount:0,
+  serviceError:null,serverSettings:null,serverSettingsError:null,adminAuth:null,adminAuthError:null,
+  setupChecks:null,view:'health',
+ }));
+ const status=page.querySelector('.settings-bluetooth')?.textContent||'';
+ assert.match(status,/A BlueZ adapter is not reported available/);
+ assert.match(status,/setup checks have not confirmed whether Bluetooth is applicable/i);
+});
+
 test('account, service, backup and maintenance remain separated while service settings stay guarded',async()=>{
  const {renderSettingsPage}=await import('../settings-page.mjs');
  const setting=<T,>(value:T,source:'env'|'file'|'default'='default',locked=false,requires_restart=false)=>({value,default:value,source,locked,requires_restart,constraints:[]});
