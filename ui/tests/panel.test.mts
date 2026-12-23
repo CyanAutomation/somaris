@@ -279,9 +279,9 @@ test('square desk panel keeps all blind cards and controls visible at 480px', as
           const rect = button.getBoundingClientRect();
           return {left:rect.left, right:rect.right, top:rect.top, bottom:rect.bottom, width:rect.width, height:rect.height};
         });
-      const topbarControls = [...document.querySelectorAll('.top-actions button')].filter(button => button.getClientRects().length > 0)
-        .map(button => {
-          const rect = button.getBoundingClientRect();
+      const topbarControls = [...document.querySelectorAll('.top-actions button, .top-actions select[data-theme-preference]')].filter(control => control.getClientRects().length > 0)
+        .map(control => {
+          const rect = control.getBoundingClientRect();
           return {left:rect.left, right:rect.right, top:rect.top, bottom:rect.bottom, width:rect.width, height:rect.height};
         });
       return {

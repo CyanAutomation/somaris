@@ -15,23 +15,23 @@ export function renderSettingsPage({ themePreference, displayPreference, demoMod
         label: 'Settings sections',
         className: 'settings-section-nav',
         activeHref: `#settings/${view}`,
-        items: sectionItems.map(item => ({
+        items: sectionItems.filter(item => item.view !== 'developer' || serverSettings?.values.simulator_enabled.value !== false).map(item => ({
             href: `#settings/${item.view}`,
             label: item.view === 'health' && health.tone === 'warn' ? 'System health · Review needed' : item.label,
             icon: item.view === 'health' && health.tone === 'warn' ? 'warning' : undefined,
         })),
     });
     const views = {
-        device: { title: 'This device', description: 'Choose how Somaris looks on this screen.', content: renderThemePreferenceControl(themePreference, displayPreference, false) },
-        service: { title: 'Service', description: 'Review effective service preferences and deployment locks.', content: renderServiceSettings({ settings: serverSettings, demoMode, adminAuth, serverSettingsError, draft: serviceDraft, hasChanges: serviceHasChanges, invalid: serviceFormInvalid, saveStatus: serviceSaveStatus, saving: serviceSaving, advancedExpanded }) },
-        health: { title: 'System health', description: 'Current service checks and network scope.', content: renderSystemHealth({ demoMode, diagnostics, serviceError, setupChecks, lastCheckedAt, summary: health }) },
-        backup: { title: 'Backup & restore', description: 'Move selected configuration between Somaris installations.', content: renderBackup({ demoMode, adminAuth, adminAuthError, portableConfigPreview, portableConfigPreviewReady, portableConfigFileName, portableConfigSourceUrl, portableConfigSourceMode, portableConfigError, portableConfigPreviewPending, portableConfigCanApply, portableConfigImporting, portableConfigState, portableConfigResult }) },
-        account: { title: 'Account', description: 'Manage administrator access for service settings.', content: renderAccount({ demoMode, adminAuth, adminAuthError }) },
-        maintenance: { title: 'Maintenance', description: 'Restore service defaults or request a supervised restart.', content: renderMaintenance({ demoMode, adminAuth, serverSettings }) },
-        developer: { title: 'Developer', description: 'Configure enabled self-hosted simulator instances.', content: renderDeveloper({ demoMode, simulators, serverSettings }) },
+        device: { title: 'This device', description: 'Choose a theme and display layout for this screen.', content: renderThemePreferenceControl(themePreference, displayPreference, false) },
+        service: { title: 'Service', description: 'Review effective settings. Deployment-managed values are read-only here.', content: renderServiceSettings({ settings: serverSettings, demoMode, adminAuth, serverSettingsError, draft: serviceDraft, hasChanges: serviceHasChanges, invalid: serviceFormInvalid, saveStatus: serviceSaveStatus, saving: serviceSaving, advancedExpanded }) },
+        health: { title: 'System health', description: 'Review recent service responses and host setup checks. Passing checks do not prove that a blind control path is reachable.', content: renderSystemHealth({ demoMode, diagnostics, serviceError, setupChecks, lastCheckedAt, summary: health }) },
+        backup: { title: 'Backup & restore', description: 'Export or preview portable settings and room names. Physical assignments are not included.', content: renderBackup({ demoMode, adminAuth, adminAuthError, portableConfigPreview, portableConfigPreviewReady, portableConfigFileName, portableConfigSourceUrl, portableConfigSourceMode, portableConfigError, portableConfigPreviewPending, portableConfigCanApply, portableConfigImporting, portableConfigState, portableConfigResult }) },
+        account: { title: 'Account', description: 'Set or update access to service settings.', content: renderAccount({ demoMode, adminAuth, adminAuthError }) },
+        maintenance: { title: 'Maintenance', description: 'Restore settings managed in Somaris or request a supervised restart.', content: renderMaintenance({ demoMode, adminAuth, serverSettings }) },
+        developer: { title: 'Developer', description: 'Use simulator controls when this service has simulated blinds enabled.', content: renderDeveloper({ demoMode, simulators, serverSettings }) },
     };
     const selected = views[view] ?? views.device;
-    return `${renderPageHeader({ title: 'Settings', description: 'Configure this device and the Somaris service.', backMarkup: renderBackButton() })}<div class="settings-layout">${sectionNavigation}<section class="settings-view" aria-labelledby="settings-view-heading"><h2 id="settings-view-heading" tabindex="-1" data-settings-heading>${escapeHtml(selected.title)}</h2><p class="settings-view__intro">${escapeHtml(selected.description)}</p>${selected.content}</section></div>`;
+    return `${renderPageHeader({ title: 'Settings', description: 'Device appearance and Somaris service controls.', backMarkup: renderBackButton() })}<div class="settings-layout">${sectionNavigation}<section class="settings-view" aria-labelledby="settings-view-heading"><h2 id="settings-view-heading" tabindex="-1" data-settings-heading>${escapeHtml(selected.title)}</h2><p class="settings-view__intro">${escapeHtml(selected.description)}</p>${selected.content}</section></div>`;
 }
 function renderServiceSettings({ settings, demoMode, adminAuth, serverSettingsError, draft, hasChanges, invalid, saveStatus, saving, advancedExpanded }) {
     if (serverSettingsError)
@@ -51,17 +51,9 @@ function renderServiceSettings({ settings, demoMode, adminAuth, serverSettingsEr
         ['queue_wait_timeout_seconds', 'Queue wait timeout', settings.values.queue_wait_timeout_seconds, 'number'],
     ];
     const authenticated = adminAuth?.authenticated === true;
-    const renderRow = ([key, label, setting, kind]) => {
-        const editable = authenticated && !demoMode && !setting.locked;
-        const value = draft?.[key] ?? setting.value;
-        const displayValue = Array.isArray(setting.value) ? setting.value.join(', ') || 'None' : typeof setting.value === 'boolean' ? setting.value ? 'On' : 'Off' : String(setting.value);
-        const control = editable ? renderSettingControl(key, label, kind, value) : `<span class="setting-value">${escapeHtml(displayValue)}</span>`;
-        const managed = setting.locked || setting.source === 'env';
-        const lock = managed ? '<span class="setting-lock"><span aria-hidden="true">🔒</span> Managed by deployment</span>' : '';
-        const source = setting.source === 'env' ? `Set by ${environmentVariableFor(key)}. Remove the environment override to manage it here.` : setting.source === 'file' ? 'Saved in the service settings file.' : 'Built-in default.';
-        const details = `<details class="setting-source"><summary>Source and limits</summary><p>${escapeHtml(source)}${setting.requires_restart ? ' A service restart is required after a change.' : ''}</p>${setting.constraints.length ? `<p>Accepted values: ${escapeHtml(setting.constraints.join(', '))}</p>` : ''}<code>${escapeHtml(key)}</code></details>`;
-        return `<div class="settings-row${editable ? ' settings-row--editable' : ''}" data-setting="${key}"${setting.locked ? ' data-locked="true"' : ''}><div><div class="settings-row__heading"><strong>${escapeHtml(label)}</strong>${lock}</div>${control}${details}</div></div>`;
-    };
+    const renderRow = ([key, label, setting, kind]) => renderServiceSettingsRow({
+        key, label, setting, kind, draft, authenticated, demoMode, historyEnabledValue: settings.values.history_api_enabled.value,
+    });
     const lockedCount = rows.filter(([, , setting]) => setting.locked || setting.source === 'env').length;
     const summary = lockedCount ? `${lockedCount} ${lockedCount === 1 ? 'setting is' : 'settings are'} managed by this deployment.` : 'All service settings are managed from this page.';
     const statusText = saveStatus || (hasChanges ? 'Unsaved changes' : '');
@@ -70,6 +62,30 @@ function renderServiceSettings({ settings, demoMode, adminAuth, serverSettingsEr
     const settingsRows = `<div class="settings-rows">${rows.slice(0, 5).map(renderRow).join('')}</div><details class="settings-advanced" data-settings-advanced${advancedExpanded ? ' open' : ''}><summary>Advanced settings</summary><div class="settings-rows">${rows.slice(5).map(renderRow).join('')}</div></details>`;
     const form = authenticated && !demoMode ? `<form data-service-settings>${settingsRows}<div class="settings-save-bar">${status}<div class="settings-actions"><button class="button" type="submit" data-service-save${!hasChanges || invalid || saving ? ' disabled' : ''}>${saving ? 'Saving…' : 'Save changes'}</button><button class="button secondary" type="button" data-action="settings-discard"${!hasChanges ? ' disabled' : ''}>Discard</button></div></div></form>` : `<div class="settings-rows">${settingsRows}</div>`;
     return `<section class="panel settings-service-config">${content}<p class="settings-lock-summary">${escapeHtml(summary)} <a href="#settings/maintenance">Maintenance actions</a> are separate.</p>${form}</section>`;
+}
+function renderServiceSettingsRow({ key, label, setting, kind, draft, authenticated, demoMode, historyEnabledValue }) {
+    const editable = authenticated && !demoMode && !setting.locked;
+    const value = draft?.[key] ?? setting.value;
+    const labelId = `setting-label-${key}`;
+    const helpId = `setting-help-${key}`;
+    const helpText = settingHelpText(key, setting.constraints, draft?.history_api_enabled ?? historyEnabledValue);
+    const control = editable
+        ? renderSettingControl(key, kind, value, labelId, helpId)
+        : `<span class="setting-value" aria-labelledby="${labelId}" aria-describedby="${helpId}">${escapeHtml(settingDisplayValue(setting))}</span>`;
+    const lock = setting.locked || setting.source === 'env' ? '<span class="setting-lock"><span aria-hidden="true">🔒</span> Managed by deployment</span>' : '';
+    const className = editable ? ' settings-row--editable' : '';
+    const lockedAttribute = setting.locked ? ' data-locked="true"' : '';
+    return `<div class="settings-row${className}" data-setting="${key}"${lockedAttribute}><div><div class="settings-row__heading" id="${labelId}"><strong>${escapeHtml(label)}</strong>${lock}</div>${control}<p class="setting-help" id="${helpId}">${escapeHtml(helpText)}</p>${renderSettingSourceDetails(key, setting)}</div></div>`;
+}
+function settingDisplayValue(setting) {
+    const value = setting.value;
+    return Array.isArray(value) ? value.join(', ') || 'None' : typeof value === 'boolean' ? value ? 'On' : 'Off' : String(value);
+}
+function renderSettingSourceDetails(key, setting) {
+    const source = setting.source === 'env' ? `Set by ${environmentVariableFor(key)}. Remove the environment override to manage it here.` : setting.source === 'file' ? 'Saved in the service settings file.' : 'Built-in default.';
+    const restart = setting.requires_restart ? ' A service restart is required after a change.' : '';
+    const constraints = setting.constraints.length ? `<p>Accepted values: ${escapeHtml(setting.constraints.join(', '))}</p>` : '';
+    return `<details class="setting-source"><summary>Configuration details</summary><p>${escapeHtml(source)}${restart}</p>${constraints}<code>${escapeHtml(key)}</code></details>`;
 }
 function healthSummary({ demoMode, diagnostics, serviceError, setupChecks, lastCheckedAt }) {
     const stale = !!lastCheckedAt && Date.now() - Date.parse(lastCheckedAt) > 60_000;
@@ -132,7 +148,7 @@ function renderMaintenance({ demoMode, adminAuth, serverSettings }) {
         return '<section class="panel"><p class="notice">Sign in as the Somaris administrator to use maintenance actions. <a href="#settings/account">Open Account</a>.</p></section>';
     const pending = serverSettings?.pending_restart || [];
     const restartStatus = pending.length ? `<p class="message warn">Restart pending for: ${escapeHtml(pending.join(', '))}.</p>` : '<p class="subtle">No restart-required setting changes are pending.</p>';
-    return `<section class="panel settings-maintenance"><article><h3>Restore service defaults</h3><p>Reset settings that Somaris manages in its settings file to built-in defaults. Deployment environment overrides remain in control and are not removed.</p>${renderButton({ label: 'Restore service defaults', action: 'settings-reset', variant: 'secondary' })}</article><article><h3>Restart service</h3><p>A restart request can disconnect the dashboard briefly. Somaris needs a restart policy or supervisor to come back online; an accepted request does not confirm recovery.</p>${restartStatus}${renderButton({ label: 'Restart service', action: 'service-restart' })}</article></section>`;
+    return `<section class="panel settings-maintenance"><article><h3>Restore service defaults</h3><p>Reset settings that Somaris manages in its settings file to built-in defaults. Deployment environment overrides remain in control and are not removed.</p>${renderButton({ label: 'Restore service defaults', action: 'settings-reset', variant: 'secondary' })}</article><article><h3>Restart service</h3><p>A restart request can disconnect the dashboard briefly. Somaris needs a restart policy or supervisor to come back online; an accepted request does not confirm recovery.</p>${restartStatus}${renderButton({ label: 'Restart service', action: 'service-restart', variant: pending.length ? 'primary' : 'secondary' })}</article></section>`;
 }
 function renderDeveloper({ demoMode, simulators, serverSettings }) {
     if (demoMode)
@@ -143,25 +159,48 @@ function renderDeveloper({ demoMode, simulators, serverSettings }) {
         return '<section class="panel"><p class="subtle">No simulator instances are available.</p></section>';
     return renderSimulatorControls(simulators);
 }
-function renderSettingControl(key, label, kind, value) {
+function renderSettingControl(key, kind, value, labelId, helpId) {
     const id = `setting-${key}`;
+    const accessible = `aria-labelledby="${labelId}" aria-describedby="${helpId}"`;
     if (kind === 'boolean') {
         const selected = value === true || value === 'true';
-        return `<label class="settings-toggle" for="${id}"><input type="hidden" name="${key}" value="false"><input id="${id}" name="${key}" type="checkbox" value="true" data-service-draft${selected ? ' checked' : ''}><span>${escapeHtml(label)}</span></label>`;
+        return `<label class="settings-toggle" for="${id}"><input type="hidden" name="${key}" value="false"><input id="${id}" name="${key}" type="checkbox" value="true" ${accessible} data-service-draft${selected ? ' checked' : ''}><span class="visually-hidden">Toggle setting</span></label>`;
     }
     if (kind === 'log_level') {
         const current = String(value);
-        return `<label class="field" for="${id}"><span>${escapeHtml(label)}</span><select id="${id}" name="${key}" data-service-draft>${['error', 'warn', 'info', 'debug'].map(level => `<option value="${level}"${current === level ? ' selected' : ''}>${level}</option>`).join('')}</select></label>`;
+        return `<label class="field" for="${id}"><span class="visually-hidden">Log level</span><select id="${id}" name="${key}" ${accessible} data-service-draft>${['error', 'warn', 'info', 'debug'].map(level => `<option value="${level}"${current === level ? ' selected' : ''}>${level}</option>`).join('')}</select></label>`;
     }
     if (kind === 'origins') {
         const origins = Array.isArray(value) ? value.join(', ') : '';
         const text = typeof value === 'string' ? value : origins;
-        return `<label class="field" for="${id}"><span>${escapeHtml(label)}</span><input id="${id}" name="${key}" type="text" value="${escapeHtml(text)}" placeholder="https://dashboard.example" autocomplete="off" data-service-draft></label>`;
+        return `<label class="field" for="${id}"><span class="visually-hidden">Allowed browser origins</span><input id="${id}" name="${key}" type="text" value="${escapeHtml(text)}" placeholder="https://dashboard.example" autocomplete="off" ${accessible} data-service-draft></label>`;
     }
     const ranges = { history_retention: [100, 500000, 1], queue_max_outstanding: [1, 1000, 1], queue_max_queued_per_device: [1, 1000, 1], adapter_concurrency: [1, 64, 1], adapter_scan_window_ms: [100, 10000, 1], queue_wait_timeout_seconds: [1, 86400, 1] };
     const [min, max, step] = ranges[key] || [1, 1000, 1];
     const text = typeof value === 'string' ? value : String(Number(value));
-    return `<label class="field" for="${id}"><span>${escapeHtml(label)}</span><input id="${id}" name="${key}" type="number" min="${min}" max="${max}" step="${step}" value="${escapeHtml(text)}" required data-service-draft></label>`;
+    return `<label class="field" for="${id}"><span class="visually-hidden">${escapeHtml(key.replaceAll('_', ' '))}</span><input id="${id}" name="${key}" type="number" min="${min}" max="${max}" step="${step}" value="${escapeHtml(text)}" required ${accessible} data-service-draft></label>`;
+}
+function humanReadableSettingLimit(key, constraints) {
+    const readable = {
+        simulator_enabled: 'On or off.',
+        allowed_origins: 'Comma-separated HTTP or HTTPS origins.',
+        log_level: 'error, warn, info, or debug.',
+        history_api_enabled: 'On or off.',
+        history_retention: '100 to 500,000 samples.',
+        queue_max_outstanding: '1 to 1,000 commands.',
+        queue_max_queued_per_device: '1 to the configured outstanding-command limit per blind.',
+        adapter_concurrency: '1 to 64 operations.',
+        adapter_scan_window_ms: '100 to 10,000 ms.',
+        queue_wait_timeout_seconds: '1 to 86,400 seconds.',
+    };
+    return readable[key] || constraints.join(', ');
+}
+function settingHelpText(key, constraints, historyEnabledValue) {
+    const limit = humanReadableSettingLimit(key, constraints);
+    const historyEnabled = historyEnabledValue === true || historyEnabledValue === 'true';
+    return key === 'history_retention' && !historyEnabled
+        ? `${limit} Inactive while blind history is off. The saved value remains in configuration.`
+        : limit;
 }
 function environmentVariableFor(key) {
     const names = {

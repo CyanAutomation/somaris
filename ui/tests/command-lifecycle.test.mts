@@ -142,14 +142,17 @@ test('phone puts the selected blind controls before whole-home actions',async()=
  }finally{await page.close();}
 });
 
-test('desktop overview shows every room control above the fold and expands positioning',async()=>{
+test('desktop overview groups cards by room and expands positioning',async()=>{
  const page=await openDashboard(browser,'Desktop Chrome',1440,900);
  try{
   assert.equal(await page.locator('html').getAttribute('data-display-mode'),'desktop');
   assert.equal(await page.locator('[data-device-card]').count(),4);
+  const groups=page.locator('.room-collection [data-room-id]');
+  assert.deepEqual(await groups.locator('.room-heading__label').allTextContents(),['Bedroom','Living Room','Study']);
+  assert.equal(await groups.nth(0).locator('[data-device-card]').count(),1);
+  assert.equal(await groups.nth(1).locator('[data-device-card]').count(),2);
+  assert.equal(await groups.nth(2).locator('[data-device-card]').count(),1);
   for(const card of await page.locator('[data-device-card]').all()){
-   const box=await card.boundingBox();
-   assert.ok(box&&box.y+box.height<=900,'each room overview card should fit above the fold');
    assert.equal(await card.locator('.controls [data-action^="command:open:"]').isVisible(),true);
    assert.equal(await card.locator('.position-control input[type="range"]').count(),1);
    assert.equal(await card.locator('.position-control input[type="range"]').isVisible(),false);

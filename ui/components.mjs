@@ -92,6 +92,17 @@ export function renderPositionReadout({ currentClosedPercent, targetClosedPercen
     const targetOpen = 100 - targetClosedPercent;
     return `<div class="position-readout" role="group" aria-label="Position feedback"><div class="position-readout__item"><span class="position-readout__label">Last reported</span><strong class="position-readout__value">${currentOpen}% open</strong></div><div class="position-readout__item"><span class="position-readout__label">Target</span><strong class="position-readout__value">${targetOpen}% open</strong></div></div>`;
 }
+function renderPositionMeter({ deviceId, blindLabel, positionClosedPercent }) {
+    if (!isPercent(positionClosedPercent))
+        return '';
+    const percentOpen = 100 - positionClosedPercent;
+    return `<div class="blind-position-meter" data-position-meter="${escapeHtml(deviceId)}" role="meter" aria-label="Last reported position for ${escapeHtml(blindLabel)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percentOpen}" aria-valuetext="${percentOpen}% open"><span class="blind-position-meter__fill" style="--position-fill:${percentOpen}%"></span></div>`;
+}
+function renderOverviewGraphic({ desktopOverview, supportsPosition, graphic, deviceId, blindLabel, positionPercent }) {
+    if (!desktopOverview)
+        return graphic;
+    return supportsPosition ? renderPositionMeter({ deviceId, blindLabel, positionClosedPercent: positionPercent }) : '';
+}
 export function renderControlReason({ id, message }) {
     return `<span class="control-reason" id="${escapeHtml(id)}">${escapeHtml(message)}</span>`;
 }
@@ -135,7 +146,14 @@ export function relativeTimeLabel(date, now = Date.now()) {
         return 'Time unavailable';
     const timestamp = Date.parse(date);
     const seconds = Math.max(0, Math.floor((now - timestamp) / 1000));
-    return seconds < 60 ? 'just now' : seconds < 3600 ? `${Math.floor(seconds / 60)} min ago` : seconds < 86400 ? `${Math.floor(seconds / 3600)} h ago` : `${Math.floor(seconds / 86400)} days ago`;
+    if (seconds < 60)
+        return 'just now';
+    if (seconds < 3600)
+        return `${Math.floor(seconds / 60)} min ago`;
+    if (seconds < 86400)
+        return `${Math.floor(seconds / 3600)} h ago`;
+    const days = Math.floor(seconds / 86400);
+    return `${days} ${days === 1 ? 'day' : 'days'} ago`;
 }
 export function renderRelativeTime(date, now = Date.now()) {
     if (!date || !Number.isFinite(Date.parse(date)))
@@ -161,20 +179,19 @@ export function renderChoiceField({ id, label, name, options, selectedValue, dat
     return `<label class="field choice-field" for="${safeId}"><span>${escapeHtml(label)}</span><select id="${safeId}" name="${escapeHtml(name)}"${safeDataAttribute}${required ? ' required' : ''}${validationAttributes}>${optionMarkup}</select>${validationMarkup}</label>`;
 }
 function renderThemeControl({ themePreference = 'auto' } = {}) {
-    const isDark = themePreference === 'dark';
-    const nextLabel = isDark ? 'Light' : 'Dark';
-    const icons = { auto: 'display', dark: 'moon', light: 'sun', 'high-contrast': 'contrast' };
-    const label = `Switch to ${nextLabel.toLowerCase()} theme`;
-    return renderIconButton({ label, action: 'theme-toggle', icon: icons[themePreference] || 'display', variant: 'topbar-action topbar-icon-button theme-toggle' }).replace('<button ', `<button id="theme-toggle" data-theme-preference="${escapeHtml(themePreference)}" `);
+    return `<label class="topbar-theme-control" for="theme-preference"><span class="visually-hidden">Theme</span>${renderThemeSelect(themePreference, 'theme-preference', true)}</label>`;
 }
 export function renderThemePreferenceControl(themePreference = 'auto', displayPreference, includeHeading = true) {
-    const choices = [['auto', 'Automatic'], ['dark', 'Dark'], ['light', 'Light'], ['high-contrast', 'High contrast']];
-    const selected = choices.some(([value]) => value === themePreference) ? themePreference : 'auto';
-    const options = choices.map(([value, label]) => `<option value="${value}"${value === selected ? ' selected' : ''}>${label}</option>`).join('');
     const displayOptions = DISPLAY_MODE_OPTIONS.map(([value, label]) => `<option value="${value}"${value === displayPreference ? ' selected' : ''}>${label}</option>`).join('');
     const displayControl = displayPreference === undefined ? '' : `<label class="field" for="display-preference">Display mode<select id="display-preference" name="display_mode" aria-label="Display mode" data-display-preference>${displayOptions}</select></label>`;
     const heading = includeHeading ? `<h2>${displayPreference === undefined ? 'Appearance' : 'This device'}</h2>` : '';
-    return `<section id="settings-appearance" class="panel appearance-settings">${heading}${displayControl}<label class="field" for="theme-preference"><span>Theme</span><select id="theme-preference" name="theme" aria-label="Theme" data-theme-preference>${options}</select></label><p class="subtle">Display mode and theme are saved on this device.</p></section>`;
+    return `<section id="settings-appearance" class="panel appearance-settings">${heading}${displayControl}<label class="field" for="theme-preference"><span>Theme</span>${renderThemeSelect(themePreference, 'theme-preference')}</label><p class="subtle">Display mode and theme are saved on this device.</p></section>`;
+}
+function renderThemeSelect(themePreference, id, compact = false) {
+    const choices = [['auto', 'Automatic'], ['dark', 'Dark'], ['light', 'Light'], ['high-contrast', 'High contrast']];
+    const selected = choices.some(([value]) => value === themePreference) ? themePreference : 'auto';
+    const options = choices.map(([value, label]) => `<option value="${value}"${value === selected ? ' selected' : ''}>${compact && value === 'auto' ? 'Auto' : label}</option>`).join('');
+    return `<select id="${escapeHtml(id)}" name="theme" aria-label="Theme" data-theme-preference>${options}</select>`;
 }
 export function renderFreshnessIndicator(label) {
     const name = escapeHtml(label || 'Last heard time unavailable');
@@ -363,25 +380,21 @@ export function renderDismissButton({ label, action, variant = '', disabled = fa
     });
 }
 export function renderServiceSummary(summary) {
-    const action = renderButton({
-        label: 'Open settings',
-        accessibleLabel: 'Open settings',
-        action: 'settings',
-        icon: 'settings',
-        variant: 'secondary service-status-action',
-    });
+    const action = renderLinkButton({ label: 'View system health', href: '#settings/health', icon: 'info', variant: 'secondary service-status-action' });
     return `<div class="section-heading service-summary"><h2>Somaris service</h2>${action}</div><p class="subtle">${escapeHtml(summary)}</p>`;
 }
 export function renderServiceHealthSummary({ summary, fields, notUsedMarkup = '' }) {
     const unused = notUsedMarkup ? `<details class="service-unused"><summary>Not used in demo</summary>${notUsedMarkup}</details>` : '';
     return `<section class="service-health"><h2 class="service-health__summary">${escapeHtml(summary)}</h2><div class="service-health__details">${renderInfoGrid(fields)}</div>${unused}</section>`;
 }
-export function renderActivitySection({ count, expanded, listMarkup }) {
+export function renderActivitySection({ count, expanded, listMarkup, heading = 'Last 30 changes', viewAllHref }) {
     const collapsed = !expanded;
     const countMarkup = count > 0 ? `<span class="count">${count} changes</span>` : '';
+    const safeViewAllHref = viewAllHref?.startsWith('#') ? viewAllHref : '';
+    const viewAll = safeViewAllHref ? `<a class="text-button activity-view-all" href="${escapeHtml(safeViewAllHref)}">View all activity</a>` : '';
     const label = collapsed ? 'Show' : 'Hide';
     const toggle = renderButton({ label, accessibleLabel: `${collapsed ? 'Show' : 'Hide'} recent activity`, action: 'activity-toggle', icon: 'chevron', variant: `utility-button activity-toggle${collapsed ? ' is-collapsed' : ''}` }).replace('<button ', `<button aria-expanded="${!collapsed}" aria-controls="activity-list" `);
-    return `<section class="activity-section" id="activity"><div class="section-heading"><h2>Last 30 changes</h2><div class="activity-actions">${countMarkup}${toggle}</div></div><div id="activity-list"${collapsed ? ' hidden' : ''}>${listMarkup}</div></section>`;
+    return `<section class="activity-section" id="activity"><div class="section-heading"><h2>${escapeHtml(heading)}</h2><div class="activity-actions">${countMarkup}${viewAll}${toggle}</div></div><div id="activity-list"${collapsed ? ' hidden' : ''}>${listMarkup}</div></section>`;
 }
 export function renderDemoBanner() {
     const reset = renderButton({
@@ -470,10 +483,14 @@ function roomPresentationAttributes(presentation) {
     const icon = iconName ? `<span class="room-heading__icon">${iconMarkup(iconName)}</span>` : '';
     return { attributes, icon };
 }
-export function renderRoomSection({ room, cardsMarkup, presentation }) {
+export function renderRoomSection({ room, roomId, cardsMarkup, presentation }) {
     const safeRoom = escapeHtml(room);
     const metadata = roomPresentationAttributes(presentation);
-    return `<section class="room-group" data-room-group="${safeRoom}" aria-label="${safeRoom} room"><h3 class="room-heading"${metadata.attributes}>${metadata.icon}<span class="room-heading__label">${safeRoom}</span></h3><div class="grid room-group__grid">${cardsMarkup}</div></section>`;
+    const stableId = roomId ? ` data-room-id="${escapeHtml(roomId)}"` : '';
+    return `<section class="room-group" data-room-group="${safeRoom}"${stableId} aria-label="${safeRoom} room"><h3 class="room-heading"${metadata.attributes}>${metadata.icon}<span class="room-heading__label">${safeRoom}</span></h3><div class="grid room-group__grid">${cardsMarkup}</div></section>`;
+}
+export function renderRoomSections(groups) {
+    return groups.map(group => renderRoomSection(group)).join('');
 }
 export function renderRoomManagementCard({ name, blindCount, actionsMarkup = '', managementMarkup = '', presentation }) {
     const count = Number.isFinite(blindCount) ? Math.max(0, Math.floor(blindCount)) : 0;
@@ -731,6 +748,6 @@ export function renderBlindCard({ id, label, isSimulated = false, room, lastSeen
     const graphic = supportsPosition && !panelMode && !desktopOverview
         ? `<div class="blind-art-wrap"><div class="blind-art blind-art--interactive" data-position-graphic="${escapeHtml(id)}" role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${escapeHtml(percentOpen ?? 0)}" aria-valuetext="${escapeHtml(percentOpen === null ? 'Position unavailable' : `${percentOpen}% open`)}" aria-label="Blind position for ${escapeHtml(label)}, percent open" data-movement="${escapeHtml(movementStatus)}">${fill}</div>${showPositionCue ? '<span class="position-cue">Drag to set position</span>' : ''}</div>`
         : `<div class="blind-art" data-movement="${escapeHtml(movementStatus)}" aria-hidden="true">${fill}</div>`;
-    const overviewGraphic = desktopOverview && supportsPosition ? '' : graphic;
+    const overviewGraphic = renderOverviewGraphic({ desktopOverview, supportsPosition, graphic, deviceId: id, blindLabel: label, positionPercent });
     return `<article class="card${cardVariant}" data-device-card="${escapeHtml(id)}" data-room="${escapeHtml(room || '')}">${header}<div class="blind-display${displayVariant}">${status}${positionReadout}${overviewGraphic}</div>${controlsMarkup}<div class="card-messages" data-card-messages="${escapeHtml(id)}">${messageMarkup}</div><div class="card-foot">${footerMarkup}</div></article>`;
 }

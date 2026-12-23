@@ -288,3 +288,91 @@ for(const viewport of responsiveCases)for(const theme of ['light','dark'] as con
   }finally{await page.close();}
  });
 }
+
+test('desktop home groups cards by room and shows only a noninteractive position meter',async()=>{
+ const page=await openDashboard(browser,'Desktop Chrome',1280,900);
+ try{
+  const headings=await page.locator('.room-group .room-heading__label').allTextContents();
+  assert.deepEqual(headings,['Bedroom','Living Room','Study']);
+  assert.equal(await page.locator('[data-room-group="Living Room"] [data-device-card]').count(),2);
+  assert.equal(await page.locator('.room-group [data-device-card] .room-label').count(),0);
+  assert.equal(await page.locator('[data-position-meter]').count(),4);
+  assert.equal(await page.locator('[data-position-graphic]').count(),0);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  const directory=process.env.SOMARIS_PRESENTATION_SCREENSHOT_DIR;
+  if(directory){await mkdir(directory,{recursive:true});await page.screenshot({path:join(directory,'after-home-desktop.png'),fullPage:true});}
+ }finally{await page.close();}
+});
+
+test('home activity shows five recent changes and links to the full retained list',async()=>{
+ const entries=Array.from({length:7},(_,index)=>({
+  id:`activity-${index+1}`,kind:'command',subject:`Blind ${index+1}`,action:'open',status:'succeeded',
+  occurred_at:new Date(Date.now()-index*60_000).toISOString(),
+ }));
+ const page=await openDashboard(browser,'Desktop Chrome',1280,900,async route=>{
+  const url=new URL(route.request().url());
+  if(route.request().method()==='GET'&&url.pathname==='/api/control/v1/audit-log'){
+   await route.fulfill({json:{data:entries}});return true;
+  }
+  return false;
+ });
+ try{
+  assert.equal(await page.locator('.activity-list li').count(),5);
+  await page.getByRole('link',{name:'View all activity'}).click();
+  await page.waitForURL('**/#activity');
+  await page.waitForFunction(()=>document.querySelectorAll('.activity-list li').length===7);
+  assert.equal(await page.locator('.activity-list li').count(),7);
+ }finally{await page.close();}
+});
+
+test('appearance stays keyboard usable at 200 percent zoom and in forced colors',async()=>{
+ const page=await openSettings(1280,900,'Desktop Chrome','device');
+ try{
+  const theme=page.locator('.settings-view [data-theme-preference]');
+  await theme.focus();
+  await theme.press('ArrowDown');
+  await page.waitForFunction(()=>document.documentElement.dataset.theme==='dark');
+  assert.equal(await theme.evaluate(element=>document.activeElement===element),true);
+  await theme.selectOption('high-contrast');
+  assert.equal(await page.locator('html').getAttribute('data-theme'),'high-contrast');
+
+  // A 1280px desktop viewport at 200% zoom has the same CSS width as 640px.
+  await page.setViewportSize({width:640,height:450});
+  const geometry=await page.evaluate(()=>({
+   width:innerWidth,scroll:document.documentElement.scrollWidth,
+   links:[...document.querySelectorAll<HTMLElement>('.settings-section-nav a')].map(link=>link.getBoundingClientRect().height),
+  }));
+  assert.ok(geometry.scroll<=geometry.width,`200% zoom must not create horizontal document overflow (${geometry.scroll}px > ${geometry.width}px)`);
+  assert.ok(geometry.links.every(height=>height>=44),'keyboard navigation links stay large enough at 200% zoom');
+
+  await page.emulateMedia({forcedColors:'active'});
+  assert.equal(await page.evaluate(()=>matchMedia('(forced-colors: active)').matches),true);
+  assert.equal(await page.evaluate(()=>getComputedStyle(document.querySelector<HTMLElement>('.settings-section-nav__link[aria-current="page"]')!).outlineStyle),'solid');
+ }finally{await page.close();}
+});
+
+test('reduced motion disables the moving slat animation',async()=>{
+ const page=await openDashboard(browser,'iPhone SE',375,667);
+ try{
+  await page.locator('.blind-art').first().evaluate(element=>element.setAttribute('data-movement','opening'));
+  await page.emulateMedia({reducedMotion:'reduce'});
+  const slat=page.locator('.blind-art i').first();
+  assert.equal(await slat.evaluate(element=>getComputedStyle(element).animationName),'none');
+ }finally{await page.close();}
+});
+
+for(const viewport of [
+ {name:'phone',device:'iPhone SE',width:390,height:844},
+ {name:'panel',device:'Desktop Chrome',width:480,height:480},
+] as const){
+ test(`${viewport.name} dashboard retains compact navigation and fits without overflow`,async()=>{
+  const page=await openDashboard(browser,viewport.device,viewport.width,viewport.height);
+  try{
+   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+   const mode=await page.locator('html').getAttribute('data-display-mode');
+   assert.equal(mode,viewport.name==='phone'?'mobile':'panel');
+   const directory=process.env.SOMARIS_PRESENTATION_SCREENSHOT_DIR;
+   if(directory){await mkdir(directory,{recursive:true});await page.screenshot({path:join(directory,`after-home-${viewport.name}.png`),fullPage:true});}
+  }finally{await page.close();}
+ });
+}
