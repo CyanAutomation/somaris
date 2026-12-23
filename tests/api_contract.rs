@@ -1677,6 +1677,13 @@ async fn documented_routes_are_registered_and_openapi_paths_are_complete() {
     let contract = contract.unwrap();
     assert_eq!(contract["info"]["title"], "Somaris API");
     assert_eq!(contract["info"]["version"], "1.3.0");
+    assert!(
+        contract["components"]["schemas"]["BatchSkipped"]["properties"]["availability"]
+            ["enum"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("calibration_active"))
+    );
     assert_eq!(
         contract["paths"]["/api/control/v1/auth/change-passphrase"]["post"]["requestBody"]["content"]
             ["application/json"]["schema"]["$ref"],

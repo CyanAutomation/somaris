@@ -3770,6 +3770,7 @@
               "ambiguous",
               "cooldown",
               "busy",
+              "calibration_active",
               "unsupported_action"
             ]
           }

@@ -6720,9 +6720,9 @@ async fn queue_batch(
             "Idempotency-Key must contain 1 to 128 characters.",
         );
     };
-    let batch_now = Utc::now();
     let (batch, cancelled_movements, preemptible_movements) = {
         let mut inner = state.inner.lock().await;
+        let batch_now = Utc::now();
         let key_id = format!("batch:{key}");
         if let Some(existing_id) = inner.batch_idempotency.get(&key_id)
             && let Some(existing) = inner.batches.get(existing_id)
@@ -6767,7 +6767,7 @@ async fn queue_batch(
                     request.room_id.is_none() || enrollment.room_id == request.room_id
                 })
                 .filter(|enrollment| {
-                    let managed = managed_device(&inner, (*enrollment).clone());
+                    let managed = managed_device_at(&inner, (*enrollment).clone(), batch_now);
                     managed.availability == "ready"
                         && batch_action_supported(&managed, request.action)
                         && (request.action == Action::Stop
@@ -6815,7 +6815,7 @@ async fn queue_batch(
         let ready_count = enrollments
             .iter()
             .filter(|enrollment| {
-                let managed = managed_device(&inner, (*enrollment).clone());
+                let managed = managed_device_at(&inner, (*enrollment).clone(), batch_now);
                 managed.availability == "ready"
                     && batch_action_supported(&managed, request.action)
                     && (request.action == Action::Stop
@@ -6846,7 +6846,7 @@ async fn queue_batch(
         let mut cancelled_movements = Vec::new();
         let mut preemptible_movements = Vec::new();
         for enrollment in enrollments {
-            let managed = managed_device(&inner, enrollment.clone());
+            let managed = managed_device_at(&inner, enrollment.clone(), batch_now);
             let calibration_active = request.action != Action::Stop
                 && inner.calibration_sessions.contains_key(&enrollment.id);
             let cooling_down = request.action != Action::Stop
@@ -10688,9 +10688,17 @@ async fn finish_batch(state: &AppState, batch_id: &str) {
 }
 
 fn managed_device(inner: &Inner, enrollment: Enrollment) -> ManagedDevice {
+    managed_device_at(inner, enrollment, Utc::now())
+}
+
+fn managed_device_at(
+    inner: &Inner,
+    enrollment: Enrollment,
+    now: DateTime<Utc>,
+) -> ManagedDevice {
     let enrollment_view = enrollment_view(inner, &enrollment);
     if enrollment.driver_id.is_some() {
-        return integrated_managed_device(inner, enrollment, enrollment_view);
+        return integrated_managed_device(inner, enrollment, enrollment_view, now);
     }
     let gatt_readiness = (!enrollment.is_simulated).then(|| gatt_readiness(inner, &enrollment.id));
     let calibration_mode_active = inner.calibration_sessions.contains_key(&enrollment.id);
@@ -10744,7 +10752,7 @@ fn managed_device(inner: &Inner, enrollment: Enrollment) -> ManagedDevice {
     match matching.first().copied() {
         Some(device) => {
             let fresh = device.freshness == Freshness::Fresh
-                && Utc::now().signed_duration_since(device.last_seen_at)
+                && now.signed_duration_since(device.last_seen_at)
                     <= ChronoDuration::seconds(60);
             ManagedDevice {
                 enrollment: enrollment_view,
@@ -10754,8 +10762,7 @@ fn managed_device(inner: &Inner, enrollment: Enrollment) -> ManagedDevice {
                 gatt_readiness,
                 last_seen_at: Some(device.last_seen_at),
                 advertisement_age_ms: Some(
-                    Utc::now()
-                        .signed_duration_since(device.last_seen_at)
+                    now.signed_duration_since(device.last_seen_at)
                         .num_milliseconds()
                         .max(0) as u64,
                 ),
@@ -10803,9 +10810,9 @@ fn integrated_managed_device(
     inner: &Inner,
     enrollment: Enrollment,
     enrollment_view: EnrollmentView,
+    now: DateTime<Utc>,
 ) -> ManagedDevice {
     let latest = inner.integration_observations.get(&enrollment.id).copied();
-    let now = Utc::now();
     let (availability, observed_at, observation) = match latest {
         Some(latest) => {
             let age = now.signed_duration_since(latest.observed_at);
@@ -13301,6 +13308,39 @@ mod security_hardening_tests {
             logical_id_for_name(SIMULATOR_NAME, "simulator")
         );
         assert_eq!(managed_device(&inner, enrollment).availability, "ready");
+    }
+
+    #[tokio::test]
+    async fn managed_device_freshness_uses_the_supplied_snapshot_time() {
+        let state = AppState::new();
+        let now = Utc::now();
+        let mut inner = state.inner.lock().await;
+        inner.simulator.last_seen_at = now - ChronoDuration::seconds(60);
+        inner.simulator.freshness = Freshness::Fresh;
+        let enrollment = Enrollment {
+            id: "boundary-enrollment".into(),
+            label: "Boundary blind".into(),
+            advertised_name: SIMULATOR_NAME.into(),
+            logical_id: inner.simulator.logical_id.clone().unwrap(),
+            is_simulated: true,
+            created_at: now,
+            room_id: None,
+            room: None,
+            driver_id: None,
+            driver_config: None,
+        };
+
+        let at_boundary = managed_device_at(&inner, enrollment.clone(), now);
+        assert_eq!(at_boundary.availability, "ready");
+        assert_eq!(at_boundary.advertisement_age_ms, Some(60_000));
+
+        let after_boundary = managed_device_at(
+            &inner,
+            enrollment,
+            now + ChronoDuration::milliseconds(1),
+        );
+        assert_eq!(after_boundary.availability, "stale");
+        assert_eq!(after_boundary.advertisement_age_ms, Some(60_001));
     }
 
     #[tokio::test]
