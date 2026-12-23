@@ -219,7 +219,7 @@ export class PortableConfigImportSession {
         return { configuration: this.#configuration, etag: this.#etag, fileName: this.#file.name };
     }
     beginApply() {
-        if (!this.currentApply())
+        if (this.#applying || !this.currentApply())
             return false;
         this.#applying = true;
         return true;

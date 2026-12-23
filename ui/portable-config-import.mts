@@ -238,7 +238,7 @@ export class PortableConfigImportSession {
  }
 
  beginApply():boolean {
-  if(!this.currentApply())return false;
+  if(this.#applying||!this.currentApply())return false;
   this.#applying=true;
   return true;
  }

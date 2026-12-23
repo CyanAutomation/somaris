@@ -239,6 +239,9 @@ test('import session follows applying and applied states and reports its result'
  await session.preview(async()=>'etag',async()=>({data:previewFor('debug'),etag:'etag-preview'}),error=>String(error));
  assert.equal(session.beginApply(),true);
  assert.equal(session.snapshot.state,'applying');
+ assert.equal(session.beginApply(),false,'an import already in flight cannot start again');
+ assert.equal(session.snapshot.state,'applying');
+ assert.equal(session.currentApply()?.etag,'etag-preview','the approved preview survives the duplicate attempt');
  session.completeApply('Service settings imported.');
  assert.equal(session.snapshot.state,'applied');
  assert.equal(session.snapshot.fileName,null);
