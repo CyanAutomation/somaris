@@ -322,6 +322,8 @@ test('mobile tabs show labels below their icons and expose the current route', (
   assert.equal(tabs[3]?.getAttribute('aria-current'), 'page');
   assert.deepEqual(tabs.map(tab => tab.querySelector('.mobile-tab__label')?.textContent), ['Blinds', 'Activity', 'Rooms', 'Settings']);
   assert.equal(tabs[3]?.getAttribute('href'),'#settings');
+  const sectionTabs=parseMarkup(renderMobileTabs('settings/backup'));
+  assert.equal(sectionTabs.querySelector('[href="#settings"]')?.getAttribute('aria-current'),'page');
 });
 
 test('rooms has its own mobile navigation destination', () => {
@@ -429,29 +431,41 @@ test('portable configuration import component only enables Apply for its current
  assert.equal(selected.querySelector('.portable-config-preview'),null);
 
  const ready=parseMarkup(renderPortableConfigImport({
-  fileName:'second.json',preview:previewValue,error:null,previewPending:false,canApply:true,applying:false,
+  fileName:'second.json',preview:previewValue,error:null,previewPending:false,previewReady:true,canApply:true,applying:false,
  }));
  assert.equal(ready.querySelector('[data-config-import]')?.hasAttribute('disabled'),false);
  assert.match(ready.querySelector('[data-config-preview-ready]')?.textContent||'',/Preview ready for second\.json/i);
  assert.match(ready.querySelector('.portable-config-preview')?.textContent||'',/debug/);
 
  const applying=parseMarkup(renderPortableConfigImport({
-  fileName:'second.json',preview:previewValue,error:null,previewPending:false,canApply:true,applying:true,
+  fileName:'second.json',preview:previewValue,error:null,previewPending:false,previewReady:true,canApply:true,applying:true,
  }));
  assert.equal(applying.querySelector<HTMLInputElement>('[data-config-import-file]')?.disabled,true);
  assert.equal(applying.querySelector('[data-config-import]')?.hasAttribute('disabled'),true);
 });
 
-test('portable configuration import keeps a no-change preview actionable and accessible',()=>{
+test('portable configuration import keeps a no-change preview reviewable but disables Apply',()=>{
  const markup=parseMarkup(renderPortableConfigImport({
   fileName:'same-config.json',
   preview:{setting_changes:[],rooms_added:[],rooms_renamed:[],skipped_environment_settings:[],pending_restart:[]},
-  error:null,canApply:true,
+  error:null,previewReady:true,canApply:false,
  }));
  const noChanges=markup.querySelector('[data-config-no-changes]');
  assert.equal(noChanges?.getAttribute('role'),'status');
  assert.match(noChanges?.textContent||'',/no changes detected/i);
- assert.equal(markup.querySelector('[data-config-import]')?.hasAttribute('disabled'),false);
+ assert.equal(markup.querySelector('[data-config-preview-ready]')?.getAttribute('role'),'status');
+ assert.equal(markup.querySelector('[data-config-import]')?.hasAttribute('disabled'),true);
+});
+
+test('expired import sessions keep the source and error visible while blocking another apply',()=>{
+ const markup=parseMarkup(renderPortableConfigImport({
+  fileName:'selected.json',sourceMode:'file',preview:null,error:'Your administrator session expired. Sign in again, then preview this file again.',
+  state:'session-expired',blocked:true,
+ }));
+ assert.equal(markup.querySelector('[data-config-selected]')?.textContent,'Selected: selected.json');
+ assert.equal(markup.querySelector('[role="alert"]')?.textContent,'Your administrator session expired. Sign in again, then preview this file again.');
+ assert.equal(markup.querySelector('[data-config-preview]')?.hasAttribute('disabled'),true);
+ assert.equal(markup.querySelector('[data-config-import]')?.hasAttribute('disabled'),true);
 });
 
 test('shared URL and inline notice primitives escape content and keep accessible descriptions',()=>{
@@ -899,6 +913,10 @@ test('theme control stays in the topbar and display preference lives in Settings
  const light=parseMarkup(renderTopbarActions({themePreference:'light'})).querySelector('#theme-toggle');
  assert.equal(light?.getAttribute('aria-label'),'Switch to dark theme');
  assert.equal(light?.querySelector('svg')?.getAttribute('data-icon'),'sun');
+ const settingsChrome=parseMarkup(renderTopbarActions({route:'settings/service'}));
+ assert.equal(settingsChrome.querySelector('[data-action="theme-toggle"]'),null);
+ assert.equal(settingsChrome.querySelector('[data-action="refresh"]'),null);
+ assert.equal(settingsChrome.querySelector('[data-action="add"]'),null);
 });
 
 test('theme preferences remain available as a native settings control',()=>{
@@ -911,7 +929,7 @@ test('theme preferences remain available as a native settings control',()=>{
   ['auto','dark','light','high-contrast']);
 });
 
-test('settings page reuses the icon-only back control and retains service diagnostics',async()=>{
+test('settings navigation renders one deep-linkable view and keeps demo settings read-only',async()=>{
  const {renderSettingsPage}=await import('../settings-page.mjs');
  const setting=<T,>(value:T,source:'env'|'file'|'default'='default',locked=false,requires_restart=false)=>({value,default:value,source,locked,requires_restart,constraints:[]});
  const serverSettings:SettingsSnapshot={
@@ -922,36 +940,52 @@ test('settings page reuses the icon-only back control and retains service diagno
    adapter_scan_window_ms:setting(1000),queue_wait_timeout_seconds:setting(120),
   },pending_restart:[],
  };
- const page=parseMarkup(renderSettingsPage({
+ const base={
   themePreference:'dark',displayPreference:'panel',demoMode:true,diagnostics:{demo_mode:true,simulator_ready:true},simulators:[{id:'simulator-1',advertised_name:'Demo blind'}],managedCount:1,serviceError:null,serverSettings,serverSettingsError:null,
-  adminAuth:null,adminAuthError:null,setupChecks:{checks:[{key:'network_scope',label:'Network access',status:'local_only',message:'Local only'}]},
- }));
+  adminAuth:null,adminAuthError:null,setupChecks:{checks:[{key:'network_scope',label:'Network access',status:'local_only' as const,message:'Local only'}]},
+ };
+ const page=parseMarkup(renderSettingsPage({...base,view:'device'}));
  assert.equal(page.querySelector('h1')?.textContent,'Settings');
  const back=page.querySelector('[data-action="home"]');
  assert.equal(back?.textContent,'');
  assert.equal(back?.getAttribute('aria-label'),'Back to blinds');
  assert.equal(back?.querySelector('svg')?.getAttribute('data-icon'),'back');
- assert.equal(page.querySelector('.settings-service>h2')?.textContent,'Service status');
- assert.equal(page.querySelector('.service-health__summary')?.textContent,'Everything is working');
- assert.equal(page.querySelector('.service-health .info-item strong')?.textContent,'1');
+ assert.equal(page.querySelector('[data-settings-heading]')?.textContent,'This device');
  assert.equal(page.querySelector('[data-display-preference] option[selected]')?.getAttribute('value'),'panel');
- assert.equal(page.querySelector('[data-setting="simulator_enabled"] .setting-value')?.textContent,'On');
- assert.match(page.querySelector('[data-setting="simulator_enabled"]')?.textContent||'',/SOMARIS_SIMULATOR/);
- assert.match(page.querySelector('#settings-service')?.textContent||'',/self-hosted service settings are unavailable in the hosted demo/i);
+ assert.equal(page.querySelectorAll('[data-settings-heading]').length,1);
+ assert.equal(page.querySelector('[data-service-settings]'),null);
  assert.equal(page.querySelector('[data-config-export]'),null);
- assert.match(page.querySelector('.settings-advanced')?.textContent||'',/Adapter concurrency/);
-  assert.equal(page.querySelector('.settings-section-nav')?.getAttribute('aria-label'),'Settings sections');
-  assert.deepEqual([...page.querySelectorAll('.settings-section-nav a')].map(link=>link.getAttribute('href')),
-    ['#settings-appearance','#settings-service','#settings-checks','#settings-health']);
-  assert.ok(page.querySelector('#settings-appearance'));
-  assert.ok(page.querySelector('#settings-service'));
-  assert.ok(page.querySelector('#settings-checks'));
-  assert.ok(page.querySelector('#settings-health'));
-  assert.match(page.querySelector('.settings-setup-checks')?.textContent||'',/not used in this demo/i);
-  assert.doesNotMatch(page.querySelector('.settings-setup-checks')?.textContent||'',/Network access/);
+ assert.equal(page.querySelector('.settings-section-nav')?.getAttribute('aria-label'),'Settings sections');
+ assert.deepEqual([...page.querySelectorAll('.settings-section-nav a')].map(link=>link.getAttribute('href')),
+  ['#settings/device','#settings/service','#settings/health','#settings/backup','#settings/account','#settings/maintenance','#settings/developer']);
+ assert.equal(page.querySelector('[href="#settings/device"]')?.getAttribute('aria-current'),'page');
+
+ const service=parseMarkup(renderSettingsPage({...base,view:'service'}));
+ assert.equal(service.querySelector('[data-settings-heading]')?.textContent,'Service');
+ assert.match(service.querySelector('.settings-service-config')?.textContent||'',/hosted demo is read-only/i);
+ assert.equal(service.querySelector('[data-service-settings]'),null);
+ assert.match(service.querySelector('[data-setting="simulator_enabled"]')?.textContent||'',/Managed by deployment/);
+ assert.match(service.querySelector('[data-setting="simulator_enabled"]')?.textContent||'',/SOMARIS_SIMULATOR/);
+ assert.equal(service.querySelector('.settings-advanced')?.hasAttribute('open'),false);
+
+ const health=parseMarkup(renderSettingsPage({...base,view:'health',lastCheckedAt:new Date().toISOString()}));
+ assert.equal(health.querySelector('[data-settings-heading]')?.textContent,'System health');
+ assert.match(health.querySelector('.settings-health-card')?.textContent||'',/Simulator available/);
+ assert.doesNotMatch(health.textContent||'',/Everything is working/);
+ assert.match(health.querySelector('.settings-setup-checks')?.textContent||'',/not used in this demo/i);
+ assert.doesNotMatch(health.querySelector('.settings-setup-checks')?.textContent||'',/Network access/);
+ const warning=parseMarkup(renderSettingsPage({...base,demoMode:false,view:'health',diagnostics:{demo_mode:false,scanner:{adapter_available:true}},setupChecks:{checks:[
+  {key:'network_scope',label:'Network access',status:'local_only' as const,message:'Published on localhost'},
+  {key:'dbus',label:'D-Bus socket',status:'attention' as const,message:'Missing socket'},
+ ]},lastCheckedAt:new Date().toISOString()}));
+ assert.match(warning.querySelector('.settings-health-card')?.textContent||'',/Needs attention/);
+ assert.match(warning.querySelector('.settings-section-nav a[aria-current="page"]')?.textContent||'',/Review needed/);
+ assert.equal(warning.querySelector('.setup-checks article')?.getAttribute('data-check-status'),'attention');
+ assert.match(warning.querySelector('.settings-network-note')?.textContent||'',/does not authenticate requests to the physical blind-control API/i);
+ assert.match(warning.querySelector('.settings-network-note a')?.getAttribute('href')||'',/#api$/);
 });
 
-test('authenticated settings render editable bounded controls and require administrator setup before edits',async()=>{
+test('account, service, backup and maintenance remain separated while service settings stay guarded',async()=>{
  const {renderSettingsPage}=await import('../settings-page.mjs');
  const setting=<T,>(value:T,source:'env'|'file'|'default'='default',locked=false,requires_restart=false)=>({value,default:value,source,locked,requires_restart,constraints:[]});
  const serverSettings:SettingsSnapshot={values:{
@@ -960,26 +994,37 @@ test('authenticated settings render editable bounded controls and require admini
   adapter_concurrency:setting(1,'default',false,true),adapter_scan_window_ms:setting(1000),queue_wait_timeout_seconds:setting(120),
  },pending_restart:[]};
  const base={themePreference:'auto',displayPreference:'auto',demoMode:false,diagnostics:null,simulators:null,managedCount:0,serviceError:null,serverSettings,serverSettingsError:null,adminAuthError:null,setupChecks:null};
- const locked=parseMarkup(renderSettingsPage({...base,adminAuth:{configured:false,authenticated:false,setup_required:true}}));
+ const locked=parseMarkup(renderSettingsPage({...base,view:'account',adminAuth:{configured:false,authenticated:false,setup_required:true}}));
  assert.equal(locked.querySelector('[data-admin-setup] input[name="code"]')!==null,true);
  assert.equal(locked.querySelector<HTMLInputElement>('[data-admin-setup] input[name="passphrase"]')?.dataset.codepointMin,'10');
  assert.match(locked.querySelector('.settings-auth')?.textContent||'',/Symbols and character types are not required/);
  assert.equal(locked.querySelector('[data-service-settings] input'),null);
  assert.equal(locked.querySelector('[data-admin-change-passphrase]'),null);
- const signIn=parseMarkup(renderSettingsPage({...base,adminAuth:{configured:true,authenticated:false,setup_required:false}}));
+ const signIn=parseMarkup(renderSettingsPage({...base,view:'account',adminAuth:{configured:true,authenticated:false,setup_required:false}}));
  assert.equal(signIn.querySelector<HTMLInputElement>('[data-admin-login] input[name="passphrase"]')?.hasAttribute('minlength'),false);
  assert.equal(signIn.querySelector<HTMLInputElement>('[data-admin-login] input[name="passphrase"]')?.getAttribute('maxlength'),'512');
- const open=parseMarkup(renderSettingsPage({...base,adminAuth:{configured:true,authenticated:true,setup_required:false}}));
- assert.equal(open.querySelector('[data-service-settings] select[name="simulator_enabled"]')?.getAttribute('name'),'simulator_enabled');
+ const open=parseMarkup(renderSettingsPage({...base,view:'service',adminAuth:{configured:true,authenticated:true,setup_required:false}}));
+ assert.equal(open.querySelector('[data-service-settings] input[type="checkbox"][name="simulator_enabled"]')?.getAttribute('name'),'simulator_enabled');
  assert.equal(open.querySelector('[data-service-settings] input[name="adapter_scan_window_ms"]')?.getAttribute('max'),'10000');
- assert.equal(open.querySelector('[data-action="settings-reset"]')!==null,true);
- assert.equal(open.querySelector('[data-action="service-restart"]')!==null,true);
- assert.ok(open.querySelector('[data-config-export]'));
- assert.ok(open.querySelector('[data-config-import-file]'));
- assert.ok(open.querySelector('[data-config-preview]'));
- assert.equal(open.querySelector<HTMLInputElement>('[data-admin-change-passphrase] input[name="current_passphrase"]')?.getAttribute('autocomplete'),'current-password');
- assert.equal(open.querySelector<HTMLInputElement>('[data-admin-change-passphrase] input[name="new_passphrase"]')?.dataset.codepointMin,'10');
- assert.equal(open.querySelector<HTMLInputElement>('[data-admin-change-passphrase] input[name="confirm_new_passphrase"]')?.getAttribute('autocomplete'),'new-password');
+ assert.equal(open.querySelector('[data-service-save]')?.hasAttribute('disabled'),true);
+ assert.equal(open.querySelector('[data-action="settings-reset"]'),null);
+ assert.equal(open.querySelector('[data-action="service-restart"]'),null);
+ assert.equal(open.querySelector('[data-config-export]'),null);
+ assert.equal(open.querySelector('.settings-advanced')?.hasAttribute('open'),false);
+ const backup=parseMarkup(renderSettingsPage({...base,view:'backup',adminAuth:{configured:true,authenticated:true,setup_required:false},portableConfigSourceMode:'url'}));
+ assert.ok(backup.querySelector('[data-config-export]'));
+ assert.ok(backup.querySelector('[data-config-import-file]'));
+ assert.ok(backup.querySelector('[data-config-preview]'));
+ assert.equal(backup.querySelector('#config-source-url')?.hasAttribute('checked'),true);
+ assert.match(backup.textContent||'',/does not restore physical device assignments/i);
+ const maintenance=parseMarkup(renderSettingsPage({...base,view:'maintenance',adminAuth:{configured:true,authenticated:true,setup_required:false}}));
+ assert.equal(maintenance.querySelector('[data-action="settings-reset"]')!==null,true);
+ assert.equal(maintenance.querySelector('[data-action="service-restart"]')!==null,true);
+ assert.match(maintenance.textContent||'',/restart policy or supervisor/);
+ const account=parseMarkup(renderSettingsPage({...base,view:'account',adminAuth:{configured:true,authenticated:true,setup_required:false}}));
+ assert.equal(account.querySelector<HTMLInputElement>('[data-admin-change-passphrase] input[name="current_passphrase"]')?.getAttribute('autocomplete'),'current-password');
+ assert.equal(account.querySelector<HTMLInputElement>('[data-admin-change-passphrase] input[name="new_passphrase"]')?.dataset.codepointMin,'10');
+ assert.equal(account.querySelector<HTMLInputElement>('[data-admin-change-passphrase] input[name="confirm_new_passphrase"]')?.getAttribute('autocomplete'),'new-password');
 });
 
 test('battery and relative-time primitives show the last reading without cached jargon or duplicate info controls',()=>{

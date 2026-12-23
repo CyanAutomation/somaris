@@ -1,4 +1,4 @@
-import { escapeHtml, renderBlindActions, renderBlindCard, renderBlindStatus, renderIcon, renderButton, renderIconButton, renderLinkButton, renderDismissButton, renderDemoBanner, renderRoomGroup, renderRoomSection, renderRoomCollection, renderRoomPicker, roomFromChoice, renderServiceSummary, renderIconLinkButton, renderDestructiveButton, renderConfirmationPanel, renderDeviceList, renderChoiceField, renderTopbarActions, DISPLAY_MODE_OPTIONS, renderHomeSupportingSections, syncLanComponentField, renderBatchControls, renderPanelNotice, renderInfoGrid, renderBatteryReading, renderRelativeTime, relativeTimeLabel, renderActivitySection, renderBackButton, renderMotorSpeedControl, renderCalibrationControls, renderEmptyState, renderHomeContent, renderEnrollmentConfirmation, renderPageHeader, renderDisclosure, renderMobileTabs, renderSnackbar, renderSnackbarRegion, } from './components.mjs';
+import { escapeHtml, renderBlindActions, renderBlindCard, renderBlindStatus, movementStatusFromPositions, renderIcon, renderButton, renderIconButton, renderLinkButton, renderDismissButton, renderDemoBanner, renderRoomGroup, renderRoomSection, renderRoomCollection, renderRoomPicker, roomFromChoice, renderServiceSummary, renderIconLinkButton, renderDestructiveButton, renderConfirmationPanel, renderDeviceList, renderChoiceField, renderTopbarActions, DISPLAY_MODE_OPTIONS, renderHomeSupportingSections, syncLanComponentField, renderBatchControls, renderPanelNotice, renderInfoGrid, renderBatteryReading, renderRelativeTime, relativeTimeLabel, renderActivitySection, renderBackButton, renderMotorSpeedControl, renderCalibrationControls, renderEmptyState, renderHomeContent, renderEnrollmentConfirmation, renderPageHeader, renderDisclosure, renderMobileTabs, renderSnackbar, renderSnackbarRegion, } from './components.mjs';
 import { UI_PAGE_SIZE, windowPage, renderLoadMore } from './pagination.mjs';
 import { changeAdministratorPassphrase, passphraseConfirmationError, passphraseLengthError } from './admin-auth.mjs';
 import { createLazyModule } from './lazy-module.mjs';
@@ -895,8 +895,22 @@ function detailPage(id) {
 }
 export function pageRouteFromHash(hash) {
     const route = hash.replace(/^#/, '') || 'home';
-    return route.startsWith('settings-') ? 'settings' : route;
+    const legacyRoutes = {
+        'settings-appearance': 'device', 'settings-service': 'service', 'settings-checks': 'health', 'settings-health': 'health',
+    };
+    if (route === 'settings' || route === 'settings/')
+        return 'settings/device';
+    if (route === 'service')
+        return 'settings/service';
+    if (route.startsWith('settings-'))
+        return `settings/${legacyRoutes[route] || 'device'}`;
+    if (route.startsWith('settings/')) {
+        const view = route.slice('settings/'.length);
+        return ['device', 'service', 'health', 'backup', 'account', 'maintenance', 'developer'].includes(view) ? route : 'settings/device';
+    }
+    return route;
 }
+function isSettingsRoute(route) { return route.startsWith('settings/'); }
 function page() { return pageRouteFromHash(location.hash); }
 function pageContent(route) {
     if (route.startsWith('details/'))
@@ -990,26 +1004,162 @@ let serverSettingsEtag = null;
 let adminAuth = null;
 let adminAuthError = null;
 let setupChecks = null;
+let diagnosticsCheckedAt = null;
+const serviceSettingsDraftKey = 'somaris-service-settings-draft';
+const serviceSettingsDraftKeys = ['simulator_enabled', 'allowed_origins', 'log_level', 'history_api_enabled', 'history_retention', 'queue_max_outstanding', 'queue_max_queued_per_device', 'adapter_concurrency', 'adapter_scan_window_ms', 'queue_wait_timeout_seconds'];
+function readServiceSettingsDraft() {
+    try {
+        const value = JSON.parse(globalThis.sessionStorage?.getItem(serviceSettingsDraftKey) || 'null');
+        if (!isRecord(value))
+            return null;
+        const draft = {};
+        for (const key of serviceSettingsDraftKeys)
+            if (typeof value[key] === 'string')
+                draft[key] = value[key];
+        return Object.keys(draft).length ? draft : null;
+    }
+    catch {
+        return null;
+    }
+}
+let serviceSettingsDraft = readServiceSettingsDraft();
+let serviceSettingsSaveStatus = null;
+let serviceSettingsSaving = false;
+let serviceSettingsAdvancedExpanded = false;
+let lastCommittedRoute = 'home';
+let portableConfigSelectedFile = null;
 const portableConfigImport = new PortableConfigImportSession();
 let portableConfigImporting = false;
 let portableConfigSourceUrl = readRememberedConfigUrl();
+let portableConfigSourceMode = portableConfigSourceUrl ? 'url' : 'file';
 const portableConfigPreviewNoticeKey = 'portable-config-preview-ready';
 function portableConfigRenderProps() {
     const snapshot = portableConfigImport.snapshot;
     return {
         portableConfigPreview: snapshot.preview,
+        portableConfigPreviewReady: snapshot.previewReady,
         portableConfigFileName: snapshot.fileName,
         portableConfigSourceUrl,
+        portableConfigSourceMode,
         portableConfigError: snapshot.error,
         portableConfigPreviewPending: snapshot.pending,
         portableConfigCanApply: snapshot.canApply,
+        portableConfigState: snapshot.state,
+        portableConfigResult: snapshot.resultMessage,
         portableConfigImporting,
     };
+}
+function serviceSettingsUpdate(draft, settings) {
+    const update = {};
+    if (!draft || !settings)
+        return update;
+    for (const key of serviceSettingsDraftKeys) {
+        const current = settings.values[key];
+        const currentValue = current.value;
+        if (current.locked || current.source === 'env' || draft[key] === undefined)
+            continue;
+        const raw = draft[key] || '';
+        let value = raw;
+        if (key === 'simulator_enabled' || key === 'history_api_enabled')
+            value = raw === 'true';
+        else if (key === 'allowed_origins')
+            value = raw.split(',').map(origin => origin.trim()).filter(Boolean);
+        else if (key !== 'log_level') {
+            const numeric = Number(raw);
+            if (!Number.isSafeInteger(numeric))
+                continue;
+            value = numeric;
+        }
+        const same = Array.isArray(value) && Array.isArray(currentValue)
+            ? value.length === currentValue.length && value.every((item, index) => item === currentValue[index])
+            : value === currentValue;
+        if (!same)
+            update[key] = value;
+    }
+    return update;
+}
+function serviceSettingsHasChanges(draft, settings) {
+    return Object.keys(serviceSettingsUpdate(draft, settings)).length > 0;
+}
+function serviceSettingsDraftIsInvalid(draft, settings) {
+    if (!draft || !settings)
+        return false;
+    const numbers = serviceSettingsDraftKeys.filter(key => !['simulator_enabled', 'allowed_origins', 'log_level', 'history_api_enabled'].includes(key));
+    const limits = { history_retention: [100, 500000], queue_max_outstanding: [1, 1000], queue_max_queued_per_device: [1, 1000], adapter_concurrency: [1, 64], adapter_scan_window_ms: [100, 10000], queue_wait_timeout_seconds: [1, 86400] };
+    for (const key of numbers) {
+        if (draft[key] === undefined)
+            continue;
+        const value = Number(draft[key]);
+        if (!Number.isSafeInteger(value))
+            return true;
+        const [minimum, maximum] = limits[key] || [1, 1000];
+        if (value < minimum || value > maximum)
+            return true;
+    }
+    return false;
+}
+function serviceSettingsDraftFromForm(form) {
+    const values = new FormData(form);
+    const draft = {};
+    for (const key of serviceSettingsDraftKeys) {
+        const entries = values.getAll(key);
+        if (entries.length)
+            draft[key] = String(entries.at(-1) || '');
+    }
+    return draft;
+}
+function persistServiceSettingsDraft(draft) {
+    try {
+        if (!draft)
+            globalThis.sessionStorage?.removeItem(serviceSettingsDraftKey);
+        else
+            globalThis.sessionStorage?.setItem(serviceSettingsDraftKey, JSON.stringify(draft));
+    }
+    catch { /* Keep the draft in memory when browser storage is unavailable. */ }
+}
+function updateServiceSettingsDraftStatus(form) {
+    serviceSettingsDraft = serviceSettingsDraftFromForm(form);
+    serviceSettingsSaveStatus = null;
+    persistServiceSettingsDraft(serviceSettingsDraft);
+    const changed = serviceSettingsHasChanges(serviceSettingsDraft, serverSettings);
+    const invalid = !form.checkValidity() || serviceSettingsDraftIsInvalid(serviceSettingsDraft, serverSettings);
+    const save = form.querySelector('[data-service-save]');
+    const discard = form.querySelector('[data-action="settings-discard"]');
+    if (save)
+        save.disabled = !changed || invalid || serviceSettingsSaving;
+    if (discard)
+        discard.disabled = !changed;
+    const status = form.querySelector('.settings-draft-status');
+    if (status)
+        status.textContent = changed ? 'Unsaved changes' : invalid ? 'Enter values within the allowed ranges.' : '';
+}
+function syncSimulatorPicker(select) {
+    const simulator = state.simulators?.find(item => item.id === select.value);
+    if (!simulator)
+        return;
+    const form = app?.querySelector('form[data-simulator]');
+    if (!form)
+        return;
+    form.dataset.simulator = simulator.id;
+    for (const [name, value] of [['scenario', simulator.scenario || 'normal'], ['wireless_profile', simulator.wireless_profile || 'standard'], ['battery_state', simulator.battery_state || 'unsupported']]) {
+        const control = form.elements.namedItem(name);
+        if (control instanceof HTMLSelectElement)
+            control.value = value;
+    }
+    const reset = app?.querySelector('[data-action^="sim-reset:"]');
+    if (reset)
+        reset.dataset.action = `sim-reset:${encodeURIComponent(simulator.id)}`;
+    const position = app?.querySelector('[data-simulator-position]');
+    if (position) {
+        const movement = movementStatusFromPositions(simulator.current_closed_percent, simulator.target_closed_percent);
+        position.innerHTML = `${renderBlindStatus({ positionPercent: simulator.current_closed_percent, movementStatus: movement, compact: true })}<span class="subtle">Simulator ID ${escapeHtml(simulator.id)}</span>`;
+    }
 }
 function persistPortableConfigUrl(input) {
     if (portableConfigImporting)
         return;
     const value = input.value.trim();
+    portableConfigSourceMode = 'url';
     portableConfigSourceUrl = value;
     if (!value) {
         clearRememberedConfigUrl();
@@ -1031,7 +1181,7 @@ function portableConfigPreviewHasChanges(preview) {
 function portableConfigApplyError(error) {
     const apiError = error;
     if (apiError?.code === 'configuration_state_busy') {
-        return { message: 'Somaris is busy saving live state. Your preview is ready; retry the import in a moment.', stale: false };
+        return { message: 'Somaris is busy saving live state. The selected file is kept; preview it again after a moment.', stale: false };
     }
     if (apiError?.status === 412) {
         return { message: 'Somaris configuration changed after preview. Preview the import again before applying it.', stale: true };
@@ -1046,9 +1196,28 @@ function portableConfigApplySuccessMessage(appearanceSaved, hasChanges) {
     return 'Portable configuration imported.';
 }
 function handlePortableConfigSourceChange(target) {
+    const sourceChoice = closestHtmlElement(target, '[data-config-source]');
+    if (sourceChoice instanceof HTMLInputElement && sourceChoice.checked) {
+        portableConfigSourceMode = sourceChoice.value === 'url' ? 'url' : 'file';
+        if (sourceChoice.value === 'url') {
+            portableConfigSelectedFile = null;
+            portableConfigImport.selectSource(null);
+        }
+        else {
+            portableConfigSourceUrl = '';
+            clearRememberedConfigUrl();
+            portableConfigImport.selectSource(portableConfigSelectedFile);
+        }
+        snackbarQueue.dismissByKey(portableConfigPreviewNoticeKey);
+        render();
+        return true;
+    }
     const portableUrl = closestHtmlElement(target, '[data-config-import-url]');
     if (portableUrl instanceof HTMLInputElement) {
         persistPortableConfigUrl(portableUrl);
+        portableConfigSelectedFile = null;
+        portableConfigImport.selectSource(null);
+        snackbarQueue.dismissByKey(portableConfigPreviewNoticeKey);
         return true;
     }
     const portableFile = closestHtmlElement(target, '[data-config-import-file]');
@@ -1057,10 +1226,13 @@ function handlePortableConfigSourceChange(target) {
     if (portableConfigImporting)
         return true;
     portableConfigSourceUrl = '';
+    portableConfigSourceMode = 'file';
+    portableConfigSelectedFile = portableFile.files?.[0] || null;
+    clearRememberedConfigUrl();
     const urlInput = portableFile.closest('.portable-config-tools')?.querySelector('[data-config-import-url]');
     if (urlInput)
         urlInput.value = '';
-    portableConfigImport.selectFile(portableFile.files?.[0] || null);
+    portableConfigImport.selectFile(portableConfigSelectedFile);
     snackbarQueue.dismissByKey(portableConfigPreviewNoticeKey);
     render();
     return true;
@@ -1070,6 +1242,8 @@ function loadServerSettings(force = false) {
         return serverSettingsLoad;
     if (!force && (serverSettings || serverSettingsError))
         return Promise.resolve();
+    const previousEtag = serverSettingsEtag;
+    const previousAuthenticated = adminAuth?.authenticated;
     if (force) {
         serverSettings = null;
         serverSettingsError = null;
@@ -1088,6 +1262,9 @@ function loadServerSettings(force = false) {
                 throw new Error('The service returned invalid settings.');
             serverSettings = body.data;
             serverSettingsEtag = response.headers.get('ETag');
+            if (previousEtag && serverSettingsEtag && previousEtag !== serverSettingsEtag && portableConfigImport.snapshot.previewReady) {
+                portableConfigImport.invalidatePreview('Service configuration changed. Review the current settings, then preview this file again.');
+            }
         }
         catch (error) {
             serverSettingsError = `Service settings could not be loaded: ${errorMessage(error)}`;
@@ -1104,8 +1281,13 @@ function loadServerSettings(force = false) {
             adminAuth = null;
             adminAuthError = state.demoMode ? null : `Administrator access could not be checked: ${errorMessage(authResult.reason)}`;
         }
+        if (previousAuthenticated !== undefined && previousAuthenticated !== (adminAuth?.authenticated === true) && portableConfigImport.snapshot.previewReady) {
+            portableConfigImport.invalidatePreview('Administrator session changed. Sign in if needed, then preview this file again.');
+        }
         setupChecks = checksResult.status === 'fulfilled' ? checksResult.value : null;
-    })().finally(() => { serverSettingsLoad = null; if (page() === 'settings' || page() === 'service')
+        if (state.diagnostics)
+            diagnosticsCheckedAt = new Date().toISOString();
+    })().finally(() => { serverSettingsLoad = null; if (isSettingsRoute(page()))
         render(); });
     return serverSettingsLoad;
 }
@@ -1114,12 +1296,15 @@ function render() {
         return;
     const route = page();
     document.documentElement.dataset.mobileScreen = document.documentElement.dataset.displayMode === 'mobile' && route === 'home' ? 'focus' : 'scroll';
-    if ((route === 'settings' || route === 'service') && !serverSettings && !serverSettingsError)
+    if (isSettingsRoute(route) && !serverSettings && !serverSettingsError)
         loadServerSettings();
     const revision = ++pageRenderRevision;
     const scrollY = window.scrollY;
     const mobileScrollTop = app.querySelector('.device-list--mobile')?.scrollTop ?? 0;
     const activeElement = document.activeElement;
+    const advancedSettings = app.querySelector('[data-settings-advanced]');
+    if (advancedSettings)
+        serviceSettingsAdvancedExpanded = advancedSettings.open;
     const focusedPositionGraphic = activeElement instanceof HTMLElement ? activeElement.dataset.positionGraphic : null;
     const focusedPositionInput = activeElement instanceof HTMLElement ? activeElement.dataset.positionInput : null;
     const focusedInputId = activeElement instanceof HTMLElement && activeElement.matches('input,select,textarea') ? activeElement.id : '';
@@ -1151,11 +1336,20 @@ function render() {
             app.querySelector(`[data-position-input="${CSS.escape(focusedPositionInput)}"]`)?.focus({ preventScroll: true });
         else if (focusedInputId)
             document.getElementById(focusedInputId)?.focus({ preventScroll: true });
-        const sectionHash = route === 'settings' && location.hash.slice(1).startsWith('settings-') ? location.hash.slice(1) : '';
-        if (sectionHash)
-            document.getElementById(sectionHash)?.scrollIntoView({ block: 'start', behavior: 'instant' });
-        else
+        const routeChanged = route !== lastCommittedRoute;
+        if (isSettingsRoute(route)) {
+            const view = route.slice('settings/'.length);
+            const names = { device: 'This device', service: 'Service', health: 'System health', backup: 'Backup & restore', account: 'Account', maintenance: 'Maintenance', developer: 'Developer' };
+            document.title = `${names[view] || 'Settings'} · Settings · Somaris`;
+            if (routeChanged)
+                app.querySelector('[data-settings-heading]')?.focus({ preventScroll: true });
+            window.scrollTo({ top: 0, behavior: 'instant' });
+        }
+        else {
+            document.title = 'Somaris';
             window.scrollTo({ top: scrollY, behavior: 'instant' });
+        }
+        lastCommittedRoute = route;
     };
     if (route === 'add' && addPageModule.loaded) {
         commit(addPageModule.loaded.renderAddDevicePage({
@@ -1168,7 +1362,7 @@ function render() {
         }));
         return;
     }
-    if ((route === 'settings' || route === 'service') && settingsPageModule.loaded) {
+    if (isSettingsRoute(route) && settingsPageModule.loaded) {
         commit(settingsPageModule.loaded.renderSettingsPage({
             themePreference,
             displayPreference,
@@ -1182,6 +1376,14 @@ function render() {
             adminAuth,
             adminAuthError,
             setupChecks,
+            view: route.slice('settings/'.length),
+            serviceDraft: serviceSettingsDraft,
+            serviceHasChanges: serviceSettingsHasChanges(serviceSettingsDraft, serverSettings),
+            serviceFormInvalid: serviceSettingsDraftIsInvalid(serviceSettingsDraft, serverSettings),
+            serviceSaveStatus: serviceSettingsSaveStatus,
+            serviceSaving: serviceSettingsSaving,
+            advancedExpanded: serviceSettingsAdvancedExpanded,
+            lastCheckedAt: diagnosticsCheckedAt,
             ...portableConfigRenderProps(),
         }));
         return;
@@ -1201,7 +1403,7 @@ function render() {
         }));
         return;
     }
-    if (route === 'add' || route === 'settings' || route === 'service' || route === 'rooms') {
+    if (route === 'add' || isSettingsRoute(route) || route === 'rooms') {
         app.setAttribute('aria-busy', 'true');
         app.innerHTML = '<p class="page-loading" role="status">Loading page…</p>';
         updateTopbar();
@@ -1242,6 +1444,14 @@ function render() {
                     adminAuth,
                     adminAuthError,
                     setupChecks,
+                    view: route.slice('settings/'.length),
+                    serviceDraft: serviceSettingsDraft,
+                    serviceHasChanges: serviceSettingsHasChanges(serviceSettingsDraft, serverSettings),
+                    serviceFormInvalid: serviceSettingsDraftIsInvalid(serviceSettingsDraft, serverSettings),
+                    serviceSaveStatus: serviceSettingsSaveStatus,
+                    serviceSaving: serviceSettingsSaving,
+                    advancedExpanded: serviceSettingsAdvancedExpanded,
+                    lastCheckedAt: diagnosticsCheckedAt,
                     ...portableConfigRenderProps(),
                 }));
         void content.then(commit).catch(() => commit('<div class="notice" role="alert">This page could not be loaded. Try opening it again.</div>'));
@@ -1278,6 +1488,8 @@ export function refreshService(target, request, options = {}) {
                 simulators: simulators,
                 activity: activity,
             });
+            if (target === state)
+                diagnosticsCheckedAt = new Date().toISOString();
             serviceRecovered(target);
             const released = releaseReconciledCommandLocks(target);
             if (released)
@@ -2187,6 +2399,8 @@ const clickActionHandlers = {
     'admin-logout': () => { void logoutAdmin(); return true; },
     'settings-reset': () => { void resetServiceSettings(); return true; },
     'service-restart': () => { void restartService(); return true; },
+    'settings-discard': () => { serviceSettingsDraft = null; persistServiceSettingsDraft(null); serviceSettingsSaveStatus = 'Draft discarded.'; render(); return true; },
+    'settings-health-refresh': () => { void refresh(true).finally(() => loadServerSettings(true)); return true; },
     'config-export': () => { void exportPortableConfig(); return true; },
     'config-preview': () => { void previewPortableConfig(); return true; },
     'config-import': () => { void applyPortableConfig(); return true; },
@@ -2533,37 +2747,45 @@ async function settingsMutation(path, method, payload) {
         throw new Error('The service returned invalid settings.');
     serverSettings = body.data.settings;
     serverSettingsEtag = response.headers.get('ETag');
+    if (portableConfigImport.snapshot.previewReady)
+        portableConfigImport.invalidatePreview('Service settings changed. Preview this file again before applying it.');
 }
 async function submitServiceSettings(form) {
-    const update = {};
-    for (const [key, raw] of new FormData(form).entries()) {
-        if (key === 'simulator_enabled' || key === 'history_api_enabled')
-            update[key] = raw === 'true';
-        else if (key === 'allowed_origins')
-            update[key] = raw.toString().split(',').map(value => value.trim()).filter(Boolean);
-        else if (key === 'log_level')
-            update[key] = raw.toString();
-        else {
-            const value = Number(raw);
-            if (Number.isSafeInteger(value))
-                update[key] = value;
-        }
+    if (!form.reportValidity())
+        return;
+    const draft = serviceSettingsDraftFromForm(form);
+    const update = serviceSettingsUpdate(draft, serverSettings);
+    if (!Object.keys(update).length) {
+        serviceSettingsDraft = null;
+        persistServiceSettingsDraft(null);
+        serviceSettingsSaveStatus = 'No changes to save.';
+        render();
+        return;
     }
-    const button = form.querySelector('button[type="submit"]');
-    if (button)
-        button.disabled = true;
+    serviceSettingsDraft = draft;
+    persistServiceSettingsDraft(draft);
+    serviceSettingsSaving = true;
+    serviceSettingsSaveStatus = null;
+    render();
     try {
         await settingsMutation('/api/control/v1/settings', 'PUT', update);
+        serviceSettingsDraft = null;
+        persistServiceSettingsDraft(null);
+        serviceSettingsSaveStatus = 'Changes saved.';
         await refresh();
         snackbarQueue.push({ message: 'Service settings saved.', tone: 'success' });
     }
     catch (error) {
-        snackbarQueue.push({ message: `Settings could not be saved: ${errorMessage(error)}`, tone: 'error' });
-        render();
+        if (error?.status === 412) {
+            serviceSettingsSaveStatus = 'Settings changed elsewhere. Your draft is kept; review the refreshed values, then save again or discard it.';
+        }
+        else
+            serviceSettingsSaveStatus = `Settings could not be saved: ${errorMessage(error)}`;
+        snackbarQueue.push({ message: serviceSettingsSaveStatus, tone: 'error' });
     }
     finally {
-        if (button)
-            button.disabled = false;
+        serviceSettingsSaving = false;
+        render();
     }
 }
 async function submitAdminSetup(form) {
@@ -2678,14 +2900,20 @@ async function previewPortableConfig() {
     const urlInput = document.querySelector('[data-config-import-url]');
     const fileInput = document.querySelector('[data-config-import-file]');
     const url = urlInput?.value.trim() || portableConfigSourceUrl.trim();
+    let previewFailure = null;
+    let previewSessionExpired = false;
     try {
         if (url) {
+            portableConfigSourceMode = 'url';
+            portableConfigSelectedFile = null;
             portableConfigImport.selectSource(createGitHubRawConfigSource(url));
             portableConfigSourceUrl = url;
             rememberConfigUrl(url);
         }
-        else
-            portableConfigImport.selectFile(fileInput?.files?.[0] || null);
+        else {
+            portableConfigSourceMode = 'file';
+            portableConfigImport.selectFile(portableConfigSelectedFile || fileInput?.files?.[0] || null);
+        }
     }
     catch (error) {
         portableConfigImport.selectSource(null);
@@ -2719,7 +2947,23 @@ async function previewPortableConfig() {
         }
         const data = isRecord(body) && isRecord(body.data) ? { ...body.data, ui_changes: uiChanges } : null;
         return { data, etag: response.headers.get('ETag') };
-    }, errorMessage);
+    }, error => { previewFailure = error; return errorMessage(error); });
+    if (outcome === 'failed' && (previewFailure?.status === 401 || previewFailure?.status === 403)) {
+        try {
+            adminAuth = await api('/api/control/v1/auth');
+            adminAuthError = null;
+            previewSessionExpired = !adminAuth.authenticated;
+            portableConfigImport.setError(adminAuth.authenticated
+                ? 'The service rejected administrator access. Sign out and sign in again, then preview this file again.'
+                : 'Your administrator session expired. Sign in again, then preview this file again.', previewSessionExpired);
+        }
+        catch (authError) {
+            adminAuth = null;
+            adminAuthError = `Administrator access could not be checked: ${errorMessage(authError)}`;
+            previewSessionExpired = true;
+            portableConfigImport.setError('Administrator access could not be confirmed. Sign in again, then preview this file again.', true);
+        }
+    }
     render();
     if (outcome === 'ready') {
         const fileName = portableConfigImport.snapshot.fileName || 'the selected file';
@@ -2736,6 +2980,8 @@ async function applyPortableConfig() {
         render();
         return;
     }
+    if (!portableConfigImport.beginApply())
+        return;
     portableConfigImporting = true;
     render();
     try {
@@ -2771,18 +3017,40 @@ async function applyPortableConfig() {
             }
         }
         const noChanges = !portableConfigPreviewHasChanges(portableConfigImport.snapshot.preview);
-        portableConfigImport.clear();
+        const resultMessage = portableConfigApplySuccessMessage(uiPreferencesSaved, !noChanges);
+        portableConfigImport.completeApply(resultMessage);
+        portableConfigSelectedFile = null;
+        portableConfigSourceUrl = '';
+        portableConfigSourceMode = 'file';
+        clearRememberedConfigUrl();
         snackbarQueue.dismissByKey(portableConfigPreviewNoticeKey);
         await Promise.all([refresh(), loadServerSettings(true)]);
-        const message = portableConfigApplySuccessMessage(uiPreferencesSaved, !noChanges);
-        snackbarQueue.push({ message, tone: uiPreferencesSaved ? 'success' : 'warning' });
+        snackbarQueue.push({ message: resultMessage, tone: uiPreferencesSaved ? 'success' : 'warning' });
     }
     catch (error) {
-        const failure = portableConfigApplyError(error);
+        let failure = portableConfigApplyError(error);
+        let sessionExpired = false;
+        const status = error?.status;
+        if (status === 401 || status === 403) {
+            try {
+                adminAuth = await api('/api/control/v1/auth');
+                adminAuthError = null;
+                sessionExpired = !adminAuth.authenticated;
+                failure = adminAuth.authenticated
+                    ? { message: 'The service rejected administrator access. Sign out and sign in again, then preview this file again.', stale: false }
+                    : { message: 'Your administrator session expired. Sign in again, then preview this file again.', stale: false };
+            }
+            catch (authError) {
+                adminAuth = null;
+                adminAuthError = `Administrator access could not be checked: ${errorMessage(authError)}`;
+                sessionExpired = true;
+                failure = { message: 'Administrator access could not be confirmed. Sign in again, then preview this file again.', stale: false };
+            }
+        }
         if (failure.stale)
             portableConfigImport.invalidatePreview(failure.message);
         else
-            portableConfigImport.setError(failure.message);
+            portableConfigImport.setError(failure.message, sessionExpired);
         render();
     }
     finally {
@@ -2791,11 +3059,24 @@ async function applyPortableConfig() {
     }
 }
 async function restartService() {
-    if (!globalThis.confirm('Restart Somaris now? The deployment needs a restart policy or supervisor to start it again.'))
+    if (!globalThis.confirm('Request a Somaris restart now? The dashboard may disconnect. A restart policy or supervisor must start the service again.'))
         return;
     try {
         await api('/api/control/v1/service/restart', { method: 'POST' });
-        snackbarQueue.push({ message: 'Somaris is restarting.', tone: 'info', duration: 10000 });
+        snackbarQueue.push({ message: 'Restart request accepted. Checking whether Somaris returns…', tone: 'info', duration: 10000 });
+        for (let attempt = 0; attempt < 8; attempt++) {
+            await new Promise(resolve => setTimeout(resolve, 750));
+            try {
+                const response = await fetch('/api/v1/diagnostics', { cache: 'no-store', credentials: 'same-origin', signal: AbortSignal.timeout(2000) });
+                if (!response.ok)
+                    continue;
+                await refresh(true);
+                snackbarQueue.push({ message: 'Somaris responded after the restart request.', tone: 'success' });
+                return;
+            }
+            catch { /* A restart may briefly close the connection; continue bounded checks. */ }
+        }
+        snackbarQueue.push({ message: 'The restart request was accepted, but Somaris did not respond within six seconds. Check the deployment restart policy and service logs.', tone: 'warning' });
     }
     catch (error) {
         snackbarQueue.push({ message: `Restart failed: ${errorMessage(error)}`, tone: 'error' });
@@ -2839,10 +3120,7 @@ if (app) {
                 confirmingBatchAction = null;
             if (initialized) {
                 render();
-                if (next === 'settings' && location.hash.slice(1).startsWith('settings-')) {
-                    requestAnimationFrame(() => document.getElementById(location.hash.slice(1))?.scrollIntoView({ block: 'start', behavior: 'instant' }));
-                }
-                else
+                if (!isSettingsRoute(next))
                     window.scrollTo({ top: routeScrollPositions.get(next) ?? 0, behavior: 'instant' });
             }
             lastRenderedRoute = next;
@@ -2976,6 +3254,12 @@ if (app) {
                 snackbarQueue.resume(item.dataset.snackbarId ?? '', 'focus');
         });
         actionRoot.addEventListener('input', (event) => {
+            const serviceDraftInput = closestHtmlElement(event.target, '[data-service-draft]');
+            const serviceForm = serviceDraftInput?.closest('[data-service-settings]');
+            if (serviceForm) {
+                updateServiceSettingsDraftStatus(serviceForm);
+                return;
+            }
             const passphraseInput = closestHtmlElement(event.target, '[data-codepoint-min], [data-codepoint-max]');
             if (passphraseInput instanceof HTMLInputElement) {
                 syncPassphraseLengthValidity(passphraseInput);
@@ -3064,6 +3348,17 @@ if (app) {
         app.addEventListener('change', (event) => {
             if (handlePortableConfigSourceChange(event.target))
                 return;
+            const simulatorPicker = closestHtmlElement(event.target, '[data-simulator-picker]');
+            if (simulatorPicker instanceof HTMLSelectElement) {
+                syncSimulatorPicker(simulatorPicker);
+                return;
+            }
+            const serviceDraftInput = closestHtmlElement(event.target, '[data-service-draft]');
+            const serviceForm = serviceDraftInput?.closest('[data-service-settings]');
+            if (serviceForm) {
+                updateServiceSettingsDraftStatus(serviceForm);
+                return;
+            }
             const lanDriver = closestHtmlElement(event.target, '[data-lan-driver]');
             if (lanDriver instanceof HTMLSelectElement) {
                 const form = lanDriver.closest('[data-enroll-lan]');

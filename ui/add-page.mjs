@@ -1,5 +1,4 @@
-import { renderAddDeviceEmptyState, renderBackButton, renderButton, renderDisclosure, renderLanEnrollmentForm, renderPageHeader, renderRoomPicker } from './components.mjs';
-import { renderDeviceDiscoveryGroup, renderDeviceSourceBadge, renderObservationFreshness, renderObservationIdentity, suggestDisplayName } from './device-discovery.mjs';
+import { renderAddDeviceEmptyState, renderBackButton, renderButton, renderDeviceDiscoveryGroup, renderDeviceSourceBadge, renderDisclosure, renderLanEnrollmentForm, renderObservationFreshness, renderObservationIdentity, renderPageHeader, renderRoomPicker, suggestDisplayName } from './components.mjs';
 import { escapeHtml } from './escape.mjs';
 import { SHELLY_LAN_DRIVERS } from './lan-enrollment.mjs';
 import { windowPage, renderLoadMore } from './pagination.mjs';

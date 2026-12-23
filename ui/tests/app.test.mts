@@ -31,7 +31,14 @@ test('automatic display mode distinguishes square panels from phones and desktop
 test('hash navigation resolves Rooms and Activity screens and Settings section anchors',()=>{
  assert.equal(pageRouteFromHash('#rooms'),'rooms');
  assert.equal(pageRouteFromHash('#activity'),'activity');
- assert.equal(pageRouteFromHash('#settings-checks'),'settings');
+ assert.equal(pageRouteFromHash('#settings'),'settings/device');
+ assert.equal(pageRouteFromHash('#settings/service'),'settings/service');
+ assert.equal(pageRouteFromHash('#settings/backup'),'settings/backup');
+ assert.equal(pageRouteFromHash('#settings-checks'),'settings/health');
+ assert.equal(pageRouteFromHash('#settings-appearance'),'settings/device');
+ assert.equal(pageRouteFromHash('#settings-service'),'settings/service');
+ assert.equal(pageRouteFromHash('#settings-health'),'settings/health');
+ assert.equal(pageRouteFromHash('#service'),'settings/service');
  assert.equal(pageRouteFromHash('#details/blind-1'),'details/blind-1');
  assert.equal(pageRouteFromHash(''),'home');
 });

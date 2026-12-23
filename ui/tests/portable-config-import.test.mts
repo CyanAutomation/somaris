@@ -179,3 +179,79 @@ test('GitHub raw source rejects an HTML response before parsing it as configurat
  );
  await assert.rejects(source.text(),/did not return a JSON or plain-text file/i);
 });
+
+test('a no-op preview remains reviewable but cannot be applied',async()=>{
+ const session=new PortableConfigImportSession();
+ const noChanges:PortableConfigPreview={
+  setting_changes:[],rooms_added:[],rooms_renamed:[],skipped_environment_settings:['simulator_enabled'],
+  pending_restart:['adapter_concurrency'],
+ };
+ session.selectFile(file('no-op.json',firstConfiguration));
+ assert.equal(await session.preview(
+  async()=>'etag-no-op',
+  async()=>({data:noChanges,etag:'etag-preview-no-op'}),
+  error=>String(error),
+ ),'ready');
+ assert.ok(session.snapshot.preview);
+ assert.equal(session.snapshot.canApply,false);
+ assert.equal(session.snapshot.state,'preview');
+ assert.equal(session.currentApply(),null);
+});
+
+test('browser-only appearance changes make an otherwise empty preview applicable',async()=>{
+ const session=new PortableConfigImportSession();
+ const browserOnly:PortableConfigPreview={
+  setting_changes:[],rooms_added:[],rooms_renamed:[],skipped_environment_settings:[],pending_restart:[],
+  ui_changes:[{key:'theme',current:'auto',imported:'dark'}],
+ };
+ session.selectFile(file('appearance.json',firstConfiguration));
+ assert.equal(await session.preview(
+  async()=>'etag-browser-only',
+  async()=>({data:browserOnly,etag:'etag-preview-browser-only'}),
+  error=>String(error),
+ ),'ready');
+ assert.equal(session.snapshot.canApply,true);
+ assert.equal(session.currentApply()?.fileName,'appearance.json');
+});
+
+test('a failure after preview clears stale applicability while keeping the selected source',async()=>{
+ const session=new PortableConfigImportSession();
+ session.selectFile(file('selected.json',firstConfiguration));
+ assert.equal(await session.preview(
+  async()=>'etag-current',
+  async()=>({data:previewFor('debug'),etag:'etag-preview'}),
+  error=>String(error),
+ ),'ready');
+ assert.equal(session.snapshot.canApply,true);
+
+ session.setError('Configuration import failed: Sign in as the Somaris administrator.');
+
+ assert.equal(session.snapshot.fileName,'selected.json');
+ assert.equal(session.snapshot.preview,null);
+ assert.equal(session.snapshot.canApply,false);
+ assert.equal(session.snapshot.state,'failed');
+ assert.equal(session.currentApply(),null);
+});
+
+test('import session follows applying and applied states and reports its result',async()=>{
+ const session=new PortableConfigImportSession();
+ session.selectFile(file('change.json',firstConfiguration));
+ await session.preview(async()=>'etag',async()=>({data:previewFor('debug'),etag:'etag-preview'}),error=>String(error));
+ assert.equal(session.beginApply(),true);
+ assert.equal(session.snapshot.state,'applying');
+ session.completeApply('Service settings imported.');
+ assert.equal(session.snapshot.state,'applied');
+ assert.equal(session.snapshot.fileName,null);
+ assert.equal(session.snapshot.resultMessage,'Service settings imported.');
+});
+
+test('expired administrator sessions clear preview capability but retain the selected source',async()=>{
+ const session=new PortableConfigImportSession();
+ session.selectFile(file('kept.json',firstConfiguration));
+ await session.preview(async()=>'etag',async()=>({data:previewFor('debug'),etag:'etag-preview'}),error=>String(error));
+ session.setError('Your administrator session expired.',true);
+ assert.equal(session.snapshot.state,'session-expired');
+ assert.equal(session.snapshot.fileName,'kept.json');
+ assert.equal(session.snapshot.preview,null);
+ assert.equal(session.currentApply(),null);
+});

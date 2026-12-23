@@ -15,6 +15,18 @@ import {
 import {escapeHtml} from './escape.mjs';
 import type {AdminAuthStatus, Diagnostics, PortableConfigPreview, SettingsSnapshot, SetupChecks, Simulator} from './types.mjs';
 
+export type SettingsView='device'|'service'|'health'|'backup'|'account'|'maintenance'|'developer';
+
+const sectionItems:readonly {view:SettingsView;label:string}[]=[
+ {view:'device',label:'This device'},
+ {view:'service',label:'Service'},
+ {view:'health',label:'System health'},
+ {view:'backup',label:'Backup & restore'},
+ {view:'account',label:'Account'},
+ {view:'maintenance',label:'Maintenance'},
+ {view:'developer',label:'Developer'},
+];
+
 export function renderSettingsPage({
   themePreference,
   displayPreference,
@@ -31,10 +43,21 @@ export function renderSettingsPage({
   portableConfigPreview = null,
   portableConfigFileName = null,
   portableConfigSourceUrl = '',
+  portableConfigSourceMode='file',
   portableConfigError = null,
   portableConfigPreviewPending = false,
   portableConfigCanApply = false,
   portableConfigImporting = false,
+  portableConfigState='idle',
+  portableConfigResult=null,
+  view='device',
+  serviceDraft=null,
+  serviceHasChanges=false,
+  serviceFormInvalid=false,
+  serviceSaveStatus=null,
+  serviceSaving=false,
+  advancedExpanded=false,
+  lastCheckedAt=null,
 }: {
   themePreference: string;
   displayPreference: string;
@@ -51,130 +74,177 @@ export function renderSettingsPage({
   portableConfigPreview?:PortableConfigPreview|null;
   portableConfigFileName?:string|null;
   portableConfigSourceUrl?:string;
+  portableConfigSourceMode?:'file'|'url';
   portableConfigError?:string|null;
   portableConfigPreviewPending?:boolean;
   portableConfigCanApply?:boolean;
   portableConfigImporting?:boolean;
+  portableConfigState?:'idle'|'selected'|'preparing'|'preview'|'applying'|'applied'|'failed'|'session-expired';
+  portableConfigResult?:string|null;
+  view?:SettingsView;
+  serviceDraft?:Record<string,string>|null;
+  serviceHasChanges?:boolean;
+  serviceFormInvalid?:boolean;
+  serviceSaveStatus?:string|null;
+  serviceSaving?:boolean;
+  advancedExpanded?:boolean;
+  lastCheckedAt?:string|null;
 }): string {
-  const scanner = diagnostics?.scanner;
-  const fields = demoMode
-    ? [{label:'Simulated blinds',value:simulators?.length ?? managedCount}]
-    : [
-      {label:'Bluetooth adapter',value:scanner?.adapter_available ? 'Available' : 'Unavailable'},
-      {label:'Scanner',value:scanner?.status || 'Unavailable'},
-      {label:'Blind signals found',value:scanner?.soma_advertisements_seen ?? '—'},
-      {label:'Last scan issue',value:scanner?.last_error_code || 'None reported'},
-      {label:'Telemetry history',value:diagnostics?.history_enabled ? 'Enabled' : 'Not enabled'},
-      {label:'Simulators',value:simulators?.length ?? 'Unavailable'},
-    ];
-  const notUsed = demoMode ? [
-    {label:'Bluetooth adapter',value:'Not used here'},
-    {label:'Scanner',value:'Not used here'},
-    {label:'Blind signals found',value:'Not collected'},
-    {label:'Scanner errors',value:'Not applicable'},
-    {label:'Telemetry history',value:diagnostics?.history_enabled ? 'Enabled' : 'Not used here'},
-  ] : [];
-  const serviceSummary = serviceError
-    ? 'The service connection needs attention'
-    : demoMode
-      ? diagnostics?.simulator_ready ? 'Everything is working' : 'The simulator is unavailable'
-      : scanner?.adapter_available ? 'Everything is working' : 'Bluetooth scanning is unavailable';
-  const notUsedMarkup = demoMode ? renderInfoGrid(notUsed) : '';
-  const simulatorMarkup = demoMode ? '' : renderSimulatorControls(simulators);
-  const settingsMarkup = serverSettingsError
-    ? `<section id="settings-service" class="panel settings-service-config"><h2>${demoMode?'Self-hosted service settings':'Service configuration'}</h2>${demoMode?'<p class="notice">Unavailable in the hosted demo. These service settings require a self-hosted Somaris service.</p>':''}<p class="message warn" role="alert">${escapeHtml(serverSettingsError)}</p></section>`
-    : serverSettings
-      ? renderServiceSettings(serverSettings, demoMode, adminAuth, adminAuthError, portableConfigPreview, portableConfigFileName, portableConfigSourceUrl, portableConfigError, portableConfigPreviewPending, portableConfigCanApply, portableConfigImporting)
-      : `<section id="settings-service" class="panel settings-service-config"><h2>${demoMode?'Self-hosted service settings':'Service configuration'}</h2>${demoMode?'<p class="notice">Unavailable in the hosted demo. These settings are available with a self-hosted Somaris service.</p>':''}<p class="subtle" role="status">Loading service settings…</p></section>`;
+  const health=healthSummary({demoMode,diagnostics,serviceError,setupChecks,lastCheckedAt});
   const sectionNavigation=renderSectionNavigation({
     label:'Settings sections',
     className:'settings-section-nav',
-    items:[
-      {href:'#settings-appearance',label:'Appearance'},
-      {href:'#settings-service',label:'Service settings'},
-      {href:'#settings-checks',label:'Setup checks'},
-      {href:'#settings-health',label:'Service status'},
-    ],
+    activeHref:`#settings/${view}`,
+    items:sectionItems.map(item=>({
+      href:`#settings/${item.view}`,
+      label:item.view==='health'&&health.tone==='warn'?'System health · Review needed':item.label,
+      icon:item.view==='health'&&health.tone==='warn'?'warning':undefined,
+    })),
   });
-  return `${renderPageHeader({title:'Settings',backMarkup:renderBackButton()})}${sectionNavigation}${renderThemePreferenceControl(themePreference,displayPreference)}${settingsMarkup}${renderSetupChecks(setupChecks,demoMode)}<section id="settings-health" class="settings-service"><h2>Service status</h2>${renderServiceHealthSummary({summary:serviceSummary,fields,notUsedMarkup})}${simulatorMarkup}</section>`;
+  const views:Record<SettingsView,{title:string;description:string;content:string}>={
+   device:{title:'This device',description:'Choose how Somaris looks on this screen.',content:renderThemePreferenceControl(themePreference,displayPreference,false)},
+   service:{title:'Service',description:'Review effective service preferences and deployment locks.',content:renderServiceSettings({settings:serverSettings,demoMode,adminAuth,serverSettingsError,draft:serviceDraft,hasChanges:serviceHasChanges,invalid:serviceFormInvalid,saveStatus:serviceSaveStatus,saving:serviceSaving,advancedExpanded})},
+   health:{title:'System health',description:'Current service checks and network scope.',content:renderSystemHealth({demoMode,diagnostics,serviceError,setupChecks,lastCheckedAt,summary:health})},
+   backup:{title:'Backup & restore',description:'Move selected configuration between Somaris installations.',content:renderBackup({demoMode,adminAuth,adminAuthError,portableConfigPreview,portableConfigFileName,portableConfigSourceUrl,portableConfigSourceMode,portableConfigError,portableConfigPreviewPending,portableConfigCanApply,portableConfigImporting,portableConfigState,portableConfigResult})},
+   account:{title:'Account',description:'Manage administrator access for service settings.',content:renderAccount({demoMode,adminAuth,adminAuthError})},
+   maintenance:{title:'Maintenance',description:'Restore service defaults or request a supervised restart.',content:renderMaintenance({demoMode,adminAuth,serverSettings})},
+   developer:{title:'Developer',description:'Configure enabled self-hosted simulator instances.',content:renderDeveloper({demoMode,simulators,serverSettings})},
+  };
+  const selected=views[view]??views.device;
+  return `${renderPageHeader({title:'Settings',description:'Configure this device and the Somaris service.',backMarkup:renderBackButton()})}<div class="settings-layout">${sectionNavigation}<section class="settings-view" aria-labelledby="settings-view-heading"><h2 id="settings-view-heading" tabindex="-1" data-settings-heading>${escapeHtml(selected.title)}</h2><p class="settings-view__intro">${escapeHtml(selected.description)}</p>${selected.content}</section></div>`;
 }
 
-function renderServiceSettings(
-  settings: SettingsSnapshot,
-  demoMode: boolean,
-  adminAuth: AdminAuthStatus | null,
-  adminAuthError: string | null,
-  portableConfigPreview:PortableConfigPreview|null,
-  portableConfigFileName:string|null,
-  portableConfigSourceUrl:string,
-  portableConfigError:string|null,
-  portableConfigPreviewPending:boolean,
-  portableConfigCanApply:boolean,
-  portableConfigImporting:boolean,
-): string {
+function renderServiceSettings({settings,demoMode,adminAuth,serverSettingsError,draft,hasChanges,invalid,saveStatus,saving,advancedExpanded}: {
+ settings:SettingsSnapshot|null;demoMode:boolean;adminAuth:AdminAuthStatus|null;serverSettingsError:string|null;
+ draft:Record<string,string>|null;hasChanges:boolean;invalid:boolean;saveStatus:string|null;saving:boolean;advancedExpanded:boolean;
+}): string {
+  if(serverSettingsError)return `<p class="message warn" role="alert">${escapeHtml(serverSettingsError)}</p>`;
+  if(!settings)return '<p class="subtle" role="status">Loading service settings…</p>';
   const rows = [
     ['simulator_enabled','Simulated blinds',settings.values.simulator_enabled,'boolean'],
-    ['allowed_origins','Browser access from other sites',settings.values.allowed_origins,'origins'],
+    ['allowed_origins','Allowed browser origins',settings.values.allowed_origins,'origins'],
     ['log_level','Log level',settings.values.log_level,'log_level'],
-    ['history_api_enabled','Telemetry history API',settings.values.history_api_enabled,'boolean'],
+    ['history_api_enabled','Keep blind history',settings.values.history_api_enabled,'boolean'],
     ['history_retention','History retention',settings.values.history_retention,'number'],
     ['queue_max_outstanding','Maximum outstanding commands',settings.values.queue_max_outstanding,'number'],
     ['queue_max_queued_per_device','Maximum queued commands per blind',settings.values.queue_max_queued_per_device,'number'],
-    ['adapter_concurrency','Adapter concurrency',settings.values.adapter_concurrency,'number'],
+    ['adapter_concurrency','Simultaneous Bluetooth operations',settings.values.adapter_concurrency,'number'],
     ['adapter_scan_window_ms','Bluetooth scan window',settings.values.adapter_scan_window_ms,'number'],
     ['queue_wait_timeout_seconds','Queue wait timeout',settings.values.queue_wait_timeout_seconds,'number'],
   ] as const;
   const authenticated = adminAuth?.authenticated === true;
   const renderRow = ([key,label,setting,kind]: typeof rows[number]): string => {
-    const value = Array.isArray(setting.value)
-      ? setting.value.join(', ') || 'None'
-      : typeof setting.value === 'boolean'
-        ? key === 'history_api_enabled' ? setting.value ? 'Enabled' : 'Disabled' : setting.value ? 'On' : 'Off'
-        : String(setting.value);
-    const control = demoMode || setting.locked || !authenticated
-      ? `<p class="setting-value">${escapeHtml(value)}</p>`
-      : renderSettingControl(key,label,kind,setting.value);
-    const source = setting.source === 'env'
-      ? `Set by ${environmentVariableFor(key)}; remove it from your environment to manage it here.`
-      : setting.source === 'file' ? 'Saved in /data/settings.json.' : 'Built-in default.';
-    const restart = setting.requires_restart ? ' Restart required to apply changes.' : '';
-    return `<div class="settings-row" data-setting="${key}"><div><strong>${label}</strong>${control}<p class="subtle">${escapeHtml(source + restart)}</p><p class="subtle setting-constraints">Allowed: ${escapeHtml(setting.constraints.join(', '))}</p></div></div>`;
+    const editable=authenticated&&!demoMode&&!setting.locked;
+    const value=draft?.[key]??setting.value;
+    const displayValue=Array.isArray(setting.value)?setting.value.join(', ')||'None':typeof setting.value==='boolean'?setting.value?'On':'Off':String(setting.value);
+    const control=editable?renderSettingControl(key,label,kind,value):`<span class="setting-value">${escapeHtml(displayValue)}</span>`;
+    const managed=setting.locked||setting.source==='env';
+    const lock=managed?'<span class="setting-lock"><span aria-hidden="true">🔒</span> Managed by deployment</span>':'';
+    const source=setting.source==='env'?`Set by ${environmentVariableFor(key)}. Remove the environment override to manage it here.`:setting.source==='file'?'Saved in the service settings file.':'Built-in default.';
+    const details=`<details class="setting-source"><summary>Source and limits</summary><p>${escapeHtml(source)}${setting.requires_restart?' A service restart is required after a change.':''}</p>${setting.constraints.length?`<p>Accepted values: ${escapeHtml(setting.constraints.join(', '))}</p>`:''}<code>${escapeHtml(key)}</code></details>`;
+    return `<div class="settings-row${editable?' settings-row--editable':''}" data-setting="${key}"${setting.locked?' data-locked="true"':''}><div><div class="settings-row__heading"><strong>${escapeHtml(label)}</strong>${lock}</div>${control}${details}</div></div>`;
   };
-  const authPanel = renderAdminAuth(demoMode,adminAuth,adminAuthError,authenticated);
-  const saveForm = `<form data-service-settings><div class="settings-rows">${rows.slice(0,5).map(renderRow).join('')}</div><h3>Advanced</h3><div class="settings-rows settings-advanced">${rows.slice(5).map(renderRow).join('')}</div><div class="settings-actions"><button class="button" type="submit"${!authenticated||demoMode?' disabled':''}>Save service settings</button>${authenticated&&!demoMode?'<button class="button secondary" type="button" data-action="settings-reset">Reset service settings</button><button class="button secondary" type="button" data-action="service-restart">Restart service</button>':''}</div></form>`;
-  const content = demoMode
-    ? `<p class="notice">Self-hosted service settings are unavailable in the hosted demo. Values below are reference only and cannot be changed here.</p><div class="settings-rows">${rows.slice(0,5).map(renderRow).join('')}</div><h3>Advanced</h3><div class="settings-rows settings-advanced">${rows.slice(5).map(renderRow).join('')}</div>`
-    : `${authPanel}${saveForm}${authenticated?renderPortableConfigImport({
-      fileName:portableConfigFileName,
-      sourceUrl:portableConfigSourceUrl,
-      preview:portableConfigPreview,
-      error:portableConfigError,
-      previewPending:portableConfigPreviewPending,
-      canApply:portableConfigCanApply,
-      applying:portableConfigImporting,
-     }):''}`;
-  const pending = settings.pending_restart.length
-    ? `<p class="message warn">Restart required for: ${escapeHtml(settings.pending_restart.join(', '))}.</p>` : '';
-  return `<section id="settings-service" class="panel settings-service-config"><h2>${demoMode?'Self-hosted service settings':'Service'}</h2>${content}${pending}</section>`;
+  const lockedCount=rows.filter(([, ,setting])=>setting.locked||setting.source==='env').length;
+  const summary=lockedCount?`${lockedCount} ${lockedCount===1?'setting is':'settings are'} managed by this deployment.`:'All service settings are managed from this page.';
+  const statusText=saveStatus||(hasChanges?'Unsaved changes':'');
+  const status=`<p class="settings-draft-status" role="status">${escapeHtml(statusText)}</p>`;
+  const content=demoMode?'<p class="notice">The hosted demo is read-only. These service values are shown for reference and cannot be changed here.</p>':!authenticated?'<p class="notice">Sign in as the Somaris administrator to edit service settings. <a href="#settings/account">Open Account</a>.</p>':'';
+  const settingsRows=`<div class="settings-rows">${rows.slice(0,5).map(renderRow).join('')}</div><details class="settings-advanced" data-settings-advanced${advancedExpanded?' open':''}><summary>Advanced settings</summary><div class="settings-rows">${rows.slice(5).map(renderRow).join('')}</div></details>`;
+  const form=authenticated&&!demoMode?`<form data-service-settings>${settingsRows}<div class="settings-save-bar">${status}<div class="settings-actions"><button class="button" type="submit" data-service-save${!hasChanges||invalid||saving?' disabled':''}>${saving?'Saving…':'Save changes'}</button><button class="button secondary" type="button" data-action="settings-discard"${!hasChanges?' disabled':''}>Discard</button></div></div></form>`:`<div class="settings-rows">${settingsRows}</div>`;
+  return `<section class="panel settings-service-config">${content}<p class="settings-lock-summary">${escapeHtml(summary)} <a href="#settings/maintenance">Maintenance actions</a> are separate.</p>${form}</section>`;
+}
+
+function healthSummary({demoMode,diagnostics,serviceError,setupChecks,lastCheckedAt}: {
+ demoMode:boolean;diagnostics:Diagnostics|null;serviceError:string|null;setupChecks:SetupChecks|null;lastCheckedAt:string|null;
+}):{label:string;tone:'good'|'warn'|'bad';message:string;stale:boolean} {
+ const stale=!!lastCheckedAt&&Date.now()-Date.parse(lastCheckedAt)>60_000;
+ if(serviceError)return {label:'Service unavailable',tone:'bad',message:'Somaris did not return the latest status. Check the connection and refresh.',stale:true};
+ if(!diagnostics)return {label:'Checking service',tone:'warn',message:'Waiting for the first service response.',stale:false};
+ if(stale)return {label:'Status may be stale',tone:'warn',message:'The last status response is more than a minute old.',stale:true};
+ if(demoMode)return diagnostics.simulator_ready
+  ?{label:'Simulator available',tone:'good',message:'This hosted demo uses simulated blinds; Bluetooth checks do not apply.',stale:false}
+  :{label:'Simulator unavailable',tone:'bad',message:'The hosted demo simulator did not report ready.',stale:false};
+ if(!setupChecks)return {label:'Health checks unavailable',tone:'warn',message:'The service responded, but setup checks could not be loaded.',stale:false};
+ const checks=setupChecks.checks;
+ if(checks.some(check=>check.status==='attention'||check.status==='not_configured'))return {label:'Needs attention',tone:'warn',message:'One or more setup checks need attention. Review the first item below.',stale:false};
+ if(checks.some(check=>check.status==='local_only'))return {label:'Local network only',tone:'warn',message:'The service reports local publishing. This does not confirm network reachability or authenticate blind-control requests.',stale:false};
+ if(checks.length&&checks.every(check=>check.status==='ok'||check.status==='not_applicable'))return {label:'Checks passed',tone:'good',message:'The returned setup checks passed or do not apply to this service mode.',stale:false};
+ return {label:'Status incomplete',tone:'warn',message:'Some setup checks returned an unrecognized status.',stale:false};
+}
+
+function renderSystemHealth({demoMode,diagnostics,serviceError,setupChecks,lastCheckedAt,summary}: {
+ demoMode:boolean;diagnostics:Diagnostics|null;serviceError:string|null;setupChecks:SetupChecks|null;lastCheckedAt:string|null;
+ summary:{label:string;tone:'good'|'warn'|'bad';message:string;stale:boolean};
+}):string {
+ const icon=summary.tone==='good'?'✓':summary.tone==='bad'?'×':'!';
+ const checked=lastCheckedAt&&Number.isFinite(Date.parse(lastCheckedAt))
+  ?`Last checked <time datetime="${escapeHtml(new Date(lastCheckedAt).toISOString())}">${escapeHtml(new Date(lastCheckedAt).toLocaleString())}</time>.`
+  :'Last checked time unavailable.';
+ const adapter=diagnostics?.scanner?.adapter_available;
+ const bluetooth=demoMode
+  ?'<p class="subtle">Bluetooth is not used in the hosted demo.</p>'
+  :`<div class="settings-bluetooth"><div><h3>Bluetooth connection</h3><p>${adapter===true?'A BlueZ adapter is reported available.':adapter===false?'A BlueZ adapter is not reported available.':'Adapter status is unavailable.'}</p></div><details><summary>Socket and adapter details</summary><p>D-Bus socket presence does not prove that the host authorizes Somaris to access BlueZ.</p><p>${escapeHtml(diagnostics?.scanner?.status||'Scanner status unavailable.')}</p></details></div>`;
+ const raw=demoMode?'':`<details class="settings-diagnostics"><summary>Technical diagnostics</summary>${renderInfoGrid([
+  {label:'Scanner status',value:diagnostics?.scanner?.status||'Unavailable'},
+  {label:'Signals observed',value:diagnostics?.scanner?.soma_advertisements_seen??'Not reported'},
+  {label:'Last scanner error code',value:diagnostics?.scanner?.last_error_code||'None reported'},
+  {label:'Blind history',value:diagnostics?.history_enabled?'Enabled':'Disabled'},
+ ])}</details>`;
+ const problemCount=setupChecks?.checks.filter(check=>check.status==='attention'||check.status==='not_configured').length??0;
+ const problemNote=problemCount?`<p class="health-problem-count">${problemCount} ${problemCount===1?'check needs':'checks need'} attention.</p>`:'';
+ return `<section class="settings-health-card settings-health-card--${summary.tone}" role="status"><div class="settings-health-card__icon" aria-hidden="true">${icon}</div><div class="settings-health-card__copy"><p class="eyebrow">Current status</p><h3>${escapeHtml(summary.label)}</h3><p>${escapeHtml(summary.message)}</p><p class="subtle">${checked}</p></div>${renderButton({label:'Refresh checks',action:'settings-health-refresh',icon:'refresh',variant:'secondary settings-health-refresh'})}</section>${problemNote}${bluetooth}${renderSetupChecks(setupChecks,demoMode)}${raw}<section class="settings-network-note"><h3>Network access</h3><p>Administrator sign-in protects service settings. It does not authenticate requests to the physical blind-control API. A localhost or LAN publishing setting describes configuration, not who can reach the service; CORS does not authenticate every client.</p><a href="https://github.com/CyanAutomation/somaris#api" target="_blank" rel="noreferrer">Read the trusted-network guidance</a></section>`;
+}
+
+function renderBackup({demoMode,adminAuth,adminAuthError,portableConfigPreview,portableConfigFileName,portableConfigSourceUrl,portableConfigSourceMode,portableConfigError,portableConfigPreviewPending,portableConfigCanApply,portableConfigImporting,portableConfigState,portableConfigResult}: {
+ demoMode:boolean;adminAuth:AdminAuthStatus|null;adminAuthError:string|null;portableConfigPreview:PortableConfigPreview|null;portableConfigFileName:string|null;portableConfigSourceUrl:string;portableConfigSourceMode:'file'|'url';
+ portableConfigError:string|null;portableConfigPreviewPending:boolean;portableConfigCanApply:boolean;portableConfigImporting:boolean;
+ portableConfigState:'idle'|'selected'|'preparing'|'preview'|'applying'|'applied'|'failed'|'session-expired';portableConfigResult:string|null;
+}):string {
+ if(demoMode)return '<section class="panel"><p class="notice">Portable configuration is unavailable in the hosted demo. The demo does not write service settings or portable configuration.</p></section>';
+ const blocked=!adminAuth?.authenticated;
+ const access=blocked?`<p class="notice">Administrator sign-in is required to export or import configuration. <a href="#settings/account">Open Account</a>. After signing in, preview the selected file again.</p>${adminAuthError?`<p class="message warn" role="alert">${escapeHtml(adminAuthError)}</p>`:''}`:'';
+ return `<section class="panel settings-backup">${access}${renderPortableConfigImport({fileName:portableConfigFileName,sourceUrl:portableConfigSourceUrl,sourceMode:portableConfigSourceMode,preview:portableConfigPreview,error:portableConfigError,previewPending:portableConfigPreviewPending,previewReady:!!portableConfigPreview,canApply:portableConfigCanApply,applying:portableConfigImporting,state:portableConfigState,resultMessage:portableConfigResult,blocked})}</section>`;
+}
+
+function renderAccount({demoMode,adminAuth,adminAuthError}: {demoMode:boolean;adminAuth:AdminAuthStatus|null;adminAuthError:string|null}):string {
+ if(demoMode)return '<section class="panel"><p class="notice">The hosted demo has no administrator account or service settings to manage.</p></section>';
+ return `<section class="panel settings-account">${renderAdminAuth(false,adminAuth,adminAuthError,adminAuth?.authenticated===true)}</section>`;
+}
+
+function renderMaintenance({demoMode,adminAuth,serverSettings}: {demoMode:boolean;adminAuth:AdminAuthStatus|null;serverSettings:SettingsSnapshot|null}):string {
+ if(demoMode)return '<section class="panel"><p class="notice">Maintenance actions are unavailable in the read-only hosted demo.</p></section>';
+ if(!adminAuth?.authenticated)return '<section class="panel"><p class="notice">Sign in as the Somaris administrator to use maintenance actions. <a href="#settings/account">Open Account</a>.</p></section>';
+ const pending=serverSettings?.pending_restart||[];
+ const restartStatus=pending.length?`<p class="message warn">Restart pending for: ${escapeHtml(pending.join(', '))}.</p>`:'<p class="subtle">No restart-required setting changes are pending.</p>';
+ return `<section class="panel settings-maintenance"><article><h3>Restore service defaults</h3><p>Reset settings that Somaris manages in its settings file to built-in defaults. Deployment environment overrides remain in control and are not removed.</p>${renderButton({label:'Restore service defaults',action:'settings-reset',variant:'secondary'})}</article><article><h3>Restart service</h3><p>A restart request can disconnect the dashboard briefly. Somaris needs a restart policy or supervisor to come back online; an accepted request does not confirm recovery.</p>${restartStatus}${renderButton({label:'Restart service',action:'service-restart'})}</article></section>`;
+}
+
+function renderDeveloper({demoMode,simulators,serverSettings}: {demoMode:boolean;simulators:Simulator[]|null;serverSettings:SettingsSnapshot|null}):string {
+ if(demoMode)return '<section class="panel"><p class="notice">Developer simulator controls are hidden in the hosted demo.</p></section>';
+ if(serverSettings?.values.simulator_enabled.value!==true)return '<section class="panel"><p class="subtle">Enable simulated blinds in Service to use developer controls.</p><a href="#settings/service">Open Service settings</a></section>';
+ if(!simulators?.length)return '<section class="panel"><p class="subtle">No simulator instances are available.</p></section>';
+ return renderSimulatorControls(simulators);
 }
 
 function renderSettingControl(key: string,label: string,kind: string,value: unknown):string {
   const id=`setting-${key}`;
   if(kind==='boolean'){
-    const selected=value===true?'true':'false';
-    return `<label class="field" for="${id}"><span>${label}</span><select id="${id}" name="${key}"><option value="true"${selected==='true'?' selected':''}>On</option><option value="false"${selected==='false'?' selected':''}>Off</option></select></label>`;
+    const selected=value===true||value==='true';
+    return `<label class="settings-toggle" for="${id}"><input type="hidden" name="${key}" value="false"><input id="${id}" name="${key}" type="checkbox" value="true" data-service-draft${selected?' checked':''}><span>${escapeHtml(label)}</span></label>`;
   }
   if(kind==='log_level'){
     const current=String(value);
-    return `<label class="field" for="${id}"><span>${label}</span><select id="${id}" name="${key}">${['error','warn','info','debug'].map(level=>`<option value="${level}"${current===level?' selected':''}>${level}</option>`).join('')}</select></label>`;
+    return `<label class="field" for="${id}"><span>${escapeHtml(label)}</span><select id="${id}" name="${key}" data-service-draft>${['error','warn','info','debug'].map(level=>`<option value="${level}"${current===level?' selected':''}>${level}</option>`).join('')}</select></label>`;
   }
   if(kind==='origins'){
     const origins=Array.isArray(value)?value.join(', '):'';
-    return `<label class="field" for="${id}"><span>${label}</span><input id="${id}" name="${key}" type="text" value="${escapeHtml(origins)}" placeholder="https://dashboard.example" autocomplete="off"></label>`;
+    const text=typeof value==='string'?value:origins;
+    return `<label class="field" for="${id}"><span>${escapeHtml(label)}</span><input id="${id}" name="${key}" type="text" value="${escapeHtml(text)}" placeholder="https://dashboard.example" autocomplete="off" data-service-draft></label>`;
   }
   const ranges:Record<string,[number,number,number]>={history_retention:[100,500000,1],queue_max_outstanding:[1,1000,1],queue_max_queued_per_device:[1,1000,1],adapter_concurrency:[1,64,1],adapter_scan_window_ms:[100,10000,1],queue_wait_timeout_seconds:[1,86400,1]};
   const [min,max,step]=ranges[key]||[1,1000,1];
-  return `<label class="field" for="${id}"><span>${label}</span><input id="${id}" name="${key}" type="number" min="${min}" max="${max}" step="${step}" value="${Number(value)}"></label>`;
+  const text=typeof value==='string'?value:String(Number(value));
+  return `<label class="field" for="${id}"><span>${escapeHtml(label)}</span><input id="${id}" name="${key}" type="number" min="${min}" max="${max}" step="${step}" value="${escapeHtml(text)}" required data-service-draft></label>`;
 }
 
 function environmentVariableFor(key:string):string {
@@ -200,23 +270,25 @@ function renderAdminAuth(demoMode:boolean,auth:AdminAuthStatus|null,error:string
 function renderSetupChecks(checks:SetupChecks|null,demoMode=false):string {
   if(demoMode)return '<section id="settings-checks" class="panel settings-setup-checks"><h2>Setup checks</h2><p class="subtle">Self-hosted deployment checks are not used in this demo.</p></section>';
   if(!checks)return '<section id="settings-checks" class="panel settings-setup-checks"><h2>Setup checks</h2><p class="subtle" role="status">Checking Bluetooth and storage…</p></section>';
-  const rows=checks.checks.map(check=>`<article class="setup-check setup-check--${escapeHtml(check.status)}"><div><strong>${escapeHtml(check.label)}</strong><p>${escapeHtml(check.message)}</p>${check.fix?`<p><strong>Next steps</strong></p><pre><code>${escapeHtml(check.fix)}</code></pre>`:''}</div></article>`).join('');
-  return `<section id="settings-checks" class="panel settings-setup-checks"><h2>Setup checks</h2><p class="subtle">Checks explain common Compose, Bluetooth, and storage issues.</p><div class="setup-checks">${rows}</div></section>`;
+  const priority:Record<string,number>={attention:0,not_configured:0,local_only:1,ok:2,not_applicable:3};
+  const labels:Record<string,string>={attention:'Needs attention',not_configured:'Not configured',local_only:'Local only',ok:'Passed',not_applicable:'Not applicable'};
+  const ordered=[...checks.checks].sort((a,b)=>(priority[a.status]??4)-(priority[b.status]??4));
+  const rows=ordered.map(check=>`<article class="setup-check setup-check--${escapeHtml(check.status)}" data-check-status="${escapeHtml(check.status)}"><div><div class="setup-check__heading"><strong>${escapeHtml(check.label)}</strong><span>${escapeHtml(labels[check.status]||'Status unavailable')}</span></div><p>${escapeHtml(check.message)}</p>${check.fix?`<details><summary>Suggested next steps</summary><pre><code>${escapeHtml(check.fix)}</code></pre></details>`:''}</div></article>`).join('');
+  return `<section id="settings-checks" class="settings-setup-checks"><h3>Setup checks</h3><p class="subtle">Checks describe service and deployment conditions. They do not confirm that a client can reach the published address.</p><div class="setup-checks">${rows}</div></section>`;
 }
 
 function renderSimulatorControls(simulators: Simulator[] | null): string {
   if (!simulators?.length) return '';
   type SimulatorOption = readonly [string,string];
   const options = (values: readonly SimulatorOption[], current: string): string => values
-    .map(([value,label]) => `<option value="${value}" ${value===current?'selected':''}>${label}</option>`)
+    .map(([value,label]) => `<option value="${escapeHtml(value)}"${value===current?' selected':''}>${escapeHtml(label)}</option>`)
     .join('');
   const scenarios = [['normal','Normal'],['pre_write_failure','Connection failure'],['outcome_unknown','Unknown outcome'],['gatt_write_error','Write error'],['telemetry_paused','Telemetry paused']] as const;
   const profiles = [['standard','Standard'],['hallway_observed','Hallway observed'],['hallway_slow_link','Hallway slow link']] as const;
   const batteries = [['unsupported','Unsupported'],['unavailable','Unavailable'],['observed_sample','Observed sample']] as const;
-  const instances = simulators.map(simulator => {
-    const movementStatus = movementStatusFromPositions(simulator.current_closed_percent,simulator.target_closed_percent);
-    const position = renderBlindStatus({positionPercent:simulator.current_closed_percent,movementStatus,compact:true});
-    return `<div class="simulator-controls"><h3>${escapeHtml(simulator.advertised_name)}</h3><div class="simulator-position">${position}<span class="subtle">Simulator ID ${escapeHtml(simulator.id)}</span></div><form data-simulator="${escapeHtml(simulator.id)}"><label class="field">Scenario<select name="scenario">${options(scenarios,simulator.scenario ?? '')}</select></label><label class="field">Wireless profile<select name="wireless_profile">${options(profiles,simulator.wireless_profile ?? '')}</select></label><label class="field">Battery state<select name="battery_state">${options(batteries,simulator.battery_state ?? '')}</select></label><button class="button">Apply settings</button></form><button class="button secondary" style="margin-top:12px" data-action="sim-reset:${escapeHtml(simulator.id)}">Reset to closed</button></div>`;
-  }).join('');
-  return `<section class="panel" style="margin-top:28px"><p class="eyebrow">Development</p><h2>Simulator controls</h2><p class="subtle">Settings and resets apply only to the selected simulator.</p>${instances}</section>`;
+  const selected=simulators[0]!;
+  const movementStatus=movementStatusFromPositions(selected.current_closed_percent,selected.target_closed_percent);
+  const position=renderBlindStatus({positionPercent:selected.current_closed_percent,movementStatus,compact:true});
+  const simulatorOptions=simulators.map(simulator=>`<option value="${escapeHtml(simulator.id)}"${simulator.id===selected.id?' selected':''}>${escapeHtml(simulator.advertised_name)}</option>`).join('');
+  return `<section class="panel simulator-settings"><p class="eyebrow">Development</p><h3>Simulator controls</h3><p class="subtle">These controls affect synthetic simulator data only. Select one simulator before changing its scenario or resetting it.</p><label class="field" for="simulator-picker"><span>Simulator</span><select id="simulator-picker" data-simulator-picker>${simulatorOptions}</select></label><div class="simulator-position" data-simulator-position>${position}<span class="subtle">Simulator ID ${escapeHtml(selected.id)}</span></div><form data-simulator="${escapeHtml(selected.id)}"><label class="field" for="simulator-scenario"><span>Scenario</span><select id="simulator-scenario" name="scenario">${options(scenarios,selected.scenario??'normal')}</select></label><label class="field" for="simulator-profile"><span>Wireless profile</span><select id="simulator-profile" name="wireless_profile">${options(profiles,selected.wireless_profile??'standard')}</select></label><label class="field" for="simulator-battery"><span>Battery state</span><select id="simulator-battery" name="battery_state">${options(batteries,selected.battery_state??'unsupported')}</select></label><button class="button" type="submit">Apply settings to selected simulator</button></form><button class="button secondary" type="button" data-action="sim-reset:${encodeURIComponent(selected.id)}">Reset selected simulator to closed</button></section>`;
 }
