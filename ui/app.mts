@@ -49,7 +49,7 @@ import {changeAdministratorPassphrase,passphraseConfirmationError,passphraseLeng
 import {createLazyModule} from './lazy-module.mjs';
 import {SHELLY_LAN_DRIVERS, parseShellyOrigin, validateShellyComponentId, type ShellyDriverConfig, type ShellyDriverId} from './lan-enrollment.mjs';
 import {SnackbarQueue} from './snackbar.mjs';
-import {PortableConfigImportSession, createGitHubRawConfigSource} from './portable-config-import.mjs';
+import {PortableConfigImportSession, createGitHubRawConfigSource, portableConfigPreviewHasChanges} from './portable-config-import.mjs';
 import {clearRememberedConfigUrl, readRememberedConfigUrl, rememberConfigUrl} from './remembered-config-url.mjs';
 import {mountClock} from './clock.mjs';
 import type {
@@ -1174,15 +1174,6 @@ function persistPortableConfigUrl(input:HTMLInputElement):void {
  try{createGitHubRawConfigSource(value);rememberConfigUrl(value);}
  catch{/* Keep the last valid URL so an unfinished edit survives a reload. */}
 }
-function portableConfigPreviewHasChanges(preview:PortableConfigPreview|null):boolean {
- return !!preview&&(
-  preview.setting_changes.length>0
-  ||preview.rooms_added.length>0
-  ||preview.rooms_renamed.length>0
-  ||!!preview.rooms_presentation_changed?.length
-  ||!!preview.ui_changes?.length
- );
-}
 function portableConfigApplyError(error:unknown):{message:string;stale:boolean} {
  const apiError=error as ApiError;
  if(apiError?.code==='configuration_state_busy'){
@@ -1192,6 +1183,20 @@ function portableConfigApplyError(error:unknown):{message:string;stale:boolean} 
   return {message:'Somaris configuration changed after preview. Preview the import again before applying it.',stale:true};
  }
  return {message:`Configuration import failed: ${errorMessage(error)}`,stale:false};
+}
+// Both preview and import must refresh the administrator session after a service rejection.
+async function reconcilePortableConfigAdminAccess():Promise<{message:string;sessionExpired:boolean}> {
+ try{
+  adminAuth=await api<AdminAuthStatus>('/api/control/v1/auth');
+  adminAuthError=null;
+  return adminAuth.authenticated
+   ?{message:'The service rejected administrator access. Sign out and sign in again, then preview this file again.',sessionExpired:false}
+   :{message:'Your administrator session expired. Sign in again, then preview this file again.',sessionExpired:true};
+ }catch(authError){
+  adminAuth=null;
+  adminAuthError=`Administrator access could not be checked: ${errorMessage(authError)}`;
+  return {message:'Administrator access could not be confirmed. Sign in again, then preview this file again.',sessionExpired:true};
+ }
 }
 function portableConfigApplySuccessMessage(appearanceSaved:boolean,hasChanges:boolean):string {
  if(!appearanceSaved)return 'Service configuration imported, but appearance preferences could not be saved on this device.';
@@ -2646,7 +2651,6 @@ async function previewPortableConfig():Promise<void> {
  const fileInput=document.querySelector<HTMLInputElement>('[data-config-import-file]');
  const url=urlInput?.value.trim()||portableConfigSourceUrl.trim();
  let previewFailure:unknown=null;
- let previewSessionExpired=false;
  try{
   if(url){
    portableConfigSourceMode='url';
@@ -2693,19 +2697,8 @@ async function previewPortableConfig():Promise<void> {
   error=>{previewFailure=error;return errorMessage(error);},
  );
  if(outcome==='failed'&&((previewFailure as ApiError)?.status===401||(previewFailure as ApiError)?.status===403)){
-  try{
-   adminAuth=await api<AdminAuthStatus>('/api/control/v1/auth');
-   adminAuthError=null;
-   previewSessionExpired=!adminAuth.authenticated;
-   portableConfigImport.setError(adminAuth.authenticated
-    ?'The service rejected administrator access. Sign out and sign in again, then preview this file again.'
-    :'Your administrator session expired. Sign in again, then preview this file again.',previewSessionExpired);
-  }catch(authError){
-   adminAuth=null;
-   adminAuthError=`Administrator access could not be checked: ${errorMessage(authError)}`;
-   previewSessionExpired=true;
-   portableConfigImport.setError('Administrator access could not be confirmed. Sign in again, then preview this file again.',true);
-  }
+  const {message,sessionExpired}=await reconcilePortableConfigAdminAccess();
+  portableConfigImport.setError(message,sessionExpired);
  }
  render();
  if(outcome==='ready'){
@@ -2760,26 +2753,15 @@ async function applyPortableConfig():Promise<void> {
   await Promise.all([refresh(),loadServerSettings(true)]);
   snackbarQueue.push({message:resultMessage,tone:uiPreferencesSaved?'success':'warning'});
  }catch(error){
-  let failure=portableConfigApplyError(error);
-  let sessionExpired=false;
   const status=(error as ApiError)?.status;
   if(status===401||status===403){
-   try{
-    adminAuth=await api<AdminAuthStatus>('/api/control/v1/auth');
-    adminAuthError=null;
-    sessionExpired=!adminAuth.authenticated;
-    failure=adminAuth.authenticated
-     ?{message:'The service rejected administrator access. Sign out and sign in again, then preview this file again.',stale:false}
-     :{message:'Your administrator session expired. Sign in again, then preview this file again.',stale:false};
-   }catch(authError){
-    adminAuth=null;
-    adminAuthError=`Administrator access could not be checked: ${errorMessage(authError)}`;
-    sessionExpired=true;
-    failure={message:'Administrator access could not be confirmed. Sign in again, then preview this file again.',stale:false};
-   }
+   const {message,sessionExpired}=await reconcilePortableConfigAdminAccess();
+   portableConfigImport.setError(message,sessionExpired);
+  }else{
+   const failure=portableConfigApplyError(error);
+   if(failure.stale)portableConfigImport.invalidatePreview(failure.message);
+   else portableConfigImport.setError(failure.message);
   }
-  if(failure.stale)portableConfigImport.invalidatePreview(failure.message);
-  else portableConfigImport.setError(failure.message,sessionExpired);
   render();
  }finally{
   portableConfigImporting=false;
