@@ -216,6 +216,50 @@ test('an apply-time 401 clears a stale preview, keeps the selected file, and rec
  }finally{await page.close();}
 });
 
+// The preview and apply paths share administrator reconciliation. Preserve the
+// different guidance for a rejected but active session, expiry, and a failed check.
+const previewAuthCases=[
+ {name:'active session',authenticated:true,authFails:false,message:'The service rejected administrator access.'},
+ {name:'expired session',authenticated:false,authFails:false,message:'Your administrator session expired.'},
+ {name:'failed auth check',authenticated:false,authFails:true,message:'Administrator access could not be confirmed.'},
+] as const;
+for(const authCase of previewAuthCases){
+ test(`a preview-time 403 reconciles administrator access: ${authCase.name}`,async()=>{
+  let rejected=false;
+  const mutationPaths:string[]=[];
+  const api=async(route:Route):Promise<boolean>=>{
+   const request=route.request();
+   const path=new URL(request.url()).pathname;
+   if(request.method()==='GET'&&path==='/api/control/v1/config/export'){
+    await route.fulfill({json:{data:{format:'somaris-config',version:2,settings:{},rooms:[]}},headers:{ETag:'"config-fixture-v1"'}});return true;
+   }
+   if(request.method()==='POST'&&path==='/api/control/v1/config/preview'){
+    rejected=true;
+    mutationPaths.push(path);
+    await route.fulfill({status:403,json:{error:{message:'Administrator access denied.'}}});return true;
+   }
+   if(request.method()==='GET'&&path==='/api/control/v1/auth'&&rejected){
+    if(authCase.authFails){
+     await route.fulfill({status:503,json:{error:{message:'Auth unavailable.'}}});return true;
+    }
+    await route.fulfill({json:{data:{configured:true,authenticated:authCase.authenticated,setup_required:false}}});return true;
+   }
+   return fixtureApi(route);
+  };
+  const page=await openSettings(1280,900,'Desktop Chrome','backup',api);
+  try{
+   await page.locator('[data-config-import-file]').setInputFiles({name:'portable-settings.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({format:'somaris-config',version:2,settings:{history_retention:60000},rooms:[]}))});
+   await page.getByRole('button',{name:'Preview import'}).click();
+   await page.getByRole('alert').filter({hasText:authCase.message}).waitFor();
+   assert.match(await page.locator('[data-config-selected]').innerText(),/portable-settings.json/);
+   assert.equal(await page.locator('[data-config-preview-ready]').count(),0);
+   assert.equal(await page.locator('[data-config-import]').isDisabled(),true);
+   assert.equal(await page.locator('[data-config-import-file]').isDisabled(),!authCase.authenticated);
+   assert.deepEqual(mutationPaths,['/api/control/v1/config/preview']);
+  }finally{await page.close();}
+ });
+}
+
 const responsiveCases=[
  {name:'desktop',device:'Desktop Chrome',width:1280,height:900},
  {name:'phone',device:'iPhone SE',width:390,height:844},

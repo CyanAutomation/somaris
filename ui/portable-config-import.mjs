@@ -258,10 +258,10 @@ export class PortableConfigImportSession {
         this.#applying = false;
     }
 }
-function portableConfigPreviewHasChanges(preview) {
-    return preview.setting_changes.length > 0
+export function portableConfigPreviewHasChanges(preview) {
+    return preview !== null && (preview.setting_changes.length > 0
         || preview.rooms_added.length > 0
         || preview.rooms_renamed.length > 0
         || (preview.rooms_presentation_changed?.length ?? 0) > 0
-        || (preview.ui_changes?.length ?? 0) > 0;
+        || (preview.ui_changes?.length ?? 0) > 0);
 }
