@@ -237,6 +237,8 @@ interface BlindCardOptions extends DeviceCardHeaderOptions, BlindStatusOptions {
 interface BatchControlsOptions {
   blindCount?: number;
   eligibleCount?: number;
+  openReadyCount?:number;
+  closeReadyCount?:number;
   disabled?: boolean;
   busy?: boolean;
   panelMode?: boolean;
@@ -301,7 +303,7 @@ function renderOverviewGraphic({desktopOverview,supportsPosition,graphic,deviceI
 }
 
 function renderControlReason({id,message}: {id:string;message:string}):string {
-  return renderSharedDescription({id,message});
+  return renderSharedDescription({id,message,className:'control-reason visually-hidden'});
 }
 
 export function movementStatusFromPositions(currentPercent: number | null | undefined, targetPercent: number | null | undefined): MovementStatus {
@@ -316,15 +318,21 @@ function isPercent(value: number | null | undefined): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 100;
 }
 
+function renderBlindFreshness(stale:boolean,positionObservedAt:string|null,now:number):string {
+  if(!stale)return '';
+  const age=positionObservedAt?`Reported ${renderRelativeTime(positionObservedAt,now)}`:'Observation time unavailable';
+  return `<span class="blind-state__freshness">${age}</span>`;
+}
+
 export function renderBlindStatus({positionPercent, movementStatus, compact = false, panelMode = false,positionFreshness,positionObservedAt=null,now=Date.now()}: BlindStatusOptions): string {
   const {label, percentOpen} = blindState(positionPercent, movementStatus);
   const variants = [compact && 'blind-state--compact', panelMode && 'blind-state--panel'].filter(Boolean).join(' ');
-  const moving=movementStatus==='opening'||movementStatus==='closing';
+  const stale= (positionFreshness==='stale'||positionFreshness==='unknown')&&percentOpen!==null;
+  const moving=!stale&&(movementStatus==='opening'||movementStatus==='closing');
   const progress=percentOpen!==null&&moving?`<div class="blind-progress" role="progressbar" aria-label="${escapeHtml(label)} ${percentOpen}% open" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percentOpen}"><span style="--progress:${percentOpen}%"></span></div>`:'';
   const percent=percentOpen===null?'':`<span class="blind-state__percent">${percentOpen}% open</span>`;
-  const stale=(positionFreshness==='stale'||positionFreshness==='unknown')&&percentOpen!==null&&!moving;
   const statusLabel=stale?`Last reported · ${label}`:label;
-  const age=stale?`<span class="blind-state__freshness">${positionObservedAt?`Reported ${renderRelativeTime(positionObservedAt,now)}`:'Observation time unavailable'}</span>`:'';
+  const age=renderBlindFreshness(stale,positionObservedAt,now);
   return `<div class="blind-state${variants ? ` ${variants}` : ''}"><strong class="blind-state__label">${escapeHtml(statusLabel)}${moving&&percentOpen!==null?` ${percentOpen}%`:''}</strong>${percent}${age}${progress}</div>`;
 }
 
@@ -1044,8 +1052,9 @@ export function renderBlindActions({deviceId, blindLabel, panelMode = false, dis
     const variant=[action===primaryAction?'button--primary':'secondary',panelMode?'panel-target':''].filter(Boolean).join(' ');
     const buttonDisabled=!blindActionAllowed(policy,action);
     const reason=buttonDisabled?blindActionReason(policy,action):'';
-    const reasonId=reason?sharedReasonId||`control-reason-${idPart}-${action}`:undefined;
-    if(reason&&reasonId&&!sharedReason)reasons.set(reasonId,reason);
+    const separateStopReason=action==='stop'&&!policy.canStop&&policy.stopReason!==sharedReason;
+    const reasonId=reason?(separateStopReason?`control-reason-${idPart}-stop`:sharedReasonId||`control-reason-${idPart}-${action}`):undefined;
+    if(reason&&reasonId&&(separateStopReason||!sharedReason))reasons.set(reasonId,reason);
     return renderButton({
       label,
       accessibleLabel,
@@ -1066,47 +1075,49 @@ export function renderBatchFeedback(batch: BatchFeedbackView | null | undefined)
   return renderBatchFeedbackMarkup(batch,escapeHtml,renderButton);
 }
 
-const batchExclusionLabels:Record<string,string>={not_seen:'not seen recently',stale:'stale observation',ambiguous:'ambiguous identity',unavailable:'unavailable',cooldown:'movement cooldown',calibration_active:'calibration active',busy:'command in progress',unsupported_action:'action unavailable'};
+const batchExclusionLabels:Record<string,string>={not_seen:'not seen recently',stale:'stale observation',ambiguous:'ambiguous identity',unavailable:'unavailable',cooldown:'movement cooldown',calibration_active:'calibration active',busy:'command in progress',outcome_uncertain:'command outcome uncertain',unsupported_action:'action unavailable',already_open:'already reported open',already_closed:'already reported closed'};
 export function renderBatchScopeConfirmation(preview:BatchScopePreview,scopeKey:string,disabled=false):string {
  const actionLabel=preview.action==='open'?'Open':'Close';
  const scopeName=preview.roomName||'all blinds';
  const readyCount=preview.expectedReadyIds.length;
  const excluded=preview.excluded.length?`<ul class="batch-preview__excluded">${preview.excluded.map(item=>`<li>${escapeHtml(item.label)} · ${escapeHtml(batchExclusionLabels[item.reason]||item.reason.replaceAll('_',' '))}</li>`).join('')}</ul>`:'';
- const message=readyCount===1?`Send a ${actionLabel.toLowerCase()} command to the 1 ready blind in ${scopeName}.`: `Send a ${actionLabel.toLowerCase()} command to ${readyCount} ready blinds in ${scopeName}.`;
+ const message=readyCount===0
+  ?`No blinds in ${scopeName} are ready for this ${actionLabel.toLowerCase()} command. Review the skipped list or cancel.`
+  :readyCount===1?`Send a ${actionLabel.toLowerCase()} command to the 1 ready blind in ${scopeName}.`
+   :`Send a ${actionLabel.toLowerCase()} command to ${readyCount} ready blinds in ${scopeName}.`;
  const memberSummary=`<p class="batch-preview__members">${preview.targetIds.length} ${preview.targetIds.length===1?'blind':'blinds'} in this scope · ${readyCount} ready${preview.excluded.length?` · ${preview.excluded.length} skipped`:''}</p>`;
  const ready=preview.readyTargets.length?`<div class="batch-preview__ready"><strong>Ready for this command</strong><ul>${preview.readyTargets.map(item=>`<li>${escapeHtml(item.label)}</li>`).join('')}</ul></div>`:'';
  const skipped=preview.excluded.length?`<div class="batch-preview__skipped"><strong>Skipped from this command</strong>${excluded}</div>`:'';
- return `<section class="confirmation-panel panel batch-preview" role="group" aria-label="${actionLabel} ${escapeHtml(scopeName)}?"><div class="confirmation-copy"><h2>${actionLabel} ${escapeHtml(scopeName)}?</h2><p>${escapeHtml(message)}</p>${memberSummary}${ready}${skipped}</div><div class="confirmation-actions">${renderButton({label:'Cancel',action:'batch-action-cancel',variant:'secondary',disabled})}${renderButton({label:`${actionLabel} ${preview.roomName?'room':'all'}`,action:`batch-scope-confirm:${encodeURIComponent(scopeKey)}`,variant:preview.action==='open'?'primary':'danger',disabled:disabled||readyCount===0})}</div></section>`;
+ return `<section class="confirmation-panel panel batch-preview" role="group" aria-label="${actionLabel} ${escapeHtml(scopeName)}?"><div class="confirmation-copy"><h2>${actionLabel} ${escapeHtml(scopeName)}?</h2><p>${escapeHtml(message)}</p>${memberSummary}${ready}${skipped}</div><div class="confirmation-actions">${renderButton({label:'Cancel',action:'batch-action-cancel',variant:'secondary'})}${renderButton({label:`${actionLabel} ${preview.roomName?'room':'all'}`,action:`batch-scope-confirm:${encodeURIComponent(scopeKey)}`,variant:preview.action==='open'?'primary':'danger',disabled:disabled||readyCount===0})}</div></section>`;
 }
 
-export function renderRoomBatchControls({room,roomId,memberCount,eligibleCount,preview,disabled=false,busy=false}:{room:string;roomId:string;memberCount:number;eligibleCount:number;preview?:BatchScopePreview|null;disabled?:boolean;busy?:boolean}):string {
- const unavailable=disabled||busy||eligibleCount<1;
+export function renderRoomBatchControls({room,roomId,memberCount,openReadyCount,closeReadyCount,preview,disabled=false,busy=false}:{room:string;roomId:string;memberCount:number;openReadyCount:number;closeReadyCount:number;preview?:BatchScopePreview|null;disabled?:boolean;busy?:boolean}):string {
+ const openUnavailable=disabled||busy||openReadyCount<1;
+ const closeUnavailable=disabled||busy||closeReadyCount<1;
  const action=preview?.roomId===roomId?preview:null;
  const scopeKey=`room~${roomId}`;
- const actions=action?'':`<div class="room-batch-controls__actions">${renderButton({label:'Open room',action:`room-batch:open:${encodeURIComponent(roomId)}`,variant:'secondary',disabled:unavailable})}${renderButton({label:'Close room',action:`room-batch:close:${encodeURIComponent(roomId)}`,variant:'secondary',disabled:unavailable})}</div>`;
+ const actions=action?'':`<div class="room-batch-controls__actions">${renderButton({label:'Open room',action:`room-batch:open:${encodeURIComponent(roomId)}`,variant:'secondary',disabled:openUnavailable})}${renderButton({label:'Close room',action:`room-batch:close:${encodeURIComponent(roomId)}`,variant:'secondary',disabled:closeUnavailable})}</div>`;
  const confirmation=action?renderBatchScopeConfirmation(action,scopeKey,disabled||busy):'';
- return `<div class="room-batch-controls"><p>${eligibleCount} of ${memberCount} ${memberCount===1?'blind':'blinds'} ready</p>${actions}${confirmation}</div>`;
+ return `<div class="room-batch-controls"><p><span>Open: ${openReadyCount} ready</span> · <span>Close: ${closeReadyCount} ready</span> of ${memberCount} ${memberCount===1?'blind':'blinds'}</p>${actions}${confirmation}</div>`;
 }
 
-export function renderBatchControls({blindCount = 0, eligibleCount = 0, disabled = false, busy = false, panelMode = false, mobileMode = false, batch = null,confirmingAction=null,preview=null}: BatchControlsOptions & {preview?:BatchScopePreview|null} = {}): string {
+export function renderBatchControls({blindCount = 0, eligibleCount = 0,openReadyCount=eligibleCount,closeReadyCount=eligibleCount, disabled = false, busy = false, panelMode = false, mobileMode = false, batch = null,confirmingAction=null,preview=null}: BatchControlsOptions & {preview?:BatchScopePreview|null} = {}): string {
   if (blindCount < 1 && !batch) return '';
-  const unavailable = disabled || busy || eligibleCount < 1;
-  const description = eligibleCount === 1
-    ? 'Open or close the available blind.'
-    : eligibleCount > 1
-      ? `Open or close all ${eligibleCount} available blinds in sequence.`
-      : 'No enrolled blinds are currently ready to move.';
+  const openUnavailable=disabled||busy||openReadyCount<1;
+  const closeUnavailable=disabled||busy||closeReadyCount<1;
+  const description=`Open: ${openReadyCount} ready · Close: ${closeReadyCount} ready.`;
   const panelVariant = panelMode ? ' all-blinds-controls--panel' : mobileMode ? ' all-blinds-controls--mobile' : '';
   const confirmedAction=confirmingAction;
-  const actionButtons=confirmedAction?'':`${renderButton({label:'Open all', accessibleLabel:'Open all blinds', action:'batch:open', icon:'open', iconOnly:panelMode, title:panelMode ? 'Open all blinds' : '', variant:panelMode ? 'panel-target' : '', disabled:unavailable})}${renderButton({label:'Close all', accessibleLabel:'Close all blinds', action:'batch:close', icon:'close', iconOnly:panelMode, title:panelMode ? 'Close all blinds' : '', variant:panelMode ? 'secondary panel-target' : 'secondary', disabled:unavailable})}`;
+  const actionButtons=confirmedAction?'':`${renderButton({label:'Open all', accessibleLabel:`Open all blinds · ${openReadyCount} ready`, action:'batch:open', icon:'open', iconOnly:panelMode, title:panelMode ? `Open all blinds · ${openReadyCount} ready` : '', variant:panelMode ? 'panel-target' : '', disabled:openUnavailable})}${renderButton({label:'Close all', accessibleLabel:`Close all blinds · ${closeReadyCount} ready`, action:'batch:close', icon:'close', iconOnly:panelMode, title:panelMode ? `Close all blinds · ${closeReadyCount} ready` : '', variant:panelMode ? 'secondary panel-target' : 'secondary', disabled:closeUnavailable})}`;
   const actionMarkup=confirmedAction||preview?'':`<div class="all-blinds-actions">${actionButtons}</div>`;
-  const confirmation=preview?renderBatchScopeConfirmation(preview,'global',unavailable):confirmedAction?renderConfirmationPanel({
+  const confirmedReadyCount=confirmedAction==='open'?openReadyCount:closeReadyCount;
+  const confirmation=preview?renderBatchScopeConfirmation(preview,'global',disabled||busy):confirmedAction?renderConfirmationPanel({
     title:`${confirmedAction==='open'?'Open':'Close'} all blinds?`,
-    message:`This will send a ${confirmedAction} command to all ${eligibleCount} ready blinds. You can stop an individual blind while it moves.`,
+    message:`This will send a ${confirmedAction} command to all ${confirmedReadyCount} ready blinds. You can stop an individual blind while it moves.`,
     confirmLabel:`${confirmedAction==='open'?'Open':'Close'} all`,
     confirmAction:`batch-${confirmedAction}-confirm`,
     cancelAction:'batch-action-cancel',
-    disabled:unavailable,
+    disabled:disabled||busy||confirmedReadyCount<1,
     confirmVariant:confirmedAction==='open'?'primary':'danger',
   }):'';
   const controls = blindCount > 0

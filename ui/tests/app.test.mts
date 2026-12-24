@@ -71,7 +71,7 @@ test('service worker reloads only after a user-requested waiting worker activati
 
 test('static app changes advance the offline shell cache version',()=>{
  const worker=readFileSync(new URL('../sw.js',import.meta.url),'utf8');
- assert.match(worker,/const CACHE_NAME = 'somaris-shell-v15'/);
+ assert.match(worker,/const CACHE_NAME = 'somaris-shell-v16'/);
  assert.match(worker,/\/ui\/primitives\.mjs/);
  assert.match(worker,/\/ui\/blind-control\.mjs/);
  assert.match(worker,/\/ui\/render-state\.mjs/);
@@ -492,6 +492,21 @@ test('managed device cards preserve targets, status details, and panel safety st
  assert.doesNotMatch(regular,/Last heard from/);
  assert.doesNotMatch(renderManagedDeviceCard(secondDevice,dashboard,false,now),/Drag to set position/);
 
+ for(const [availabilityStatus,warning] of [
+  ['stale','last Bluetooth observation is stale'],
+  ['not_seen','has not seen this Bluetooth blind recently'],
+  ['ambiguous','More than one nearby Bluetooth device matches this enrollment'],
+ ] as const){
+  const unavailable=renderManagedDeviceCard({...device,availability:availabilityStatus},dashboard,false,now);
+  assert.match(unavailable,new RegExp(warning,'i'));
+  assert.equal((unavailable.match(/class="message/g)||[]).length,1);
+ }
+ const lanUnavailable=renderManagedDeviceCard({...device,enrollment:{...device.enrollment,driver_id:'shelly_cover'},availability:'unavailable'},dashboard,false,now);
+ assert.match(lanUnavailable,/LAN-integrated blind is unavailable/i);
+ const stopAcknowledged=renderManagedDeviceCard(device,{...dashboard,commands:{'blind-1':{action:'stop',status:'write_acknowledged'}}},false,now);
+ assert.match(stopAcknowledged,/blind-state__label">Closing/);
+ assert.doesNotMatch(stopAcknowledged,/blind-state__label">Stopped/);
+
  dashboard.commands['blind-1']={status:'connecting'};
  const connecting=renderManagedDeviceCard(device,dashboard,false,now);
  assert.match(connecting,/Sending command to the blind/);
@@ -502,12 +517,12 @@ test('managed device cards preserve targets, status details, and panel safety st
 
  dashboard.commands['blind-1']={status:'outcome_unknown'};
  const panel=renderManagedDeviceCard({
-  ...device,availability:'stale',calibration_mode_active:true,
+  ...device,availability:'stale',position_freshness:'stale',calibration_mode_active:true,
   gatt_readiness:{cooldown_until:'2026-11-15T17:01:00Z'},
  },dashboard,true,now);
- assert.match(panel,/panel-notice__label">Blind unavailable/);
- assert.match(panel,/aria-label="Blind unavailable\. Controls are unavailable until this blind is uniquely observed again/);
- assert.match(panel,/Controls are unavailable until this blind is uniquely observed again/);
+ assert.match(panel,/panel-notice__label">Command uncertain/);
+ assert.match(panel,/aria-label="Command uncertain\. The command outcome is uncertain/);
+ assert.match(panel,/outcome is uncertain/i);
  assert.doesNotMatch(panel,/Endpoint calibration is active/);
  assert.doesNotMatch(panel,/position-control/);
  assert.match(panel,/data-action="command:open:blind-1"[^>]*disabled/);
@@ -535,16 +550,18 @@ test('explicit display mode overrides automatic viewport selection',()=>{
  assert.equal(resolveDisplayMode('unknown', 390, 844), 'mobile');
 });
 
-test('all-blinds eligibility follows fresh availability, cooldown, and calibration state',()=>{
+test('all-blinds eligibility follows fresh availability, action capability, cooldown, and calibration state',()=>{
  const now=Date.parse('2026-11-05T23:00:00Z');
  const managed: Parameters<typeof batchEligibleCount>[0]=[
-  {availability:'ready'},
-  {availability:'ready',gatt_readiness:{cooldown_until:'2026-11-05T23:01:00Z'}},
-  {availability:'ready',gatt_readiness:{cooldown_until:'2026-11-05T22:59:00Z'}},
-  {availability:'ready',calibration_mode_active:true},
-  {availability:'stale'},
+  {enrollment:{id:'open-only'},availability:'ready',capabilities:{open:true,close:false}},
+  {enrollment:{id:'close-only'},availability:'ready',capabilities:{open:false,close:true},position:{current_closed_percent:0},position_freshness:'fresh'},
+  {enrollment:{id:'cooling'},availability:'ready',gatt_readiness:{cooldown_until:'2026-11-05T23:01:00Z'}},
+  {enrollment:{id:'cooled'},availability:'ready',capabilities:{open:true,close:false},gatt_readiness:{cooldown_until:'2026-11-05T22:59:00Z'}},
+  {enrollment:{id:'calibrating'},availability:'ready',calibration_mode_active:true},
+  {enrollment:{id:'stale'},availability:'stale'},
  ];
- assert.equal(batchEligibleCount(managed,now),2);
+ assert.equal(batchEligibleCount(managed,'open',now),2);
+ assert.equal(batchEligibleCount(managed,'close',now),1);
 });
 
 test('command messages distinguish acknowledgement and uncertain outcomes',()=>{
@@ -556,10 +573,11 @@ test('command messages distinguish acknowledgement and uncertain outcomes',()=>{
  assert.match(commandMessage({status:'deferred'})[0],/cooldown/i);
 });
 
-test('acknowledged stop commands immediately clear stale movement status',()=>{
+test('acknowledged Stop stays separate from verified movement status',()=>{
  assert.equal(commandAwareMovementStatus('opening',{action:'stop',status:'queued'}),'stop_queued');
  assert.equal(commandAwareMovementStatus('opening',{action:'stop',status:'connecting'}),'stopping');
- assert.equal(commandAwareMovementStatus('opening',{action:'stop',status:'write_acknowledged'}),'stopped');
+ assert.equal(commandAwareMovementStatus('opening',{action:'stop',status:'write_acknowledged'}),'opening');
+ assert.equal(commandAwareMovementStatus('closing',{action:'stop',status:'write_acknowledged'}),'closing');
  assert.equal(commandAwareMovementStatus('opening',{action:'open',status:'connecting'}),'opening');
  assert.match(commandMessage({action:'stop',status:'queued'})[0],/stop queued/i);
  assert.match(commandMessage({action:'stop',status:'connecting'})[0],/sending stop command/i);

@@ -172,7 +172,6 @@ export function commandAwareMovementStatus(observed: NonNullable<ObservationIden
  if(command?.action !== 'stop')return observed;
  if(command.status === 'queued')return 'stop_queued';
  if(command.status === 'connecting')return 'stopping';
- if(command.status === 'write_acknowledged')return 'stopped';
  return observed;
 }
 export function activityMessage(activity: ActivityEntry): string {
@@ -468,8 +467,9 @@ export function renderDashboardRoomHeading(room: string): string {
 function roomBatchMarkup(group:ManagedRoomGroup):string {
  if(!roomBatchAvailable(group))return '';
  const preview=confirmingBatchAction?.roomId===group.roomId?confirmingBatchAction:null;
- const eligible=buildBatchScopePreview({action:'open',roomId:group.roomId,roomName:group.room,devices:group.devices});
- return renderRoomBatchControls({room:group.room,roomId:group.roomId,memberCount:group.devices.length,eligibleCount:eligible.expectedReadyIds.length,preview,disabled:!!state.serviceError||globalThis.navigator?.onLine===false,busy:roomBatchLocked(preview)});
+ const openReadyCount=batchEligibleCount(group.devices,'open');
+ const closeReadyCount=batchEligibleCount(group.devices,'close');
+ return renderRoomBatchControls({room:group.room,roomId:group.roomId,memberCount:group.devices.length,openReadyCount,closeReadyCount,preview,disabled:!!state.serviceError||globalThis.navigator?.onLine===false,busy:roomBatchLocked(preview)});
 }
 function roomBatchAvailable(group:ManagedRoomGroup):boolean {
  return group.devices.length>=2&&!group.roomId.startsWith('name:')&&group.roomId!=='unassigned'&&document.documentElement.dataset.displayMode!=='panel';
@@ -481,12 +481,8 @@ const terminalBatchStatuses = new Set(['completed', 'partial', 'failed', 'reject
 function blindBatchIsLocked(batch: BatchState | null | undefined): boolean {
  return !!batch && !terminalBatchStatuses.has(batch.status);
 }
-export function batchEligibleCount(managed: {availability?: string; calibration_mode_active?: boolean; gatt_readiness?: Pick<GattReadiness, 'cooldown_until'> | null}[], now = Date.now()): number {
- return (managed || []).filter(device => {
-  if(device.availability!=='ready' || device.calibration_mode_active===true) return false;
-  const cooldownUntil=Date.parse(device.gatt_readiness?.cooldown_until || '');
-  return !Number.isFinite(cooldownUntil) || cooldownUntil<=now;
- }).length;
+export function batchEligibleCount(managed:ManagedDevice[],action:BatchAction='open',now=Date.now()):number {
+ return buildBatchScopePreview({action,devices:managed||[],now}).expectedReadyIds.length;
 }
 function newIdempotencyKey() {
  return globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -703,9 +699,15 @@ function cardCommandMessage(command: CommandRecord | undefined): [string, Visual
  return contextual ? commandMessage(command) : ['', ''];
 }
 function cardAvailabilityDetail(device: ManagedDevice): string {
- return device.availability === 'ready'
-  ? ''
-  : 'Controls are unavailable until this blind is uniquely observed again.';
+ if(device.availability==='ready')return '';
+ const lanIntegrated=!!device.enrollment.driver_id;
+ if(device.availability==='stale')return `The last ${lanIntegrated?'LAN status':'Bluetooth observation'} is stale. Controls stay paused until Somaris receives a fresh report.`;
+ if(device.availability==='not_seen')return 'Somaris has not seen this Bluetooth blind recently. Refresh discovery and verify its identity before movement.';
+ if(device.availability==='ambiguous')return 'More than one nearby Bluetooth device matches this enrollment. Movement stays paused until the identity is unique.';
+ if(device.availability==='unavailable')return lanIntegrated
+  ?'This LAN-integrated blind is unavailable. Check its configured device address and local network, then refresh status.'
+  :'This blind is unavailable over Bluetooth. Refresh status; movement stays locked until the blind is ready.';
+ return 'This blind is unavailable. Refresh status before trying again.';
 }
 function cardCooldownDetail(cooldownUntil: string | null | undefined, now: number): string {
  if (!cooldownUntil || !(new Date(cooldownUntil).getTime() > now)) return '';
@@ -759,8 +761,11 @@ export function cardMessageMarkup(
 function panelCardNoticeLabel(message: string, availability: string, cooldown: string, calibration: string): string {
  if(cooldown)return 'Movement paused';
  if(calibration)return 'Calibration active';
- if(availability.toLowerCase().includes('outcome is uncertain'))return 'Command uncertain';
- if(availability.toLowerCase().includes('command is in progress'))return 'Command in progress';
+ const reason=(availability||message).toLowerCase();
+ if(reason.includes('outcome is uncertain'))return 'Command uncertain';
+ if(reason.includes('command is in progress'))return 'Command in progress';
+ if(reason.includes('cooldown'))return 'Movement paused';
+ if(reason.includes('unavailable')||reason.includes('stale')||reason.includes('not seen')||reason.includes('ambiguous'))return 'Blind unavailable';
  if(availability)return 'Blind unavailable';
  return message?'Command update':'';
 }
@@ -798,8 +803,6 @@ export function renderManagedDeviceCard(
  const targetPercent=device.position?.target_closed_percent ?? p ?? 100;
  const lines=typeof p === 'number' && Number.isInteger(p) ? 11 : 0;
  const disabled=!!dashboard.serviceError||globalThis.navigator?.onLine===false||device.availability!=='ready';
- const availabilityDetail=cardAvailabilityDetail(device);
- const calibrationDetail=cardCalibrationDetail(device);
  const desktopOverviewMode=!panelMode&&!mobileMode&&desktopOverview;
  const command=dashboard.commands[e.id];
  const policy=controlPolicyFor(device,dashboard,now);
@@ -816,7 +819,10 @@ export function renderManagedDeviceCard(
   policy,
   positionDisclosure:desktopOverviewMode,
  });
- let messageMarkup=cardMessageMarkup(panelMode,visibleCommandMessage,msgTone,policy.movementReason,'','',!policy.canStop||policy.movementReason.includes('outcome is uncertain'));
+ const warning=policy.movementReason||visibleCommandMessage;
+ const warningTone=policy.movementReason?device.availability==='ambiguous'?'bad':'warn':msgTone;
+ const showRefresh=!policy.canStop||!!policy.movementReason||['outcome_unknown','write_failed'].includes(command?.status||'');
+ let messageMarkup=cardMessageMarkup(panelMode,warning,warningTone,'','','',showRefresh);
  const detailsButton=renderButton({label:'Details ›',accessibleLabel:`View details for ${blindLabel}`,action:`details:${e.id}`,variant:'details-link-button'});
  const footerMarkup=`${batteryDisplay(o?.battery,now)}${detailsButton}`;
   return renderBlindCard({
@@ -861,7 +867,8 @@ function home() {
   : renderEmptyState({title:'Let’s bring your blinds in.',description:'When a blind is nearby and discovered, add it here to see its status and control it.',icon:'home',actionMarkup:renderIconButton({label:'Add a blind',action:'add',icon:'add'})});
  const batchControls=renderBatchControls({
   blindCount:state.managed.length,
-  eligibleCount:batchEligibleCount(state.managed),
+  openReadyCount:batchEligibleCount(state.managed,'open'),
+  closeReadyCount:batchEligibleCount(state.managed,'close'),
   disabled:!!state.serviceError||globalThis.navigator?.onLine===false||state.busy.size>0,
   busy:blindBatchIsLocked(state.batch),
   panelMode,
@@ -1373,6 +1380,7 @@ function render(forceReplace=false): void {
  const route=page();
  document.documentElement.dataset.mobileScreen=document.documentElement.dataset.displayMode==='mobile'&&route==='home'?'focus':'scroll';
  if(isSettingsRoute(route)&&!serverSettings&&!serverSettingsError)loadServerSettings();
+ else if(route==='settings/health'&&lastCommittedRoute!==route)loadServerSettings(true);
  const revision=++pageRenderRevision;
  const routeChanged=route!==lastCommittedRoute;
  const scrollY=window.scrollY;
@@ -2305,6 +2313,12 @@ async function confirmBatchScope(scopeKey:string):Promise<void> {
  if(state.serviceError){snackbarQueue.push({message:'Somaris could not refresh the batch scope. Reconnect and review the blinds before trying again.',tone:'error'});render();return;}
  const currentDevices=batchScopeDevices(requested);
  const current=buildBatchScopePreview({action:requested.action,roomId:requested.roomId,roomName:requested.roomName,devices:currentDevices});
+ if(requested.roomId&&!current.targetIds.length){
+  confirmingBatchAction=null;
+  snackbarQueue.push({message:`${requested.roomName||'Room'} is no longer available. The batch was cancelled; review the current rooms before starting again.`,tone:'warning'});
+  render();
+  return;
+ }
  if(!sameBatchScope(requested,current)){
   showChangedBatchScope(current);
   return;

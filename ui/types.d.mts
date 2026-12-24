@@ -37,6 +37,7 @@ export interface Enrollment {
   advertised_name?: string | null;
   label?: string;
   is_simulated?: boolean;
+  driver_id?: string | null;
   room?: string;
   room_id?: string;
 }

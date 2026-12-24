@@ -110,8 +110,8 @@ export function renderSettingsPage({
     activeHref:`#settings/${view}`,
     items:sectionItems.filter(item=>item.view!=='developer'||serverSettings?.values.simulator_enabled.value!==false).map(item=>({
       href:`#settings/${item.view}`,
-      label:item.view==='health'&&health.tone==='warn'?'System health · Review needed':item.label,
-      icon:item.view==='health'&&health.tone==='warn'?'warning':undefined,
+      label:item.view==='health'&&health.tone!=='good'?'System health · Review needed':item.label,
+      icon:item.view==='health'&&health.tone!=='good'?'warning':undefined,
     })),
   });
   const views:Record<SettingsView,{title:string;description:string;content:string}>={
@@ -198,7 +198,7 @@ function healthSummary({demoMode,diagnostics,serviceError,setupChecks,diagnostic
 }):HealthSummary {
  if(serviceError)return {label:'Service response incomplete',tone:'bad',message:'At least one service request failed. Check the separate update times below, then refresh.',stale:true};
  if(!diagnostics)return {label:'Checking service',tone:'warn',message:'Waiting for the first service response.',stale:false};
- const stale=healthFreshnessSummary(diagnosticsCheckedAt,setupChecksCheckedAt);
+ const stale=healthFreshnessSummary(diagnosticsCheckedAt,setupChecksCheckedAt,!demoMode);
  if(stale)return stale;
  if(demoMode)return demoHealthSummary(diagnostics.simulator_ready===true);
  if(!setupChecks)return missingSetupChecksSummary(!!setupChecksError);
@@ -206,12 +206,15 @@ function healthSummary({demoMode,diagnostics,serviceError,setupChecks,diagnostic
  return configuredChecksSummary(setupChecks.checks);
 }
 
-function healthFreshnessSummary(diagnosticsCheckedAt:string|null,setupChecksCheckedAt:string|null):HealthSummary|null {
- const diagnosticsStale=isTimestampStale(diagnosticsCheckedAt);
- const setupChecksStale=isTimestampStale(setupChecksCheckedAt);
+function healthFreshnessSummary(diagnosticsCheckedAt:string|null,setupChecksCheckedAt:string|null,includeSetupChecks=true):HealthSummary|null {
+ const now=Date.now();
+ const diagnosticsStale=isTimestampStale(diagnosticsCheckedAt,now);
+ const setupChecksStale=includeSetupChecks&&isTimestampStale(setupChecksCheckedAt,now);
  if(!diagnosticsStale&&!setupChecksStale)return null;
  const staleSources=[diagnosticsStale?'service status':'',setupChecksStale?'setup checks':''].filter(Boolean).join(' and ');
  const plural=staleSources.includes(' and ');
+ const unavailableSources=[!validTimestamp(diagnosticsCheckedAt,now)?'service status':'',includeSetupChecks&&!validTimestamp(setupChecksCheckedAt,now)?'setup checks':''].filter(Boolean).join(' and ');
+ if(unavailableSources)return {label:'Status freshness unverified',tone:'warn',message:`A valid check time is missing or invalid for ${unavailableSources}.`,stale:true};
  return {label:'Status may be stale',tone:'warn',message:`The ${staleSources} ${plural?'updates are':'update is'} more than a minute old.`,stale:true};
 }
 
@@ -228,19 +231,31 @@ function missingSetupChecksSummary(failed:boolean):HealthSummary {
 }
 
 function configuredChecksSummary(checks:SetupChecks['checks']):HealthSummary {
- if(checks.some(check=>check.status==='attention'||check.status==='not_configured'))return {label:'Needs attention',tone:'warn',message:'One or more setup checks need attention. Review the first item below.',stale:false};
  const networkScope=checks.find(check=>check.key==='network_scope');
+ if(checks.some(check=>check.status==='attention'&&check.key!=='network_scope'))return {label:'Service setup problem',tone:'bad',message:'A required host or service setup check failed. Review the affected check below.',stale:false};
+ if(checks.some(check=>check.status==='not_configured'))return {label:'Setup incomplete',tone:'warn',message:'A required service setting is not configured. Review the affected check below.',stale:false};
  if(networkScope?.status==='unknown')return {label:'Publishing configuration unconfirmed',tone:'warn',message:'The service has not reported its configured published address. This check does not establish network reachability.',stale:false};
- if(networkScope?.status==='local_only')return {label:'Local-only bind configured',tone:'warn',message:'The deployment reports a loopback bind address. This confirms configuration only, not client reachability.',stale:false};
- if(checks.some(check=>check.status==='local_only'))return {label:'Local-only bind configured',tone:'warn',message:'A deployment bind setting is local-only. This confirms configuration only, not client reachability.',stale:false};
+ if(networkScope?.status==='attention')return {label:'Network exposure needs review',tone:'warn',message:'The deployment reports a non-loopback bind address. Restrict unauthenticated control routes to a trusted network; this check does not establish reachability.',stale:false};
+ if(networkScope?.status==='local_only'){
+  const otherChecksPass=checks.filter(check=>check!==networkScope).every(check=>check.status==='ok'||check.status==='not_applicable');
+  if(otherChecksPass)return {label:'Local-only bind configured',tone:'good',message:'Loopback-only publishing is configured. Other setup checks pass; this confirms configuration, not client reachability.',stale:false};
+  return {label:'Status incomplete',tone:'warn',message:'The loopback bind is configured, but one or more other setup checks are not confirmed.',stale:false};
+ }
+ if(checks.some(check=>check.status==='local_only'))return {label:'Local-only setting needs review',tone:'warn',message:'A service setting is local-only. Review its setup check below.',stale:false};
+ if(checks.some(check=>check.status==='attention'))return {label:'Needs attention',tone:'warn',message:'One or more setup checks need attention. Review the first item below.',stale:false};
  if(checks.length&&checks.every(check=>check.status==='ok'||check.status==='not_applicable'))return {label:'Checks passed',tone:'good',message:'The returned setup checks passed or do not apply to this service mode.',stale:false};
  return {label:'Status incomplete',tone:'warn',message:'Some setup checks returned an unrecognized status.',stale:false};
 }
 
-function isTimestampStale(value:string|null):boolean {
+function validTimestamp(value:string|null,now=Date.now()):boolean {
  if(!value)return false;
  const timestamp=Date.parse(value);
- return Number.isFinite(timestamp)&&Date.now()-timestamp>60_000;
+ return Number.isFinite(timestamp)&&timestamp<=now;
+}
+
+function isTimestampStale(value:string|null,now=Date.now()):boolean {
+ if(!validTimestamp(value,now))return true;
+ return now-Date.parse(value!)>60_000;
 }
 
 function renderSystemHealth({demoMode,diagnostics,setupChecks,diagnosticsCheckedAt,diagnosticsCheckError,setupChecksCheckedAt,setupChecksError,summary}: {

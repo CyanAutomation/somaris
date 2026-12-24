@@ -64,9 +64,21 @@ function commandServer(terminalStatus:'write_acknowledged'|'outcome_unknown'='wr
 
 test('acknowledged Stop unlocks controls without refresh or blur',async()=>{
   const server=commandServer();
-  const page=await openDashboard(browser,'iPhone SE',375,667,server.handle);
+  const api=async(route:Route):Promise<boolean>=>{
+    if(route.request().method()==='GET'&&new URL(route.request().url()).pathname==='/api/control/v1/devices'){
+      await route.fulfill({json:{data:[{enrollment:{id:'main',logical_id:'main',advertised_name:'Living Room — Main Window',label:'Living Room — Main Window',is_simulated:true},availability:'ready',position:{current_closed_percent:25},position_freshness:'fresh',position_observed_at:now,capabilities:{open:true,close:true,stop:true,set_position:true}}]}});
+      return true;
+    }
+    if(route.request().method()==='GET'&&new URL(route.request().url()).pathname==='/api/v1/devices'){
+      await route.fulfill({json:{data:[{id:'main',logical_id:'main',advertised_name:'Living Room — Main Window',is_simulated:true,freshness:'fresh',last_seen_at:now,movement_status:'opening'}]}});
+      return true;
+    }
+    return server.handle(route);
+  };
+  const page=await openDashboard(browser,'iPhone SE',375,667,api);
   try{
     const card=page.locator('[data-device-card="main"]');
+    const observedStatus=await card.locator('.blind-state__label').innerText();
     const stop=card.getByRole('button',{name:'Stop Living Room — Main Window',exact:true});
     await stop.focus();
     await stop.press('Enter');
@@ -78,6 +90,8 @@ test('acknowledged Stop unlocks controls without refresh or blur',async()=>{
     await server.terminalPoll;
     assert.deepEqual(server.pollStatuses,['connecting','write_acknowledged']);
     await page.getByText(/Stop command acknowledged/i).waitFor({state:'visible'});
+    assert.equal(await card.locator('.blind-state__label').innerText(),observedStatus);
+    assert.doesNotMatch(await card.locator('.blind-state__label').innerText(),/Stopped/);
     assert.equal(await stop.evaluate(element=>document.activeElement===element),true);
     assert.equal(await card.getByRole('button',{name:'Open Living Room — Main Window',exact:true}).isEnabled(),true);
     assert.equal(await card.getByRole('button',{name:'Close Living Room — Main Window',exact:true}).isEnabled(),true);
@@ -171,13 +185,87 @@ test('whole-home Open and Close ask before batch requests are sent',async()=>{
  });
  try{
   for(const action of ['Open','Close'] as const){
-   await page.getByRole('button',{name:`${action} all blinds`,exact:true}).click();
+   await page.getByRole('button',{name:new RegExp(`${action} all blinds`)}).click();
    const confirmation=page.getByRole('group',{name:`${action} all blinds?`,exact:true});
    await confirmation.waitFor({state:'visible'});
    await confirmation.getByRole('button',{name:'Cancel',exact:true}).click();
    await confirmation.waitFor({state:'detached'});
   }
   assert.deepEqual(requests,[]);
+ }finally{await page.close();}
+});
+
+test('batch Cancel stays available when readiness disappears during review',async()=>{
+ let unavailable=false;
+ let batchPosts=0;
+ const api=async(route:Route):Promise<boolean>=>{
+  const request=route.request();
+  const path=new URL(request.url()).pathname;
+  if(request.method()==='POST'&&path==='/api/control/v1/batches'){
+   batchPosts++;
+   await route.fulfill({json:{data:{id:'unexpected-batch',action:'open',status:'queued',target_count:1}}});
+   return true;
+  }
+  if(request.method()!=='GET')return false;
+  if(path==='/api/v1/demo'){await route.fulfill({json:{data:{demo_mode:false}}});return true;}
+  if(path==='/api/control/v1/devices'){
+   await route.fulfill({json:{data:[{
+    enrollment:{id:'main',logical_id:'main',label:'Main',room_id:'room-a'},availability:unavailable?'stale':'ready',
+    position:{current_closed_percent:50},position_freshness:'fresh',capabilities:{open:true,close:true},
+   }]}});return true;
+  }
+  if(path==='/api/v1/devices'){await route.fulfill({json:{data:[]}});return true;}
+  if(path==='/api/v1/diagnostics'){await route.fulfill({json:{data:{demo_mode:false,scanner:{adapter_available:false,status:'adapter_not_found'}}}});return true;}
+  if(path==='/api/dev/simulators'){await route.fulfill({json:{data:[]}});return true;}
+  if(path==='/api/control/v1/audit-log'){await route.fulfill({json:{data:[]}});return true;}
+  if(path==='/api/control/v1/rooms'){await route.fulfill({json:{data:[{id:'room-a',name:'Living Room',blind_count:1}]}});return true;}
+  return false;
+ };
+ const page=await openDashboard(browser,'Desktop Chrome',1280,900,api);
+ try{
+  await page.getByRole('button',{name:/Open all blinds/}).click();
+  const confirmation=page.getByRole('group',{name:'Open all blinds?',exact:true});
+  await confirmation.waitFor({state:'visible'});
+  unavailable=true;
+  await confirmation.getByRole('button',{name:'Open all',exact:true}).click();
+  await page.locator('.batch-preview__members').filter({hasText:/0 ready/}).waitFor();
+  const cancel=page.getByRole('button',{name:'Cancel',exact:true});
+  assert.equal(await cancel.isEnabled(),true);
+  await cancel.click();
+  assert.equal(await page.getByRole('group',{name:'Open all blinds?',exact:true}).count(),0);
+  assert.equal(batchPosts,0);
+ }finally{await page.close();}
+});
+
+test('dashboard batch counts follow each action and fresh endpoint positions',async()=>{
+ const api=async(route:Route):Promise<boolean>=>{
+  const request=route.request();
+  const path=new URL(request.url()).pathname;
+  if(request.method()!=='GET')return false;
+  if(path==='/api/v1/demo'){await route.fulfill({json:{data:{demo_mode:false}}});return true;}
+  if(path==='/api/control/v1/devices'){
+   await route.fulfill({json:{data:[
+    {enrollment:{id:'already-open',logical_id:'open',label:'Already open',room:'Office',room_id:'room-a',is_simulated:false},availability:'ready',position:{current_closed_percent:0},position_freshness:'fresh',capabilities:{open:true,close:true}},
+    {enrollment:{id:'close-only',logical_id:'close',label:'Close only',room:'Office',room_id:'room-a',is_simulated:false},availability:'ready',position:{current_closed_percent:50},position_freshness:'fresh',capabilities:{open:false,close:true}},
+   ]}});return true;
+  }
+  if(path==='/api/v1/devices'){await route.fulfill({json:{data:[]}});return true;}
+  if(path==='/api/v1/diagnostics'){await route.fulfill({json:{data:{demo_mode:false,scanner:{adapter_available:false,status:'adapter_not_found'}}}});return true;}
+  if(path==='/api/dev/simulators'){await route.fulfill({json:{data:[]}});return true;}
+  if(path==='/api/control/v1/audit-log'){await route.fulfill({json:{data:[]}});return true;}
+  if(path==='/api/control/v1/rooms'){await route.fulfill({json:{data:[{id:'room-a',name:'Office',blind_count:2}]}});return true;}
+  return false;
+ };
+ const page=await openDashboard(browser,'Desktop Chrome',1280,900,api);
+ try{
+  const controls=page.locator('.all-blinds-controls');
+  assert.match(await controls.locator('.all-blinds-copy').innerText(),/Open: 0 ready · Close: 2 ready/);
+  assert.equal(await controls.locator('[data-action="batch:open"]').isDisabled(),true);
+  assert.equal(await controls.locator('[data-action="batch:close"]').isEnabled(),true);
+  const room=page.locator('.room-batch-controls');
+  assert.match(await room.innerText(),/Open: 0 ready · Close: 2 ready of 2 blinds/);
+  assert.equal(await room.locator('[data-action="room-batch:open:room-a"]').isDisabled(),true);
+  assert.equal(await room.locator('[data-action="room-batch:close:room-a"]').isEnabled(),true);
  }finally{await page.close();}
 });
 
