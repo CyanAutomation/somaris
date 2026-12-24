@@ -2147,10 +2147,7 @@ pub fn router(state: AppState) -> Router {
             "/ui/config-sync-component.mjs",
             get(ui_config_sync_component),
         )
-        .route(
-            "/ui/config-sync-settings.mjs",
-            get(ui_config_sync_settings),
-        )
+        .route("/ui/config-sync-settings.mjs", get(ui_config_sync_settings))
         .route("/ui/settings-page.mjs", get(ui_settings_page))
         .route("/ui/rooms-page.mjs", get(ui_rooms_page))
         .route("/ui/clock.mjs", get(ui_clock))
