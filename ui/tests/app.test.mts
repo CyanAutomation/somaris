@@ -116,7 +116,7 @@ test('service worker safety blocks unsaved input and each active operation',()=>
 
 test('static app changes advance the offline shell cache version',()=>{
  const worker=readFileSync(new URL('../sw.js',import.meta.url),'utf8');
- assert.match(worker,/const CACHE_NAME = 'somaris-shell-v18'/);
+ assert.match(worker,/const CACHE_NAME = 'somaris-shell-v19'/);
  assert.match(worker,/cache\.addAll\(PRECACHE\)/);
  assert.match(worker,/url\.pathname\.startsWith\('\/api\/'\)\) return/);
  assert.doesNotMatch(worker,/const update = fetch\(request\)/);
@@ -126,6 +126,7 @@ test('static app changes advance the offline shell cache version',()=>{
  assert.match(worker,/\/ui\/batch-scope\.mjs/);
  assert.match(worker,/\/ui\/portable-config-import\.mjs/);
  assert.match(worker,/\/ui\/remembered-config-url\.mjs/);
+ assert.match(worker,/\/ui\/config-sync-component\.mjs/);
  assert.match(worker,/\/ui\/lan-enrollment\.mjs/);
 });
 
@@ -161,9 +162,10 @@ test('service worker stages one complete shell before deleting old caches and te
  handlers.get('install')?.({waitUntil:promise=>{install=promise;}});
  assert.ok(install);
  await install;
- assert.equal(cachedName,'somaris-shell-v18');
- assert.ok(shellCaches.get('somaris-shell-v18')?.has('/ui/app.mjs'));
- assert.ok(shellCaches.get('somaris-shell-v18')?.has('/ui/style.css'));
+ assert.equal(cachedName,'somaris-shell-v19');
+ assert.ok(shellCaches.get('somaris-shell-v19')?.has('/ui/app.mjs'));
+ assert.ok(shellCaches.get('somaris-shell-v19')?.has('/ui/style.css'));
+ assert.ok(shellCaches.get('somaris-shell-v19')?.has('/ui/config-sync-component.mjs'));
  assert.deepEqual(deleted,[],'the active shell stays cached until the complete new cache is installed');
 
  let activation:Promise<unknown>|undefined;
@@ -171,11 +173,11 @@ test('service worker stages one complete shell before deleting old caches and te
  assert.ok(activation);
  await activation;
  assert.deepEqual(deleted,['somaris-shell-v17']);
- assert.deepEqual(JSON.parse(JSON.stringify(messages)),[{type:'SHELL_UPDATED',cacheName:'somaris-shell-v18'}]);
+ assert.deepEqual(JSON.parse(JSON.stringify(messages)),[{type:'SHELL_UPDATED',cacheName:'somaris-shell-v19'}]);
 
  let cachedResponse:Promise<unknown>|undefined;
  handlers.get('fetch')?.({request:{method:'GET',url:'https://somaris.test/ui/app.mjs'},respondWith:promise=>{cachedResponse=promise;}});
- assert.equal(await cachedResponse,'cached:somaris-shell-v18:/ui/app.mjs');
+ assert.equal(await cachedResponse,'cached:somaris-shell-v19:/ui/app.mjs');
  let apiWasIntercepted=false;
  handlers.get('fetch')?.({request:{method:'GET',url:'https://somaris.test/api/v1/devices'},respondWith:()=>{apiWasIntercepted=true;}});
  assert.equal(apiWasIntercepted,false);
