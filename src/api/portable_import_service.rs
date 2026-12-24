@@ -67,6 +67,17 @@ struct PreparedPortableImport {
     settings: SettingsSnapshot,
 }
 
+struct PortableImportCommit {
+    _configuration_guard: OwnedMutexGuard<()>,
+    document: tokio::sync::OwnedRwLockWriteGuard<SettingsDocument>,
+    inner: tokio::sync::OwnedMutexGuard<Inner>,
+    imported_document: SettingsDocument,
+    candidate_inner: Inner,
+    preview: PortableConfigPreview,
+    settings: SettingsSnapshot,
+    files: Vec<(PathBuf, Vec<u8>)>,
+}
+
 #[derive(Debug)]
 pub(super) enum PortableImportError {
     Invalid(String),
@@ -217,14 +228,16 @@ impl<'a> PortableImportService<'a> {
         let state = self.state.clone();
         let commit = tokio::spawn(commit_portable_import_transaction(
             state,
-            configuration_guard,
-            document,
-            inner,
-            imported_document,
-            candidate_inner,
-            preview,
-            settings,
-            files,
+            PortableImportCommit {
+                _configuration_guard: configuration_guard,
+                document,
+                inner,
+                imported_document,
+                candidate_inner,
+                preview,
+                settings,
+                files,
+            },
         ));
         match commit.await {
             Ok(Ok(result)) => Ok(result),
@@ -429,15 +442,18 @@ fn record_portable_import_activity(inner: &mut Inner, preview: &PortableConfigPr
 
 async fn commit_portable_import_transaction(
     state: AppState,
-    _configuration_guard: OwnedMutexGuard<()>,
-    mut document: tokio::sync::OwnedRwLockWriteGuard<SettingsDocument>,
-    mut inner: tokio::sync::OwnedMutexGuard<Inner>,
-    imported_document: SettingsDocument,
-    candidate_inner: Inner,
-    preview: PortableConfigPreview,
-    settings: SettingsSnapshot,
-    files: Vec<(PathBuf, Vec<u8>)>,
+    commit: PortableImportCommit,
 ) -> Result<(PortableConfigPreview, HeaderValue), io::Error> {
+    let PortableImportCommit {
+        _configuration_guard,
+        mut document,
+        mut inner,
+        imported_document,
+        candidate_inner,
+        preview,
+        settings,
+        files,
+    } = commit;
     let cleanup =
         tokio::task::spawn_blocking(move || StagedFileTransaction::prepare(&files)?.commit())
             .await

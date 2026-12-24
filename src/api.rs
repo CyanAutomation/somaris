@@ -11338,7 +11338,6 @@ mod security_hardening_tests {
         let import_etag = export_headers[header::ETAG].to_str().unwrap().to_owned();
         let import_headers = same_origin_headers(&session)
             .into_iter()
-            .map(|(name, value)| (name, value))
             .chain(std::iter::once(("if-match", import_etag)))
             .collect::<Vec<_>>();
         let import_app = app.clone();
