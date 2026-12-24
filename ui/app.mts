@@ -368,8 +368,11 @@ function serviceFailure(target: RefreshTarget, error: unknown): void {
  refreshSectionsFor(target).managed.error=errorMessage(error);
  if(!target.serviceError){
   notifyTarget(target,{key:'service-refresh',message,tone:'error'});
-  target.serviceError=message;
+ } else if(target.serviceError!==message){
+  dismissTargetNotification(target,'service-refresh');
+  notifyTarget(target,{key:'service-refresh',message,tone:'error'});
  }
+ target.serviceError=message;
 }
 function serviceRecovered(target: RefreshTarget): void {
  const recovered=!!target.serviceError;
@@ -1730,6 +1733,7 @@ export async function refreshCommandTelemetry(target: RefreshTarget, request: Ap
  if (managedResult.status === 'fulfilled') {
   target.managed=managedResult.value as ManagedDevice[];
   const status=refreshSectionsFor(target).managed;status.lastSuccessAt=checkedAt;status.error=null;
+  serviceRecovered(target);
  } else {
   refreshSectionsFor(target).managed.error=errorMessage(managedResult.reason);
   serviceFailure(target,managedResult.reason);

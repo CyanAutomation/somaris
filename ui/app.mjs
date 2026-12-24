@@ -314,8 +314,12 @@ function serviceFailure(target, error) {
     refreshSectionsFor(target).managed.error = errorMessage(error);
     if (!target.serviceError) {
         notifyTarget(target, { key: 'service-refresh', message, tone: 'error' });
-        target.serviceError = message;
     }
+    else if (target.serviceError !== message) {
+        dismissTargetNotification(target, 'service-refresh');
+        notifyTarget(target, { key: 'service-refresh', message, tone: 'error' });
+    }
+    target.serviceError = message;
 }
 function serviceRecovered(target) {
     const recovered = !!target.serviceError;
@@ -1796,6 +1800,7 @@ export async function refreshCommandTelemetry(target, request, managedDeviceId) 
         const status = refreshSectionsFor(target).managed;
         status.lastSuccessAt = checkedAt;
         status.error = null;
+        serviceRecovered(target);
     }
     else {
         refreshSectionsFor(target).managed.error = errorMessage(managedResult.reason);

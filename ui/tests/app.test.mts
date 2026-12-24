@@ -614,6 +614,7 @@ test('percent-open controls convert to the unchanged percent-closed command cont
 test('command poll failure refreshes position before movement controls unlock', async()=>{
  const id='blind-1';
  const token=Symbol('command');
+ const dismissed:string[]=[];
  const state: CommandTarget={
   commands:{[id]:{status:'connecting',accepted_at:'2026-11-05T22:40:00.000Z'}},
   busy:new Set([id]),
@@ -622,6 +623,7 @@ test('command poll failure refreshes position before movement controls unlock', 
   observations:[{id:'old-observation'}],
   notifications:[],
   notify(item: Notification){this.notifications?.push(item);},
+  dismissNotification(key:string){dismissed.push(key);},
   serviceError:'Could not refresh diagnostics.',
   reconciliationRequired:new Set(),
  };
@@ -657,7 +659,9 @@ test('command poll failure refreshes position before movement controls unlock', 
  assert.match(state.notifications.at(-1).message,/Could not check command status/);
  assert.match(state.notifications.at(-1).message,/latest reported position/);
  assert.equal(state.notifications.at(-1).tone,'warning');
- assert.equal(state.serviceError,'Could not refresh diagnostics.');
+ assert.equal(state.serviceError,null);
+ assert.deepEqual(dismissed,['service-refresh']);
+ assert.ok(state.notifications.some(item=>item.key==='service-restored'));
 });
 
 test('failed managed-position refresh keeps movement locked until a later fresh refresh', async()=>{
@@ -686,7 +690,7 @@ test('failed managed-position refresh keeps movement locked until a later fresh 
  assert.equal(state.reconciliationRequired.has(id),true);
  assert.equal(state.managed[0].position.current_closed_percent,100);
  assert.equal(state.observations[0].id,'new-observation');
- assert.equal(state.serviceError,'Unrelated service error.');
+ assert.equal(state.serviceError,'Could not refresh Somaris: Managed-device request failed.');
  assert.match(state.notifications.at(-1).message,/movement controls remain locked/);
 
  const fullRefresh: ApiRequest=async path=>{
@@ -861,6 +865,31 @@ test('service refresh errors notify once per outage and announce recovery', asyn
  assert.equal(notices.length,2);
  assert.equal(notices[1].tone,'success');
  assert.match(notices[1].message,/connection to Somaris is back/i);
+});
+
+test('service refresh replaces the failure notification when the error changes',async()=>{
+ const {refreshService}=await import('../app.mjs');
+ const notices:Notification[]=[];
+ const dismissed:string[]=[];
+ const state:RefreshTarget={notify:item=>notices.push(item),dismissNotification:key=>dismissed.push(key)};
+ let message='First managed-device failure';
+ const request:ApiRequest=async path=>{
+  if(path==='/api/control/v1/devices')throw new Error(message);
+  if(path==='/api/v1/diagnostics')return {scanner:{adapter_available:true}};
+  return [];
+ };
+
+ await refreshService(state,request);
+ message='Second managed-device failure';
+ await refreshService(state,request);
+
+ assert.equal(state.serviceError,'Could not refresh Somaris: Second managed-device failure');
+ assert.deepEqual(dismissed,['service-refresh']);
+ assert.deepEqual(notices.map(item=>item.message),[
+  'Could not refresh Somaris: First managed-device failure',
+  'Could not refresh Somaris: Second managed-device failure',
+ ]);
+ assert.deepEqual(notices.map(item=>item.key),['service-refresh','service-refresh']);
 });
 
 test('enrollment errors notify in context and successful enrollment reports completion', async () => {
