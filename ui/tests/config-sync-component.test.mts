@@ -25,6 +25,10 @@ function markup(value:ConfigSyncManagementSnapshot,demoMode=false,authenticated=
  return parseHTML(`<!doctype html><html><body>${renderConfigSyncSection({snapshot:value,demoMode,authenticated,authError:null})}</body></html>`).document;
 }
 
+function textAt(root:ParentNode,selector:string):string {
+ return root.querySelector(selector)!.textContent!;
+}
+
 test('sync controls start with no write scope and expose labels for source and scope',()=>{
  const section=markup(snapshot());
  assert.equal(section.querySelector('[data-config-sync-preview]')!==null,true);
@@ -47,14 +51,29 @@ test('demo and unauthenticated views never expose sync write controls',()=>{
 test('server preview shows its digests, proposed changes, and unresolved conflicts',()=>{
  const section=markup(snapshot({preview,previewReady:true,canEnable:false}));
  assert.equal(section.querySelector('[data-config-sync-preview]')?.getAttribute('aria-labelledby'),null);
- assert.match(section.querySelector('.config-sync-preview')?.textContent||'',/Server preview/);
- assert.match(section.querySelector('.config-sync-preview')?.textContent||'',/Raw source SHA-256/);
- assert.match(section.querySelector('.config-sync-preview')?.textContent||'',/Service SHA-256/);
- assert.match(section.querySelector('.config-sync-preview')?.textContent||'',/Log level: info → warn/);
+ const previewText=textAt(section,'.config-sync-preview');
+ assert.match(previewText,/Server preview/);
+ assert.match(previewText,/Raw source SHA-256/);
+ assert.match(previewText,/Service SHA-256/);
+ assert.match(previewText,/Log level: info → warn/);
  const conflicted={...preview,conflicts:['log_level changed locally']};
  const conflictSection=markup(snapshot({preview:conflicted,previewReady:true}));
- assert.match(conflictSection.querySelector('.config-sync-preview')?.textContent||'',/Resolve local conflicts before enabling automatic sync/);
+ assert.match(textAt(conflictSection,'.config-sync-preview'),/Resolve local conflicts before enabling automatic sync/);
  assert.equal(conflictSection.querySelector('[data-action="config-sync-enable"]'),null);
+});
+
+test('sync status renders its source, timing, digests, and local drift explanation',()=>{
+ const detailedStatus:ConfigSyncStatus={
+  ...status,enabled:true,source_url:preview.source_url,scope:preview.scope,status:'local_conflict',
+  last_source_sha256:preview.source_sha256,last_service_sha256:preview.service_sha256,
+  last_checked_at:'2026-12-24T20:00:00Z',last_successful_apply_at:'2026-12-24T19:00:00Z',next_check_at:'2026-12-25T20:00:00Z',
+  last_error_code:'local_drift',
+ };
+ const statusText=textAt(markup(snapshot({status:detailedStatus})),'.config-sync-status');
+ assert.match(statusText,/Saved source/);
+ assert.match(statusText,/Last source SHA-256/);
+ assert.match(statusText,/Last service SHA-256/);
+ assert.match(statusText,/Local managed settings or rooms changed/);
 });
 
 test('untrusted status and preview values remain escaped in rendered markup',()=>{

@@ -27,39 +27,94 @@ const errorMessages = {
 export function renderConfigSyncSection({ snapshot, demoMode, authenticated, authError }) {
     const id = 'config-sync-heading';
     if (demoMode)
-        return `<section class="panel config-sync" aria-labelledby="${id}"><h3 id="${id}">Git configuration sync</h3><p class="notice">Configuration sync is unavailable in the hosted demo.</p></section>`;
+        return renderDemoSyncSection(id);
     if (!authenticated)
-        return `<section class="panel config-sync" aria-labelledby="${id}"><h3 id="${id}">Git configuration sync</h3><p class="notice">Sign in as the Somaris administrator to preview and manage configuration sync. <a href="#settings/account">Open Account</a>.</p>${authError ? `<p class="message warn" role="alert">${escapeHtml(authError)}</p>` : ''}</section>`;
+        return renderSignedOutSyncSection(id, authError);
+    return renderAuthenticatedSyncSection(id, snapshot);
+}
+function renderDemoSyncSection(id) {
+    return `<section class="panel config-sync" aria-labelledby="${id}"><h3 id="${id}">Git configuration sync</h3><p class="notice">Configuration sync is unavailable in the hosted demo.</p></section>`;
+}
+function renderSignedOutSyncSection(id, authError) {
+    const error = authError ? `<p class="message warn" role="alert">${escapeHtml(authError)}</p>` : '';
+    return `<section class="panel config-sync" aria-labelledby="${id}"><h3 id="${id}">Git configuration sync</h3><p class="notice">Sign in as the Somaris administrator to preview and manage configuration sync. <a href="#settings/account">Open Account</a>.</p>${error}</section>`;
+}
+function renderAuthenticatedSyncSection(id, snapshot) {
+    const status = snapshot.status ? renderStatus(snapshot) : '<p class="subtle" role="status">Loading local sync status…</p>';
+    const error = snapshot.error ? `<p class="message warn" role="alert">${escapeHtml(snapshot.error)}</p>` : '';
+    const preview = snapshot.preview ? renderPreview(snapshot) : '';
+    return `<section class="panel config-sync" aria-labelledby="${id}">
+  <h3 id="${id}">Git configuration sync</h3>
+  <p class="subtle">Preview a public raw GitHub file and explicitly choose the settings or room configuration Somaris may apply. Omitted source values keep their current local values. This never moves blinds or restarts the service.</p>
+  ${status}${error}${renderConfigSyncForm(snapshot)}${preview}${renderConfigSyncActions(snapshot)}
+ </section>`;
+}
+function renderConfigSyncForm(snapshot) {
     const scope = snapshot.scope;
     const source = escapeHtml(snapshot.sourceUrl);
     const pending = snapshot.pendingAction !== null;
     const disabled = pending ? ' disabled' : '';
     const scopeInputs = settingLabels.map(({ key, label, note }) => `<label class="config-sync-scope-item"><input type="checkbox" name="settings" value="${key}" data-config-sync-setting${scope.settings.includes(key) ? ' checked' : ''}${disabled}><span><strong>${label}</strong><small>${note}</small></span></label>`).join('');
     const noScope = scope.settings.length === 0 && !scope.room_configuration;
-    const status = snapshot.status ? renderStatus(snapshot) : '<p class="subtle" role="status">Loading local sync status…</p>';
-    return `<section class="panel config-sync" aria-labelledby="${id}">
-  <h3 id="${id}">Git configuration sync</h3>
-  <p class="subtle">Preview a public raw GitHub file and explicitly choose the settings or room configuration Somaris may apply. Omitted source values keep their current local values. This never moves blinds or restarts the service.</p>
-  ${status}
-  ${snapshot.error ? `<p class="message warn" role="alert">${escapeHtml(snapshot.error)}</p>` : ''}
-  <form data-config-sync-preview>
+    return `<form data-config-sync-preview>
    <label class="field" for="config-sync-source"><span>Public raw GitHub file URL</span><input id="config-sync-source" name="source_url" type="url" maxlength="2048" autocomplete="off" spellcheck="false" placeholder="https://raw.githubusercontent.com/owner/repo/main/somaris.json" value="${source}" required data-config-sync-source${disabled}></label>
    <fieldset class="config-sync-scope"${disabled}><legend>Allowed write scope</legend><p class="subtle">Nothing is selected by default. Deployment-managed settings are skipped by the server.</p><div class="config-sync-scope-grid">${scopeInputs}<label class="config-sync-scope-item"><input type="checkbox" name="room_configuration" value="true" data-config-sync-rooms${scope.room_configuration ? ' checked' : ''}${disabled}><span><strong>Room names and presentation</strong><small>Allows room creation, rename, color, icon, and display order. Existing assignments are unchanged.</small></span></label></div></fieldset>
    ${renderButton({ label: pending && snapshot.pendingAction === 'preview' ? 'Previewing…' : 'Preview source', type: 'submit', disabled: pending || noScope, dataAttribute: 'data-config-sync-preview-submit' })}
-  </form>
-  ${snapshot.preview ? renderPreview(snapshot) : ''}
-  ${snapshot.status?.enabled ? `<div class="config-sync-actions">${renderButton({ label: pending && snapshot.pendingAction === 'checking' ? 'Queueing check…' : 'Check now', action: 'config-sync-check', disabled: pending || snapshot.status.status === 'checking' })}${renderButton({ label: pending && snapshot.pendingAction === 'pausing' ? 'Pausing…' : 'Pause sync', action: 'config-sync-pause', variant: 'secondary', disabled: pending })}</div>` : ''}
-  ${snapshot.canEnable ? `<div class="config-sync-actions">${renderButton({ label: pending && snapshot.pendingAction === 'enabling' ? 'Enabling…' : 'Enable automatic sync', action: 'config-sync-enable', disabled: pending })}</div>` : ''}
- </section>`;
+  </form>`;
+}
+function renderConfigSyncActions(snapshot) {
+    const pending = snapshot.pendingAction !== null;
+    return `${renderEnabledSyncActions(snapshot.status, pending, snapshot.pendingAction)}${renderEnableSyncAction(snapshot.canEnable, pending, snapshot.pendingAction)}`;
+}
+function renderEnabledSyncActions(status, pending, action) {
+    if (!status?.enabled)
+        return '';
+    const checkLabel = pending && action === 'checking' ? 'Queueing check…' : 'Check now';
+    const pauseLabel = pending && action === 'pausing' ? 'Pausing…' : 'Pause sync';
+    return `<div class="config-sync-actions">${renderButton({ label: checkLabel, action: 'config-sync-check', disabled: pending || status.status === 'checking' })}${renderButton({ label: pauseLabel, action: 'config-sync-pause', variant: 'secondary', disabled: pending })}</div>`;
+}
+function renderEnableSyncAction(canEnable, pending, action) {
+    if (!canEnable)
+        return '';
+    const label = pending && action === 'enabling' ? 'Enabling…' : 'Enable automatic sync';
+    return `<div class="config-sync-actions">${renderButton({ label, action: 'config-sync-enable', disabled: pending })}</div>`;
 }
 function renderStatus(snapshot) {
     const status = snapshot.status;
     if (!status)
         return '<p class="subtle" role="status">Loading local sync status…</p>';
-    const note = status.last_error_code ? errorMessages[status.last_error_code] || 'The last sync check did not complete. Review the source and try again.' : '';
-    const source = status.source_url ? `<p><strong>Saved source:</strong> <code>${escapeHtml(status.source_url)}</code></p>` : '';
-    const scope = `${status.scope.settings.map(key => settingLabels.find(item => item.key === key)?.label || key).join(', ') || 'No settings'}${status.scope.room_configuration ? `${status.scope.settings.length ? ', ' : ''}room configuration` : ''}`;
-    return `<section class="config-sync-status" aria-label="Configuration sync status"><p class="config-sync-status__state" data-config-sync-status="${escapeHtml(status.status)}"><strong>Status:</strong> ${statusLabels[status.status] || 'Unknown'}</p>${source}<p><strong>Allowed scope:</strong> ${escapeHtml(scope)}</p>${timeRow('Last check', status.last_checked_at)}${timeRow('Last applied', status.last_successful_apply_at)}${timeRow('Next check', status.next_check_at)}${status.last_source_sha256 ? `<p><strong>Last source SHA-256:</strong> <code>${escapeHtml(status.last_source_sha256)}</code></p>` : ''}${status.last_service_sha256 ? `<p><strong>Last service SHA-256:</strong> <code>${escapeHtml(status.last_service_sha256)}</code></p>` : ''}${note ? `<p class="message warn" role="status">${escapeHtml(note)}</p>` : ''}</section>`;
+    return `<section class="config-sync-status" aria-label="Configuration sync status">${renderStatusLabel(status)}${renderStatusSource(status)}<p><strong>Allowed scope:</strong> ${escapeHtml(renderScopeLabel(status))}</p>${renderStatusTimes(status)}${renderStatusDigests(status)}${renderStatusNote(status)}</section>`;
+}
+function renderStatusLabel(status) {
+    const label = statusLabels[status.status] || 'Unknown';
+    return `<p class="config-sync-status__state" data-config-sync-status="${escapeHtml(status.status)}"><strong>Status:</strong> ${label}</p>`;
+}
+function renderStatusSource(status) {
+    if (!status.source_url)
+        return '';
+    return `<p><strong>Saved source:</strong> <code>${escapeHtml(status.source_url)}</code></p>`;
+}
+function renderScopeLabel(status) {
+    const settings = status.scope.settings.map(key => settingLabels.find(item => item.key === key)?.label || key).join(', ') || 'No settings';
+    const rooms = status.scope.room_configuration ? `${status.scope.settings.length ? ', ' : ''}room configuration` : '';
+    return `${settings}${rooms}`;
+}
+function renderStatusTimes(status) {
+    return `${timeRow('Last check', status.last_checked_at)}${timeRow('Last applied', status.last_successful_apply_at)}${timeRow('Next check', status.next_check_at)}`;
+}
+function renderStatusDigests(status) {
+    return `${digestRow('Last source SHA-256', status.last_source_sha256)}${digestRow('Last service SHA-256', status.last_service_sha256)}`;
+}
+function digestRow(label, digest) {
+    if (!digest)
+        return '';
+    return `<p><strong>${label}:</strong> <code>${escapeHtml(digest)}</code></p>`;
+}
+function renderStatusNote(status) {
+    if (!status.last_error_code)
+        return '';
+    const note = errorMessages[status.last_error_code] || 'The last sync check did not complete. Review the source and try again.';
+    return `<p class="message warn" role="status">${escapeHtml(note)}</p>`;
 }
 function timeRow(label, value) {
     return `<p><strong>${label}:</strong> ${value ? escapeHtml(new Date(value).toLocaleString()) : 'Not recorded'}</p>`;

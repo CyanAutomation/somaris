@@ -91,14 +91,17 @@ export interface PortableConfiguration {
   };
 }
 
-export interface PortableConfigPreview {
-  source_schema_version?:number;
-  configuration_sha256?:string;
+export interface ConfigurationChangeSet {
   setting_changes: Array<{key:string;current:unknown;imported:unknown;requires_restart:boolean}>;
   rooms_added: Array<{id:string;name:string;presentation?:RoomPresentation}>;
   rooms_renamed: Array<{id:string;current_name:string;imported_name:string}>;
-  rooms_presentation_changed?:Array<{id:string;name:string;changes:Array<{key:string;current:unknown;imported:unknown}>}>;
   skipped_environment_settings: string[];
+}
+
+export interface PortableConfigPreview extends ConfigurationChangeSet {
+  source_schema_version?:number;
+  configuration_sha256?:string;
+  rooms_presentation_changed?:Array<{id:string;name:string;changes:Array<{key:string;current:unknown;imported:unknown}>}>;
   pending_restart: string[];
   ui_preferences?:PortableConfiguration['ui'];
   ui_changes?:Array<{key:string;current:string;imported:string}>;
@@ -126,7 +129,7 @@ export interface ConfigSyncStatus {
  last_error_code:string|null;
 }
 
-export interface ConfigSyncPreview {
+export interface ConfigSyncPreview extends ConfigurationChangeSet {
  source_url:string;
  source_schema_version:1|2;
  source_sha256:string;
@@ -135,11 +138,7 @@ export interface ConfigSyncPreview {
  configuration_sha256:string;
  management_revision:number;
  scope:ConfigSyncWriteScope;
- setting_changes:Array<{key:string;current:unknown;imported:unknown;requires_restart:boolean}>;
- rooms_added:Array<{id:string;name:string;presentation?:RoomPresentation}>;
- rooms_renamed:Array<{id:string;current_name:string;imported_name:string}>;
  rooms_presentation_changed:Array<{id:string;name:string;changes:Array<{key:string;current:unknown;imported:unknown}>}>;
- skipped_environment_settings:string[];
  excluded_source_settings:string[];
  pending_restart:string[];
  local_changes:string[];

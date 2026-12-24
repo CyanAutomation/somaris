@@ -155,26 +155,33 @@ export class ConfigSyncManagementSession {
    if(generation!==this.#generation)return 'stale';
    this.#preview=response.data;
    this.#previewGeneration=generation;
-   if(this.#status&&response.data.management_revision!==this.#status.management_revision){
-    const statusRefreshed=await this.refreshStatus(transport);
-    if(generation!==this.#generation){
-     this.#preview=null;
-     this.#previewGeneration=null;
-     return 'stale';
-    }
-    if(!statusRefreshed||response.data.management_revision!==this.#status?.management_revision){
-     this.#preview=null;
-     this.#previewGeneration=null;
-     if(!this.#error)this.#error='Sync status could not be verified. Preview this source again.';
-     return 'failed';
-    }
-   }
+   const reconciliation=await this.#reconcilePreviewStatus(response.data,transport,generation);
+   if(reconciliation)return reconciliation;
    return 'ready';
   }catch(error){
    if(generation!==this.#generation)return 'stale';
    this.#error=`Configuration sync preview failed: ${errorText(error)}`;
    return 'failed';
   }finally{if(generation===this.#generation)this.#pendingAction=null;}
+ }
+
+ async #reconcilePreviewStatus(
+  preview:ConfigSyncPreview,
+  transport:ConfigSyncManagementTransport,
+  generation:number,
+ ):Promise<PreviewOutcome|null> {
+  if(!this.#status||preview.management_revision===this.#status.management_revision)return null;
+  const statusRefreshed=await this.refreshStatus(transport);
+  if(generation!==this.#generation){
+   this.#preview=null;
+   this.#previewGeneration=null;
+   return 'stale';
+  }
+  if(statusRefreshed&&preview.management_revision===this.#status?.management_revision)return null;
+  this.#preview=null;
+  this.#previewGeneration=null;
+  if(!this.#error)this.#error='Sync status could not be verified. Preview this source again.';
+  return 'failed';
  }
 
  async enable(transport:ConfigSyncManagementTransport):Promise<boolean> {
