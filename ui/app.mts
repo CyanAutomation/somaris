@@ -22,6 +22,8 @@ import {
   renderDeviceList,
   renderChoiceField,
   renderTopbarActions,
+  renderAvailabilitySummary,
+  renderRefreshStatus,
   DISPLAY_MODE_OPTIONS,
   renderHomeSupportingSections,
   syncLanComponentField,
@@ -83,6 +85,8 @@ import type {
   ObservationIdentity,
   PortableConfigPreview,
   RefreshTarget,
+  RefreshSectionName,
+  RefreshSections,
   RoomSummary,
   SettingsSnapshot,
   SetupChecks,
@@ -236,7 +240,19 @@ const app = typeof document === 'undefined' ? null : document.querySelector<HTML
 const snackbarRoot = typeof document === 'undefined' ? null : document.querySelector<HTMLElement>('#snackbar-root');
 let renderSnackbars: (items: SnackbarItem[]) => void = () => {};
 const snackbarQueue = new SnackbarQueue({onChange:items => renderSnackbars(items)});
-const state: DashboardState = {demoMode:false, managed:[], rooms:[], observations:[], diagnostics:null, activity:[], commands:{}, batch:null, serviceError:null, confirmingRemovalId:null, pendingRemovalFocusId:null, removingEnrollmentId:null, busy:new Set(), reconciliationRequired:new Set(), tokens:{}, simulators:null, notify:item=>snackbarQueue.push(item), dismissNotification:key=>snackbarQueue.dismissByKey(key)};
+function emptyRefreshSections():RefreshSections {
+ const section=()=>({lastSuccessAt:null,error:null});
+ return {managed:section(),observations:section(),diagnostics:section(),simulators:section(),activity:section(),rooms:section()};
+}
+export const API_READ_TIMEOUT_MS=5000;
+export async function requestRead(request:ApiRequest,path:string,timeoutMs=API_READ_TIMEOUT_MS):Promise<unknown> {
+ return request(path,{signal:AbortSignal.timeout(timeoutMs)});
+}
+function readArray(value:unknown,section:string):unknown[] {
+ if(!Array.isArray(value))throw new Error(`The service returned an invalid ${section} response.`);
+ return value;
+}
+const state: DashboardState = {demoMode:false, managed:[], rooms:[], observations:[], diagnostics:null, activity:[], commands:{}, batch:null, serviceError:null, confirmingRemovalId:null, pendingRemovalFocusId:null, removingEnrollmentId:null, busy:new Set(), reconciliationRequired:new Set(), tokens:{}, simulators:null,lastSuccessfulRefreshAt:null,refreshSections:emptyRefreshSections(), notify:item=>snackbarQueue.push(item), dismissNotification:key=>snackbarQueue.dismissByKey(key)};
 let pendingApiOperations=0;
 let serviceWorkerUpdateAvailable=false;
 let serviceWorkerUpdateHandler: ReturnType<typeof createServiceWorkerUpdateHandler>|null=null;
@@ -348,10 +364,28 @@ function notifyTarget(target: RefreshTarget, notification: Notification): void {
  else { target.notifications ??= []; target.notifications.push(notification); }
 }
 function dismissTargetNotification(target: RefreshTarget, key: string): void { target.dismissNotification?.(key); }
+function refreshSectionsFor(target:RefreshTarget):RefreshSections {
+ if(!target.refreshSections)target.refreshSections=emptyRefreshSections();
+ return target.refreshSections;
+}
+function recordRefreshResult<T>(target:RefreshTarget,section:RefreshSectionName,result:PromiseSettledResult<T>,apply:(value:T)=>void,checkedAt:string):boolean {
+ const status=refreshSectionsFor(target)[section];
+ if(result.status==='fulfilled'){
+  apply(result.value);
+  status.lastSuccessAt=checkedAt;
+  status.error=null;
+  return true;
+ }
+ status.error=errorMessage(result.reason);
+ return false;
+}
 function serviceFailure(target: RefreshTarget, error: unknown): void {
  const message=`Could not refresh Somaris: ${errorMessage(error)}`;
- if(target.serviceError!==message){
-  if(target.serviceError)dismissTargetNotification(target,'service-refresh');
+ refreshSectionsFor(target).managed.error=errorMessage(error);
+ if(!target.serviceError){
+  notifyTarget(target,{key:'service-refresh',message,tone:'error'});
+ } else if(target.serviceError!==message){
+  dismissTargetNotification(target,'service-refresh');
   notifyTarget(target,{key:'service-refresh',message,tone:'error'});
  }
  target.serviceError=message;
@@ -359,6 +393,7 @@ function serviceFailure(target: RefreshTarget, error: unknown): void {
 function serviceRecovered(target: RefreshTarget): void {
  const recovered=!!target.serviceError;
  target.serviceError=null;
+ refreshSectionsFor(target).managed.error=null;
  if(recovered){
   dismissTargetNotification(target,'service-refresh');
   notifyTarget(target,{key:'service-restored',message:'The connection to Somaris is back.',tone:'success'});
@@ -493,9 +528,14 @@ export function renderDashboardRoomHeading(room: string): string {
 function roomBatchMarkup(group:ManagedRoomGroup):string {
  if(!roomBatchAvailable(group))return '';
  const preview=confirmingBatchAction?.roomId===group.roomId?confirmingBatchAction:null;
- const openReadyCount=batchEligibleCount(group.devices,'open');
- const closeReadyCount=batchEligibleCount(group.devices,'close');
- return renderRoomBatchControls({room:group.room,roomId:group.roomId,memberCount:group.devices.length,openReadyCount,closeReadyCount,preview,disabled:!!state.serviceError||globalThis.navigator?.onLine===false,busy:roomBatchLocked(preview)});
+ const authoritative=roomCatalogIsAuthoritative(state);
+ const openReadyCount=authoritative?batchEligibleCount(group.devices,'open'):0;
+ const closeReadyCount=authoritative?batchEligibleCount(group.devices,'close'):0;
+ return renderRoomBatchControls({room:group.room,roomId:group.roomId,memberCount:group.devices.length,openReadyCount,closeReadyCount,preview,disabled:!authoritative||!!state.serviceError||globalThis.navigator?.onLine===false,busy:roomBatchLocked(preview)});
+}
+function roomCatalogIsAuthoritative(target:RefreshTarget):boolean {
+ const status=target.refreshSections?.rooms;
+ return !!status?.lastSuccessAt&&!status.error;
 }
 function roomBatchAvailable(group:ManagedRoomGroup):boolean {
  return group.devices.length>=2&&!group.roomId.startsWith('name:')&&group.roomId!=='unassigned'&&document.documentElement.dataset.displayMode!=='panel';
@@ -661,7 +701,7 @@ export async function checkBlindBatch(
  onChange();
  try {
   const result=batch.id
-   ? await request(`/api/control/v1/batches/${encodeURIComponent(batch.id)}`)
+   ? await requestRead(request,`/api/control/v1/batches/${encodeURIComponent(batch.id)}`)
    : await request('/api/control/v1/batches',batchRequestOptions(batch));
   return applyBatchResult(target,batch,result as BatchResponse,onChange);
  } catch(error) {
@@ -903,21 +943,23 @@ function activityPanel(expandedOverride?:boolean) {
 function home() {
  const panelMode = document.documentElement.dataset.displayMode === 'panel';
  const mobileMode = document.documentElement.dataset.displayMode === 'mobile';
- const empty = panelMode
+ const empty = state.serviceError&&!state.managed.length
+  ? renderEmptyState({title:'Blind data unavailable',description:'The last known blind list is unavailable for control. Retry the refresh to restore current status.'})
+  : panelMode
   ? renderEmptyState({title:'No blinds yet',description:'Add a nearby blind to see its status and controls here.'})
   : renderEmptyState({title:'Let’s bring your blinds in.',description:'When a blind is nearby and discovered, add it here to see its status and control it.',icon:'home',actionMarkup:renderIconButton({label:'Add a blind',action:'add',icon:'add'})});
+ const managedAvailable=!state.serviceError&&globalThis.navigator?.onLine!==false;
  const batchControls=renderBatchControls({
   blindCount:state.managed.length,
-  openReadyCount:batchEligibleCount(state.managed,'open'),
-  closeReadyCount:batchEligibleCount(state.managed,'close'),
-  disabled:!!state.serviceError||globalThis.navigator?.onLine===false||state.busy.size>0,
+  openReadyCount:managedAvailable?batchEligibleCount(state.managed,'open'):0,
+  closeReadyCount:managedAvailable?batchEligibleCount(state.managed,'close'):0,
+  disabled:!managedAvailable||state.busy.size>0,
   busy:blindBatchIsLocked(state.batch),
   panelMode,
   mobileMode,
   batch:state.batch,
   preview:confirmingBatchAction?.roomId?null:confirmingBatchAction,
  });
- const loadingError=state.serviceError&&!state.managed.length?`<div class="panel error-state" role="alert"><span class="error-state__icon" role="img" aria-label="Connection problem">${renderIcon('warning')}</span><h3>Somaris is disconnected</h3><p>${esc(globalThis.navigator?.onLine===false?'You are offline. Reconnect and try again.':'Could not load your blinds. Check the connection and try again.')}</p>${renderIconButton({label:'Retry loading blinds',action:'refresh',icon:'refresh',variant:'secondary'})}</div>`:'';
  const desktopOverview=!panelMode&&!mobileMode;
  const page=desktopOverview?{items:state.managed,total:state.managed.length}:windowPage(state.managed,visibleManagedCount);
  const visibleIds=new Set(page.items.map(device=>device.enrollment.id));
@@ -942,14 +984,14 @@ function home() {
   dataAttribute:'data-mobile-blind-picker',
  }):'';
  const groupsMarkup=mobileMode
-  ? `<div class="mobile-focus-view">${mobilePicker}${mobileDevice?`<div class="mobile-focus-device">${card(mobileDevice,true,true)}</div>`:`<div class="mobile-focus-empty">${loadingError||empty}</div>`}${batchControls}</div>`
+  ? `<div class="mobile-focus-view">${mobilePicker}${mobileDevice?`<div class="mobile-focus-device">${card(mobileDevice,true,true)}</div>`:`<div class="mobile-focus-empty">${empty}</div>`}${batchControls}</div>`
   : roomGroupsMarkup;
  const listMarkup=renderDeviceList({
   count:state.managed.length, panelMode,mobileMode,
-  cardsMarkup:panelMode?page.items.map(device=>card(device)).join(''):'', emptyMarkup:loadingError||empty, toolbarMarkup:mobileMode?'':batchControls,
+  cardsMarkup:panelMode?page.items.map(device=>card(device)).join(''):'', emptyMarkup:empty, toolbarMarkup:mobileMode?'':batchControls,
   paginationMarkup:mobileMode||desktopOverview?'':renderLoadMore({shown:page.items.length,total:page.total,action:'more-managed',singular:'blind',plural:'blinds'}),
   headingActionsMarkup:state.managed.length&&!panelMode?renderLinkButton({label:'Manage rooms',href:'#rooms',variant:'secondary'}):'',
-  statusSummaryMarkup:state.managed.length?(()=>{const ready=state.managed.filter(device=>device.availability==='ready').length;const attention=state.managed.length-ready;const attentionText=`${attention} ${attention===1?'blind needs':'blinds need'} attention`;return `<p class="availability-summary" role="status" aria-label="${ready} ready, ${attentionText}">${ready} ready · ${attentionText}</p>`;})():'',
+  statusSummaryMarkup:state.managed.length?renderAvailabilitySummary({readyCount:state.managed.filter(device=>device.availability==='ready').length,totalCount:state.managed.length,available:managedAvailable}):'',
   groupsMarkup,
  });
  const serviceMarkup=renderServiceSummary(scannerSummary());
@@ -1091,6 +1133,7 @@ function topbarStatus(): {serviceLabel: string; serviceShortLabel:string;service
  const diagnostics=state.diagnostics;
  if(globalThis.navigator?.onLine===false)return {serviceLabel:'Disconnected',serviceShortLabel:'Offline',serviceTone:'bad'};
  if(state.serviceError)return {serviceLabel:'Disconnected',serviceShortLabel:'Offline',serviceTone:'bad'};
+ if(Object.values(state.refreshSections).some(section=>section.error))return {serviceLabel:'Partial data',serviceShortLabel:'Partial',serviceTone:'warn'};
  if(!diagnostics)return {serviceLabel:'Connecting',serviceShortLabel:'Loading',serviceTone:''};
  if(diagnostics.demo_mode && diagnostics.simulator_ready) {
   return {serviceLabel:'Connected',serviceShortLabel:'Somaris Ready',serviceTone:'good'};
@@ -1430,6 +1473,14 @@ function commitMarkup(target:HTMLElement,markup:string,forceReplace:boolean,rout
  if(!forceReplace&&!routeChanged)reconcileMarkup(target,markup,{preservePositionId:positionInteractionId});
  else target.innerHTML=markup;
 }
+function refreshStatusMarkup():string {
+ const labels:Record<RefreshSectionName,string>={managed:'Blind list',observations:'Nearby devices',diagnostics:'Service diagnostics',simulators:'Simulator status',activity:'Recent activity',rooms:'Room catalog'};
+ const issues=(Object.entries(state.refreshSections) as [RefreshSectionName,RefreshSections[RefreshSectionName]][])
+  .filter(([,section])=>section.error)
+  .map(([section,status])=>({label:labels[section],error:status.error||'Read failed',lastSuccessAt:status.lastSuccessAt}));
+ const disconnected=!!state.serviceError||globalThis.navigator?.onLine===false;
+ return disconnected||issues.length?renderRefreshStatus({disconnected,issues,lastSuccessfulRefreshAt:state.lastSuccessfulRefreshAt}):'';
+}
 export type ServiceWorkerSafetySnapshot={
  pendingApiOperations:number;
  serverSettingsLoadPending:boolean;
@@ -1511,7 +1562,7 @@ function render(forceReplace=false): void {
   if(!app||revision!==pageRenderRevision||route!==page())return;
   app.removeAttribute('aria-busy');
   app.removeAttribute('aria-label');
-  const markup=`${updateStatusMarkup()}${state.demoMode?renderDemoBanner():''}${content}${document.documentElement.dataset.displayMode==='panel'?'':renderMobileTabs(route)}`;
+  const markup=`${updateStatusMarkup()}${state.demoMode?renderDemoBanner():''}${refreshStatusMarkup()}${content}${document.documentElement.dataset.displayMode==='panel'?'':renderMobileTabs(route)}`;
   commitMarkup(app,markup,forceReplace,routeChanged);
   restoreOpenDisclosures(app,openDisclosures);
   for(const input of app.querySelectorAll<HTMLInputElement>('[data-codepoint-min], [data-codepoint-max]'))syncPassphraseLengthValidity(input);
@@ -1650,35 +1701,38 @@ export function refreshService(target: RefreshTarget, request: ApiRequest, optio
   });
  }
  const refreshPromise=(async()=>{
-  try {
-   const diagnosticsRequest=request('/api/v1/diagnostics').then(value=>{
-    if(target===state){diagnosticsCheckedAt=new Date().toISOString();diagnosticsCheckError=null;}
-    return value;
-   },error=>{
-    if(target===state)diagnosticsCheckError=errorMessage(error);
-    throw error;
-   });
-   const [managed, observations, diagnostics, simulators, activity, rooms] = await Promise.all([
-    request('/api/control/v1/devices'), request('/api/v1/devices'),
-    diagnosticsRequest, request('/api/dev/simulators').catch(() => null),
-    request('/api/control/v1/audit-log'),
-    request('/api/control/v1/rooms').catch(() => null),
-   ]);
-   Object.assign(target, {
-    managed:managed as ManagedDevice[],
-    rooms:Array.isArray(rooms)?rooms as RoomSummary[]:roomSummariesFromDevices(managed as ManagedDevice[]),
-    observations:observations as Observation[],
-    diagnostics:diagnostics as Diagnostics,
-    demoMode:(diagnostics as Diagnostics).demo_mode === true,
-    simulators:simulators as Simulator[] | null,
-    activity:activity as ActivityEntry[],
-   });
-   serviceRecovered(target);
-   const released = releaseReconciledCommandLocks(target);
-   if (released) notifyTarget(target,{message:'A fresh position is available. Verify it before trying again.',tone:'warning'});
-  } catch (error) {
-   serviceFailure(target,error);
+  const [managedResult,observationsResult,diagnosticsResult,simulatorsResult,activityResult,roomsResult]=await Promise.allSettled([
+   requestRead(request,'/api/control/v1/devices').then(value=>readArray(value,'managed-device')),
+   requestRead(request,'/api/v1/devices').then(value=>readArray(value,'observation')),
+   requestRead(request,'/api/v1/diagnostics').then(value=>{
+    if(!isRecord(value))throw new Error('The service returned an invalid diagnostics response.');
+    return value as Diagnostics;
+   }),
+   requestRead(request,'/api/dev/simulators').then(value=>readArray(value,'simulator')),
+   requestRead(request,'/api/control/v1/audit-log').then(value=>readArray(value,'activity')),
+   requestRead(request,'/api/control/v1/rooms').then(value=>readArray(value,'room')),
+  ]);
+  const checkedAt=new Date().toISOString();
+  const successfulSections=[
+   recordRefreshResult(target,'managed',managedResult,value=>{target.managed=value as ManagedDevice[]},checkedAt),
+   recordRefreshResult(target,'observations',observationsResult,value=>{target.observations=value as Observation[]},checkedAt),
+   recordRefreshResult(target,'diagnostics',diagnosticsResult,value=>{target.diagnostics=value as Diagnostics;target.demoMode=value.demo_mode===true},checkedAt),
+   recordRefreshResult(target,'simulators',simulatorsResult,value=>{target.simulators=value as Simulator[]},checkedAt),
+   recordRefreshResult(target,'activity',activityResult,value=>{target.activity=value as ActivityEntry[]},checkedAt),
+   recordRefreshResult(target,'rooms',roomsResult,value=>{target.rooms=value as RoomSummary[]},checkedAt),
+  ];
+  if(target===state){
+   if(diagnosticsResult.status==='fulfilled'){diagnosticsCheckedAt=checkedAt;diagnosticsCheckError=null;}
+   else diagnosticsCheckError=errorMessage(diagnosticsResult.reason);
   }
+  if(managedResult.status==='fulfilled')serviceRecovered(target);
+  else serviceFailure(target,managedResult.reason);
+  if(successfulSections.every(Boolean))target.lastSuccessfulRefreshAt=checkedAt;
+  if(managedResult.status==='fulfilled'){
+   const released=releaseReconciledCommandLocks(target);
+   if(released)notifyTarget(target,{message:'A fresh position is available. Verify it before trying again.',tone:'warning'});
+  }
+  // Keep failed section data intact; only a fresh room response is authoritative.
  })();
  inFlightRefreshes.set(target,refreshPromise);
  void refreshPromise.then(
@@ -1739,14 +1793,27 @@ function releaseReconciledCommandLocks(target: RefreshTarget): boolean {
 
 export async function refreshCommandTelemetry(target: RefreshTarget, request: ApiRequest, managedDeviceId: string): Promise<{positionFresh: boolean; errors: string[]}> {
   const [managedResult, observationsResult] = await Promise.allSettled([
-    Promise.resolve().then(() => request('/api/control/v1/devices')),
-    Promise.resolve().then(() => request('/api/v1/devices')),
+  Promise.resolve().then(() => requestRead(request,'/api/control/v1/devices')).then(value=>readArray(value,'managed-device')),
+  Promise.resolve().then(() => requestRead(request,'/api/v1/devices')).then(value=>readArray(value,'observation')),
   ]);
   const failures = [];
-  if (managedResult.status === 'fulfilled') target.managed = managedResult.value as ManagedDevice[];
-  else failures.push(`Managed devices: ${errorMessage(managedResult.reason)}`);
-  if (observationsResult.status === 'fulfilled') target.observations = observationsResult.value as Observation[];
-  else failures.push(`Observations: ${errorMessage(observationsResult.reason)}`);
+ const checkedAt=new Date().toISOString();
+ if (managedResult.status === 'fulfilled') {
+  target.managed=managedResult.value as ManagedDevice[];
+  const status=refreshSectionsFor(target).managed;status.lastSuccessAt=checkedAt;status.error=null;
+  serviceRecovered(target);
+ } else {
+  refreshSectionsFor(target).managed.error=errorMessage(managedResult.reason);
+  serviceFailure(target,managedResult.reason);
+  failures.push(`Managed devices: ${errorMessage(managedResult.reason)}`);
+ }
+ if (observationsResult.status === 'fulfilled') {
+  target.observations=observationsResult.value as Observation[];
+  const status=refreshSectionsFor(target).observations;status.lastSuccessAt=checkedAt;status.error=null;
+ } else {
+  refreshSectionsFor(target).observations.error=errorMessage(observationsResult.reason);
+  failures.push(`Observations: ${errorMessage(observationsResult.reason)}`);
+ }
   const device = managedResult.status === 'fulfilled'
     ? (managedResult.value as ManagedDevice[]).find(item => item.enrollment?.id === managedDeviceId)
     : null;
@@ -2104,79 +2171,10 @@ async function registerServiceWorker(): Promise<void> {
  }catch{/* Offline or unsupported browser: the app continues without installation support. */}
 }
 
-function patchCards(): void {
- if(!app)return;
- if(!['home','activity'].includes(page())){render();return;}
- const panelMode=document.documentElement.dataset.displayMode==='panel';
- const oldCards=[...app.querySelectorAll<HTMLElement>('[data-device-card]')];
- const mobileMode=document.documentElement.dataset.displayMode==='mobile';
- const desktopOverview=document.documentElement.dataset.displayMode==='desktop';
- const visibleDevices=desktopOverview?state.managed:windowPage(state.managed,visibleManagedCount).items;
- const expectedIds=visibleDevices.map(device=>device.enrollment.id);
- const oldIds=new Set(oldCards.map(card=>card.dataset.deviceCard));
- if(oldCards.length!==expectedIds.length||expectedIds.some(id=>!oldIds.has(id))){render();return;}
- if(state.serviceError&&!state.managed.length&&!app.querySelector('.error-state')){render();return;}
- if(!state.serviceError&&app.querySelector('.error-state')){render();return;}
- for(const device of visibleDevices){
-  const id=device.enrollment.id;
-  const current=app.querySelector<HTMLElement>(`[data-device-card="${CSS.escape(id)}"]`);
-  if(!current)continue;
-  const nextTemplate=document.createElement('template');
-  nextTemplate.innerHTML=renderManagedDeviceCard(device,state,panelMode,Date.now(),false,mobileMode,desktopOverview);
-  const next=nextTemplate.content.querySelector<HTMLElement>('[data-device-card]');
-  if(!next)continue;
-  if(current.dataset.room!==next.dataset.room){render();return;}
-  for(const selector of ['.status-indicator','.blind-state','.position-readout']){
-   const oldNode=current.querySelector(selector);
-   const newNode=next.querySelector(selector);
-   if(oldNode&&newNode)oldNode.replaceWith(newNode.cloneNode(true));
-  }
-  const oldGraphic=current.querySelector<HTMLElement>('[data-position-graphic]');
-  const newGraphic=next.querySelector<HTMLElement>('[data-position-graphic]');
-  if(oldGraphic&&newGraphic&&document.activeElement!==oldGraphic&&!positionInteraction){
-   for(const name of ['aria-valuenow','aria-valuetext','data-movement']){
-    const value=newGraphic.getAttribute(name);
-    if(value===null)oldGraphic.removeAttribute(name);else oldGraphic.setAttribute(name,value);
-   }
-   const oldFill=oldGraphic.querySelector<HTMLElement>('.blind-art__fill');
-   const newFill=newGraphic.querySelector<HTMLElement>('.blind-art__fill');
-   if(oldFill&&newFill)oldFill.style.setProperty('--blind-fill',newFill.style.getPropertyValue('--blind-fill'));
-  }
-  const oldMessages=current.querySelector<HTMLElement>('[data-card-messages]');
-  const newMessages=next.querySelector<HTMLElement>('[data-card-messages]');
-  if(oldMessages&&newMessages)oldMessages.innerHTML=newMessages.innerHTML;
-  const oldControls=[...current.querySelectorAll<HTMLButtonElement>('.controls button')];
-  const newControls=[...next.querySelectorAll<HTMLButtonElement>('.controls button')];
-  for(const oldControl of oldControls){
-   const replacement=newControls.find(button=>button.dataset.action===oldControl.dataset.action);
-   if(replacement){
-    oldControl.disabled=replacement.disabled;
-    const description=replacement.getAttribute('aria-describedby');
-    if(description)oldControl.setAttribute('aria-describedby',description);else oldControl.removeAttribute('aria-describedby');
-   }
-  }
-  const oldReasons=new Map([...current.querySelectorAll<HTMLElement>('.control-reason')].map(reason=>[reason.id,reason]));
-  const newReasons=new Map([...next.querySelectorAll<HTMLElement>('.control-reason')].map(reason=>[reason.id,reason]));
-  for(const [id,reason] of oldReasons){
-   const replacement=newReasons.get(id);
-   if(replacement)reason.textContent=replacement.textContent;
-   else reason.remove();
-  }
-  const oldControlGroup=current.querySelector<HTMLElement>('.controls');
-  for(const [id,reason] of newReasons)if(!oldReasons.has(id))oldControlGroup?.append(reason.cloneNode(true));
-  const oldRange=current.querySelector<HTMLInputElement>('[data-position-input]');
-  const newRange=next.querySelector<HTMLInputElement>('[data-position-input]');
-  if(oldRange&&newRange){
-   oldRange.disabled=newRange.disabled;
-   const description=newRange.getAttribute('aria-describedby');
-   if(description)oldRange.setAttribute('aria-describedby',description);else oldRange.removeAttribute('aria-describedby');
-   if(document.activeElement!==oldRange&&!positionInteraction)oldRange.value=newRange.value;
-  }
-  const oldOutput=current.querySelector<HTMLOutputElement>('[data-position-output]');
-  const newOutput=next.querySelector<HTMLOutputElement>('[data-position-output]');
-  if(oldOutput&&newOutput&&document.activeElement!==oldRange)oldOutput.value=newOutput.value;
- }
- updateTopbar();
+function reconcileCommandFeedback(): void {
+ // Use the keyed renderer so every command-dependent card field stays in sync.
+ // reconcileMarkup preserves focused controls and an active position gesture.
+ render();
 }
 
 function notifyCommandResult(id: string, command: CommandRecord): void {
@@ -2270,7 +2268,7 @@ async function sendCommand(id: string, action: import('./types.mjs').BlindAction
   void refreshCommandTelemetry(state,api,id).then(result=>{
    if(state.tokens[id]!==token)return;
    if(result.positionFresh){state.reconciliationRequired.delete(id);state.busy.delete(id);}
-   patchCards();
+   reconcileCommandFeedback();
    restorePendingCommandFocus(id);
   }).catch(()=>{});
  }
@@ -2290,7 +2288,7 @@ function restorePendingCommandFocus(id:string):void {
 async function pollCommand(id: string, commandId: string, token: symbol): Promise<void> {
  let command:CommandRecord;
  try{
-  command=await api<CommandRecord>(`/api/control/v1/commands/${encodeURIComponent(commandId)}`);
+  command=await requestRead(api,`/api/control/v1/commands/${encodeURIComponent(commandId)}`) as CommandRecord;
  }catch(error){
   let updates=0;
   await handleCommandPollFailure(state,id,token,error,()=>refreshCommandTelemetry(state,api,id),()=>{
@@ -2303,14 +2301,14 @@ async function pollCommand(id: string, commandId: string, token: symbol): Promis
  if(state.tokens[id]!==token)return;
  state.commands[id]=command;
  if(!terminal.has(command.status)){
-  patchCards();
+  reconcileCommandFeedback();
   setTimeout(()=>pollCommand(id,commandId,token),1500);
   return;
  }
  if(['outcome_unknown','write_failed'].includes(command.status))state.reconciliationRequired.add(id);
  if(!state.reconciliationRequired.has(id))state.busy.delete(id);
  notifyCommandResult(id,command);
- patchCards();
+ reconcileCommandFeedback();
  restorePendingCommandFocus(id);
  void refresh(true).catch(()=>{});
 }
@@ -2452,7 +2450,7 @@ function handleBatchClick(argument: string): boolean {
 }
 
 function handleRoomBatchClick(action:string,encodedRoomId:string):boolean {
- if(!['open','close'].includes(action)||state.busy.size||blindBatchIsLocked(state.batch))return true;
+ if(!['open','close'].includes(action)||state.busy.size||blindBatchIsLocked(state.batch)||!roomCatalogIsAuthoritative(state)||!!state.serviceError||globalThis.navigator?.onLine===false)return true;
  const roomId=decodeURIComponent(encodedRoomId);
  const group=managedRoomGroups(state.managed,state.rooms).find(item=>item.roomId===roomId);
  if(!group)return true;
@@ -2467,7 +2465,7 @@ async function confirmBatchScope(scopeKey:string):Promise<void> {
  if(decodeURIComponent(scopeKey)!==batchScopeKey(requested))return;
  await refreshService(state,api);
  if(confirmingBatchAction!==requested||page()!=='home')return;
- if(state.serviceError){snackbarQueue.push({message:'Somaris could not refresh the batch scope. Reconnect and review the blinds before trying again.',tone:'error'});render();return;}
+ if(!batchScopeRefreshReady(requested))return;
  const currentDevices=batchScopeDevices(requested);
  const current=buildBatchScopePreview({action:requested.action,roomId:requested.roomId,roomName:requested.roomName,devices:currentDevices});
  if(requested.roomId&&!current.targetIds.length){
@@ -2484,6 +2482,20 @@ async function confirmBatchScope(scopeKey:string):Promise<void> {
  confirmingBatchAction=null;
  render();
  await startBlindBatch(current);
+}
+function batchScopeRefreshReady(requested:BatchScopePreview):boolean {
+ if(state.serviceError){
+  snackbarQueue.push({message:'Somaris could not refresh the batch scope. Reconnect and review the blinds before trying again.',tone:'error'});
+  render();
+  return false;
+ }
+ if(requested.roomId&&!roomCatalogIsAuthoritative(state)){
+  snackbarQueue.push({message:'The room catalog could not be refreshed. The batch was cancelled; retry after room data is available.',tone:'error'});
+  confirmingBatchAction=null;
+  render();
+  return false;
+ }
+ return true;
 }
 function batchScopeKey(scope:BatchScopePreview):string {
  return scope.roomId?`room~${scope.roomId}`:'global';

@@ -26,6 +26,7 @@ const fixtures=new Map([
   ['GET /api/v1/diagnostics',{demo_mode:true,simulator_ready:true}],
   ['GET /api/dev/simulators',[]],
   ['GET /api/control/v1/audit-log',[]],
+  ['GET /api/control/v1/rooms',[]],
 ]);
 const contentTypes={html:'text/html',css:'text/css',mjs:'text/javascript'};
 
