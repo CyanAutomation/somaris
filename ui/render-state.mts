@@ -9,8 +9,8 @@ export function shouldDeferRefreshRender({dragging=false,focusedTag='',confirmat
  return documentHidden||dragging||confirmationOpen||['INPUT','SELECT','TEXTAREA'].includes(focusedTag.toUpperCase());
 }
 
-export function scrollPositionAfterRender({settingsRoute,routeChanged,scrollY}:{settingsRoute:boolean;routeChanged:boolean;scrollY:number}):number {
- return settingsRoute&&routeChanged?0:scrollY;
+export function scrollPositionAfterRender({routeChanged,scrollY,routeScrollY}:{routeChanged:boolean;scrollY:number;routeScrollY?:number}):number {
+ return routeChanged?routeScrollY??0:scrollY;
 }
 
 function disclosureKeys(root:ParentNode):Array<{element:HTMLDetailsElement;key:string}> {

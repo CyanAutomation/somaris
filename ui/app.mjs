@@ -892,7 +892,7 @@ function home() {
         ? `<div class="mobile-focus-view">${mobilePicker}${mobileDevice ? `<div class="mobile-focus-device">${card(mobileDevice, true, true)}</div>` : `<div class="mobile-focus-empty">${loadingError || empty}</div>`}${batchControls}</div>`
         : roomGroupsMarkup;
     const listMarkup = renderDeviceList({
-        count: state.managed.length, panelMode, mobileMode,
+        count: state.managed.length, panelMode, mobileMode, headingLevel: 1,
         cardsMarkup: panelMode ? page.items.map(device => card(device)).join('') : '', emptyMarkup: loadingError || empty, toolbarMarkup: mobileMode ? '' : batchControls,
         paginationMarkup: mobileMode || desktopOverview ? '' : renderLoadMore({ shown: page.items.length, total: page.total, action: 'more-managed', singular: 'blind', plural: 'blinds' }),
         headingActionsMarkup: state.managed.length && !panelMode ? renderLinkButton({ label: 'Manage rooms', href: '#rooms', variant: 'secondary' }) : '',
@@ -1022,6 +1022,33 @@ export function pageRouteFromHash(hash) {
 }
 function isSettingsRoute(route) { return route.startsWith('settings/'); }
 function page() { return pageRouteFromHash(location.hash); }
+export function documentTitleForRoute(route) {
+    if (route === 'home')
+        return 'Your blinds · Somaris';
+    if (route === 'activity')
+        return 'Activity · Somaris';
+    if (route === 'rooms')
+        return 'Rooms · Somaris';
+    if (route === 'add')
+        return 'Add a blind · Somaris';
+    if (isSettingsRoute(route)) {
+        const view = route.slice('settings/'.length);
+        const names = { device: 'This device', service: 'Service', health: 'System health', backup: 'Backup & restore', account: 'Account', maintenance: 'Maintenance', developer: 'Developer' };
+        return `${names[view] || 'Settings'} · Settings · Somaris`;
+    }
+    if (route.startsWith('details/')) {
+        let id = '';
+        try {
+            id = decodeURIComponent(route.slice('details/'.length));
+        }
+        catch {
+            return 'Blind details · Somaris';
+        }
+        const label = state.managed.find(device => device.enrollment.id === id)?.enrollment.label?.trim();
+        return `${label || 'Blind details'} · Blind details · Somaris`;
+    }
+    return 'Your blinds · Somaris';
+}
 function pageContent(route) {
     if (route.startsWith('details/'))
         return detailPage(decodeURIComponent(route.slice(8)));
@@ -1453,6 +1480,10 @@ function restoreRenderFocus(app, focus) {
     if (!focus.routeChanged && focus.summaryIndex >= 0)
         app.querySelectorAll('summary')[focus.summaryIndex]?.focus({ preventScroll: true });
 }
+function focusRouteHeading(target) {
+    const heading = target.querySelector('[data-route-heading]') || target.querySelector('[data-page-heading]');
+    (heading?.closest('.visually-hidden') ? target : heading || target).focus({ preventScroll: true });
+}
 function healthFreshnessRenderProps() {
     return { diagnosticsCheckedAt, diagnosticsCheckError, setupChecksCheckedAt, setupChecksError };
 }
@@ -1506,17 +1537,14 @@ function render(forceReplace = false) {
         if (mobileScroll)
             mobileScroll.scrollTop = mobileScrollTop;
         restoreRenderFocus(app, { action: focusedAction, positionGraphic: focusedPositionGraphic, positionInput: focusedPositionInput, inputId: focusedInputId, summaryIndex: focusedSummaryIndex, routeChanged });
+        document.title = documentTitleForRoute(route);
+        if (routeChanged)
+            focusRouteHeading(app);
         if (isSettingsRoute(route)) {
-            const view = route.slice('settings/'.length);
-            const names = { device: 'This device', service: 'Service', health: 'System health', backup: 'Backup & restore', account: 'Account', maintenance: 'Maintenance', developer: 'Developer' };
-            document.title = `${names[view] || 'Settings'} · Settings · Somaris`;
-            if (routeChanged)
-                app.querySelector('[data-settings-heading]')?.focus({ preventScroll: true });
-            window.scrollTo({ top: scrollPositionAfterRender({ settingsRoute: true, routeChanged, scrollY }), behavior: 'instant' });
+            window.scrollTo({ top: scrollPositionAfterRender({ routeChanged, scrollY, routeScrollY: routeScrollPositions.get(route) }), behavior: 'instant' });
         }
         else {
-            document.title = 'Somaris';
-            window.scrollTo({ top: scrollY, behavior: 'instant' });
+            window.scrollTo({ top: scrollPositionAfterRender({ routeChanged, scrollY, routeScrollY: routeScrollPositions.get(route) }), behavior: 'instant' });
         }
         lastCommittedRoute = route;
     };
@@ -3438,6 +3466,8 @@ function handleChangedPosition(target) {
 if (app) {
     const actionRoot = document.querySelector('.app-shell');
     if (actionRoot) {
+        const skipLink = document.querySelector('.skip-link');
+        skipLink?.addEventListener('click', event => { event.preventDefault(); app?.focus(); });
         const clockSlot = document.querySelector('#header-clock-slot');
         if (clockSlot)
             mountClock(clockSlot);
@@ -3471,11 +3501,8 @@ if (app) {
             const next = page();
             if (next !== 'home')
                 confirmingBatchAction = null;
-            if (initialized) {
+            if (initialized)
                 render();
-                if (!isSettingsRoute(next))
-                    window.scrollTo({ top: routeScrollPositions.get(next) ?? 0, behavior: 'instant' });
-            }
             lastRenderedRoute = next;
         });
         window.addEventListener('offline', () => { serviceFailure(state, new Error('Network unavailable')); render(); });

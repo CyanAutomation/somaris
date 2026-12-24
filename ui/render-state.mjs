@@ -1,8 +1,8 @@
 export function shouldDeferRefreshRender({ dragging = false, focusedTag = '', confirmationOpen = false, documentHidden = false } = {}) {
     return documentHidden || dragging || confirmationOpen || ['INPUT', 'SELECT', 'TEXTAREA'].includes(focusedTag.toUpperCase());
 }
-export function scrollPositionAfterRender({ settingsRoute, routeChanged, scrollY }) {
-    return settingsRoute && routeChanged ? 0 : scrollY;
+export function scrollPositionAfterRender({ routeChanged, scrollY, routeScrollY }) {
+    return routeChanged ? routeScrollY ?? 0 : scrollY;
 }
 function disclosureKeys(root) {
     const counts = new Map();
