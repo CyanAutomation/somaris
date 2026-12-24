@@ -269,6 +269,9 @@ pub fn scoped_service_digest(
     Ok(hex::encode(Sha256::digest(bytes)))
 }
 
+/// Returns the scoped canonical source payload used to calculate service digests.
+/// Its shape includes `source_schema_version`; use [`managed_projection`] for
+/// the smaller persisted baseline shape (`settings` and `rooms` only).
 pub fn scoped_service_payload(
     config: &PortableConfig,
     scope: &SyncWriteScope,
@@ -491,8 +494,9 @@ fn merge_value(
     let Some(incoming) = incoming else {
         if local != base {
             collect_local_changes(base, local, path, local_changes);
+            return local.cloned();
         }
-        return local.cloned();
+        return None;
     };
     if local == Some(incoming) {
         return local.cloned();
@@ -554,6 +558,8 @@ fn collect_local_changes(
 pub struct ConfigSyncApproval {
     pub source_sha256: String,
     pub service_sha256: String,
+    /// Settings revision checked against the fresh server preview when enabled.
+    /// Later local edits are handled through baseline drift detection.
     pub settings_revision: u64,
     pub management_revision: u64,
 }
@@ -704,7 +710,10 @@ impl ConfigSyncState {
 }
 
 fn is_digest(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn is_managed_projection(value: &Value, scope: &SyncWriteScope) -> bool {
@@ -943,6 +952,47 @@ mod tests {
         assert_eq!(result.local_changes, vec!["settings.log_level"]);
         assert!(result.conflicts.is_empty());
         assert_eq!(result.merged, local);
+    }
+
+    #[test]
+    fn upstream_deletions_apply_when_local_matches_baseline_and_keep_local_edits() {
+        let base = json!({"settings":{"log_level":"info","history_retention":30},"rooms":{}});
+        let local = json!({"settings":{"log_level":"info","history_retention":45},"rooms":{}});
+        let incoming = json!({"settings":{"history_retention":30},"rooms":{}});
+
+        let result = analyze_managed_projection(&base, &base, &incoming);
+        assert_eq!(result.merged, incoming);
+        assert!(result.local_changes.is_empty());
+        assert!(result.conflicts.is_empty());
+
+        let locally_edited_result = analyze_managed_projection(&base, &local, &incoming);
+        assert_eq!(
+            locally_edited_result.merged["settings"]["history_retention"],
+            45
+        );
+        assert_eq!(
+            locally_edited_result.local_changes,
+            vec!["settings.history_retention"]
+        );
+        assert!(locally_edited_result.conflicts.is_empty());
+    }
+
+    #[test]
+    fn canonical_service_payload_and_managed_projection_have_distinct_shapes() {
+        let config = v2_config(json!([]), Value::Null);
+        let payload = scoped_service_payload(&config, &SyncWriteScope::all_portable()).unwrap();
+        let projection = managed_projection(&config, &SyncWriteScope::all_portable()).unwrap();
+
+        assert_eq!(payload["source_schema_version"], config.source_version());
+        assert_eq!(projection.as_object().unwrap().len(), 2);
+        assert!(projection.get("source_schema_version").is_none());
+        assert!(managed_projection_as_config(&projection).is_ok());
+    }
+
+    #[test]
+    fn state_digests_require_canonical_lowercase_hex() {
+        assert!(is_digest(&"abcdef0123456789".repeat(4)));
+        assert!(!is_digest(&"ABCDEF0123456789".repeat(4)));
     }
 
     #[test]
