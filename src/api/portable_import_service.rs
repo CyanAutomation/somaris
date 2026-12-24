@@ -76,6 +76,7 @@ struct PortableImportCommit {
     preview: PortableConfigPreview,
     settings: SettingsSnapshot,
     files: Vec<(PathBuf, Vec<u8>)>,
+    schedule_config_sync_check: bool,
 }
 
 #[derive(Debug)]
@@ -134,11 +135,11 @@ impl<'a> PortableImportService<'a> {
     where
         F: Fn() -> bool,
     {
-        self.import_if_internal(config, if_match, can_commit, false)
+        self.import_if_internal(config, if_match, can_commit, false, true)
             .await
     }
 
-    pub(super) async fn import_if_serialized<F>(
+    pub(super) async fn import_if_serialized_for_sync_apply<F>(
         &self,
         config: &PortableConfig,
         if_match: &HeaderValue,
@@ -147,7 +148,7 @@ impl<'a> PortableImportService<'a> {
     where
         F: Fn() -> bool,
     {
-        self.import_if_internal(config, if_match, can_commit, true)
+        self.import_if_internal(config, if_match, can_commit, true, false)
             .await
     }
 
@@ -157,6 +158,7 @@ impl<'a> PortableImportService<'a> {
         if_match: &HeaderValue,
         can_commit: F,
         serialize_noop: bool,
+        schedule_config_sync_check: bool,
     ) -> Result<(PortableConfigPreview, HeaderValue), PortableImportError>
     where
         F: Fn() -> bool,
@@ -175,8 +177,15 @@ impl<'a> PortableImportService<'a> {
             }
             self.prepare(config, &document, &inner.rooms)?
         };
-        self.commit_prepared(config, if_match, prepared, &can_commit, serialize_noop)
-            .await
+        self.commit_prepared(
+            config,
+            if_match,
+            prepared,
+            &can_commit,
+            serialize_noop,
+            schedule_config_sync_check,
+        )
+        .await
     }
 
     async fn commit_prepared<F>(
@@ -186,6 +195,7 @@ impl<'a> PortableImportService<'a> {
         _prepared: PreparedPortableImport,
         can_commit: &F,
         serialize_noop: bool,
+        schedule_config_sync_check: bool,
     ) -> Result<(PortableConfigPreview, HeaderValue), PortableImportError>
     where
         F: Fn() -> bool,
@@ -288,6 +298,7 @@ impl<'a> PortableImportService<'a> {
                 preview,
                 settings,
                 files,
+                schedule_config_sync_check,
             },
         ));
         match commit.await {
@@ -504,6 +515,7 @@ async fn commit_portable_import_transaction(
         preview,
         settings,
         files,
+        schedule_config_sync_check,
     } = commit;
     let cleanup =
         tokio::task::spawn_blocking(move || StagedFileTransaction::prepare(&files)?.commit())
@@ -520,7 +532,13 @@ async fn commit_portable_import_transaction(
     state.state_changes.publish();
     apply_runtime_settings(&state, &settings).await;
     state.configuration_revision.fetch_add(1, Ordering::AcqRel);
-    state.config_sync.notify_configuration_changed();
+    if schedule_config_sync_check {
+        state.config_sync.notify_configuration_changed();
+    } else {
+        state
+            .config_sync
+            .notify_configuration_changed_from_sync_apply();
+    }
     if let Err(error) = tokio::task::spawn_blocking(move || cleanup.cleanup()).await {
         tracing::warn!(%error, "Could not clean up committed portable configuration staging files");
     }
@@ -576,7 +594,7 @@ mod tests {
         state.settings_document.write().await.allowed_origins = Some(allowed_origins.clone());
 
         let (preview, _) = service
-            .commit_prepared(&config, &etag, prepared, &|| true, false)
+            .commit_prepared(&config, &etag, prepared, &|| true, false, true)
             .await
             .unwrap();
         assert_eq!(preview.setting_changes[0].imported, json!(41));

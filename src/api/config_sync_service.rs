@@ -47,7 +47,8 @@ struct ConfigSyncRuntimeInner {
     load_error: Option<ConfigSyncError>,
     transport: RwLock<Option<Arc<dyn ConfigHttpTransport>>>,
     wake: watch::Sender<u64>,
-    check_requested: AtomicBool,
+    check_requested: std::sync::atomic::AtomicU64,
+    check_handled: std::sync::atomic::AtomicU64,
     check_running: AtomicBool,
     worker_started: AtomicBool,
     management_revision: std::sync::atomic::AtomicU64,
@@ -86,7 +87,8 @@ impl ConfigSyncRuntime {
                 load_error,
                 transport: RwLock::new(transport),
                 wake,
-                check_requested: AtomicBool::new(false),
+                check_requested: std::sync::atomic::AtomicU64::new(0),
+                check_handled: std::sync::atomic::AtomicU64::new(0),
                 check_running: AtomicBool::new(false),
                 worker_started: AtomicBool::new(false),
                 management_revision: std::sync::atomic::AtomicU64::new(management_revision),
@@ -108,10 +110,43 @@ impl ConfigSyncRuntime {
     }
 
     pub(super) fn notify_configuration_changed(&self) {
-        if self.policy_enabled() {
-            self.inner.check_requested.store(true, Ordering::Release);
+        self.notify_configuration_changed_with_check(true);
+    }
+
+    pub(super) fn notify_configuration_changed_from_sync_apply(&self) {
+        self.notify_configuration_changed_with_check(false);
+    }
+
+    fn notify_configuration_changed_with_check(&self, schedule_check: bool) {
+        if schedule_check && self.policy_enabled() {
+            self.request_check_generation();
         }
         self.inner.wake.send_replace(self.management_revision());
+    }
+
+    fn request_check_generation(&self) {
+        let mut generation = self.inner.check_requested.load(Ordering::Acquire);
+        loop {
+            let Some(next_generation) = generation.checked_add(1) else {
+                return;
+            };
+            match self.inner.check_requested.compare_exchange_weak(
+                generation,
+                next_generation,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return,
+                Err(current_generation) => generation = current_generation,
+            }
+        }
+    }
+
+    fn discard_pending_checks(&self) {
+        let requested = self.inner.check_requested.load(Ordering::Acquire);
+        self.inner
+            .check_handled
+            .fetch_max(requested, Ordering::AcqRel);
     }
 
     pub(super) async fn snapshot(&self) -> Result<ConfigSyncState, ConfigSyncRuntimeError> {
@@ -166,10 +201,7 @@ impl ConfigSyncRuntime {
             .await
             .map_err(|_| ConfigSyncRuntimeError::Storage)
             .and_then(|result| result.map_err(|_| ConfigSyncRuntimeError::Storage));
-        if let Err(error) = result {
-            self.inner.check_requested.store(false, Ordering::Release);
-            return Err(error);
-        }
+        result?;
         let revision = candidate.management_revision;
         let enabled = candidate.policy.enabled;
         *state = candidate.clone();
@@ -185,39 +217,90 @@ impl ConfigSyncRuntime {
         if !self.has_persistent_storage() || self.transport().is_none() {
             return Err(ConfigSyncRuntimeError::Unavailable);
         }
-        if self.inner.check_running.load(Ordering::Acquire)
-            || self.inner.check_requested.swap(true, Ordering::AcqRel)
-        {
-            return Err(ConfigSyncRuntimeError::Stale);
-        }
+        let path = self
+            .inner
+            .path
+            .clone()
+            .ok_or(ConfigSyncRuntimeError::Unavailable)?;
+        let (previous_request, request_generation) = self.claim_check_request()?;
         let mut state = self.inner.state.lock().await;
         if !state.policy.enabled {
-            self.inner.check_requested.store(false, Ordering::Release);
+            self.rollback_check_request(previous_request, request_generation);
+            self.release_check_request();
             return Err(ConfigSyncRuntimeError::InvalidState);
         }
         let mut candidate = state.clone();
         candidate.status = ConfigSyncStatus::Checking;
         candidate.last_error_code = None;
         candidate.next_check_at = None;
-        let path = self
-            .inner
-            .path
-            .clone()
-            .ok_or(ConfigSyncRuntimeError::Unavailable)?;
         let save_candidate = candidate.clone();
         let result = tokio::task::spawn_blocking(move || save_candidate.save(&path))
             .await
             .map_err(|_| ConfigSyncRuntimeError::Storage)
             .and_then(|result| result.map_err(|_| ConfigSyncRuntimeError::Storage));
         if let Err(error) = result {
-            self.inner.check_requested.store(false, Ordering::Release);
+            self.rollback_check_request(previous_request, request_generation);
+            self.release_check_request();
             return Err(error);
         }
         let revision = candidate.management_revision;
         *state = candidate;
         drop(state);
-        self.inner.wake.send_replace(revision);
+        self.inner
+            .management_revision
+            .store(revision, Ordering::Release);
+        self.release_check_request();
         Ok(())
+    }
+
+    fn claim_check_request(&self) -> Result<(u64, u64), ConfigSyncRuntimeError> {
+        if self
+            .inner
+            .check_running
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err(ConfigSyncRuntimeError::Stale);
+        }
+        loop {
+            let requested = self.inner.check_requested.load(Ordering::Acquire);
+            let handled = self.inner.check_handled.load(Ordering::Acquire);
+            if requested != handled {
+                self.release_check_request();
+                return Err(ConfigSyncRuntimeError::Stale);
+            }
+            let Some(next) = requested.checked_add(1) else {
+                self.release_check_request();
+                return Err(ConfigSyncRuntimeError::Stale);
+            };
+            if self
+                .inner
+                .check_requested
+                .compare_exchange(requested, next, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                return Ok((requested, next));
+            }
+        }
+    }
+
+    fn rollback_check_request(&self, previous_request: u64, request_generation: u64) {
+        let _ = self.inner.check_requested.compare_exchange(
+            request_generation,
+            previous_request,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+    }
+
+    fn release_check_request(&self) {
+        self.inner.check_running.store(false, Ordering::Release);
+        self.inner.wake.send_replace(self.management_revision());
+    }
+
+    fn has_pending_check(&self) -> bool {
+        self.inner.check_requested.load(Ordering::Acquire)
+            != self.inner.check_handled.load(Ordering::Acquire)
     }
 
     pub(super) fn start_worker(&self, state: AppState) {
@@ -487,11 +570,6 @@ pub(super) async fn update_policy(
         candidate.next_check_at = None;
         candidate.last_error_code = None;
         candidate.retry_attempt = 0;
-        state
-            .config_sync
-            .inner
-            .check_requested
-            .store(false, Ordering::Release);
         let _configuration_guard = state.configuration_write_lock.lock().await;
         let saved = match state
             .config_sync
@@ -501,6 +579,7 @@ pub(super) async fn update_policy(
             Ok(value) => value,
             Err(error) => return runtime_error_response(error),
         };
+        state.config_sync.discard_pending_checks();
         return status_response_with_etag(saved);
     }
 
@@ -942,9 +1021,18 @@ fn config_sync_error_response(error: ConfigSyncError) -> Response {
 }
 
 fn fetch_error_response(error: ConfigSyncFetchFailure) -> Response {
+    let upstream_status = error.status;
+    let retry_after = error.retry_after_seconds;
     let mut response = config_sync_error_response(error.error);
-    if matches!(error.status, Some(429 | 500..=599)) {
-        *response.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
+    match upstream_status {
+        Some(429) => *response.status_mut() = StatusCode::TOO_MANY_REQUESTS,
+        Some(500..=599) => *response.status_mut() = StatusCode::SERVICE_UNAVAILABLE,
+        _ => {}
+    }
+    if let Some(seconds) = retry_after
+        && let Ok(value) = HeaderValue::try_from(seconds.min(3_600).to_string())
+    {
+        response.headers_mut().insert(header::RETRY_AFTER, value);
     }
     response
 }
@@ -987,11 +1075,7 @@ async fn run_worker(state: AppState) {
             continue;
         }
 
-        let due = state
-            .config_sync
-            .inner
-            .check_requested
-            .load(Ordering::Acquire)
+        let due = state.config_sync.has_pending_check()
             || sync_state.status == ConfigSyncStatus::Checking
             || sync_state
                 .next_check_at
@@ -1020,23 +1104,55 @@ async fn run_worker(state: AppState) {
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
         {
-            tokio::task::yield_now().await;
+            if !wait_for_check_slot(&mut wake, &mut cancelled).await {
+                return;
+            }
             continue;
         }
-        state
+        let check_generation = state
             .config_sync
             .inner
             .check_requested
-            .store(false, Ordering::Release);
+            .load(Ordering::Acquire);
         let continue_worker =
             run_scheduled_check(&state, sync_state, &mut wake, &mut cancelled).await;
         state
             .config_sync
             .inner
+            .check_handled
+            .fetch_max(check_generation, Ordering::AcqRel);
+        state
+            .config_sync
+            .inner
             .check_running
             .store(false, Ordering::Release);
+        state
+            .config_sync
+            .inner
+            .wake
+            .send_replace(state.config_sync.management_revision());
         if !continue_worker {
             return;
+        }
+    }
+}
+
+async fn wait_for_check_slot(
+    wake: &mut watch::Receiver<u64>,
+    cancelled: &mut watch::Receiver<bool>,
+) -> bool {
+    tokio::select! {
+        _ = tokio::time::sleep(Duration::from_millis(250)) => true,
+        changed = wake.changed() => {
+            if changed.is_err() {
+                false
+            } else {
+                wake.borrow_and_update();
+                true
+            }
+        }
+        changed = cancelled.changed() => {
+            changed.is_ok() && !*cancelled.borrow_and_update()
         }
     }
 }
@@ -1242,7 +1358,7 @@ async fn run_scheduled_check(
     let runtime = state.config_sync.clone();
     let expected_configuration_revision = computation.view.settings_revision;
     let import_result = PortableImportService::new(state)
-        .import_if_serialized(&config, &computation.etag, move || {
+        .import_if_serialized_for_sync_apply(&config, &computation.etag, move || {
             runtime.management_revision() == management_revision
                 && runtime.policy_enabled()
                 && configuration_revision_guard.load(Ordering::Acquire)
@@ -1251,15 +1367,6 @@ async fn run_scheduled_check(
         .await;
     match import_result {
         Ok(_) => {
-            if state.configuration_revision.load(Ordering::Acquire)
-                == expected_configuration_revision.saturating_add(1)
-            {
-                state
-                    .config_sync
-                    .inner
-                    .check_requested
-                    .store(false, Ordering::Release);
-            }
             complete.status = ConfigSyncStatus::Applied;
             if !computation.view.local_changes.is_empty() {
                 complete.last_error_code = Some("local_changes_preserved".to_owned());
@@ -1417,6 +1524,68 @@ mod tests {
     fn digest_validation_requires_canonical_lowercase_hex() {
         assert!(is_digest(&"a".repeat(64)));
         assert!(!is_digest(&"A".repeat(64)));
+    }
+
+    #[test]
+    fn fetch_error_response_preserves_upstream_rate_limit_and_retry_after() {
+        let response = fetch_error_response(ConfigSyncFetchFailure {
+            error: ConfigSyncError::HttpStatus,
+            status: Some(429),
+            retry_after_seconds: Some(120),
+        });
+
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(response.headers()[header::RETRY_AFTER], "120");
+    }
+
+    #[test]
+    fn sync_apply_notification_wakes_without_scheduling_another_check() {
+        let runtime = ConfigSyncRuntime::new(None);
+        runtime.inner.policy_enabled.store(true, Ordering::Release);
+
+        runtime.notify_configuration_changed_from_sync_apply();
+
+        assert!(!runtime.has_pending_check());
+        runtime.notify_configuration_changed();
+        assert!(runtime.has_pending_check());
+    }
+
+    #[test]
+    fn failed_manual_check_rollback_preserves_a_concurrent_change() {
+        let runtime = ConfigSyncRuntime::new(None);
+        runtime.inner.policy_enabled.store(true, Ordering::Release);
+        let (previous, claimed) = runtime.claim_check_request().unwrap();
+
+        runtime.notify_configuration_changed();
+        runtime.rollback_check_request(previous, claimed);
+        runtime.release_check_request();
+
+        assert!(runtime.has_pending_check());
+    }
+
+    #[tokio::test]
+    async fn worker_check_slot_waits_for_wake_and_honors_cancellation() {
+        let (wake_sender, mut wake) = watch::channel(0_u64);
+        let (cancel_sender, mut cancelled) = watch::channel(false);
+        {
+            let waiting = wait_for_check_slot(&mut wake, &mut cancelled);
+            tokio::pin!(waiting);
+
+            assert!(
+                tokio::time::timeout(Duration::from_millis(20), &mut waiting)
+                    .await
+                    .is_err()
+            );
+            wake_sender.send_replace(1);
+            assert!(
+                tokio::time::timeout(Duration::from_millis(100), &mut waiting)
+                    .await
+                    .unwrap()
+            );
+        }
+
+        cancel_sender.send_replace(true);
+        assert!(!wait_for_check_slot(&mut wake, &mut cancelled).await);
     }
 
     struct FixtureTransport {
@@ -1734,6 +1903,68 @@ mod tests {
             sync_state.baseline.as_ref().unwrap()["settings"]["log_level"],
             "warn"
         );
+    }
+
+    #[tokio::test]
+    async fn failed_state_save_keeps_a_pending_configuration_change_check() {
+        let directory = tempfile::tempdir().unwrap();
+        let data_path = directory.path().join("state.json");
+        let state = AppState::from_data_path_with_environment(data_path.clone(), HashMap::new())
+            .await
+            .unwrap();
+        let response = fixture("info");
+        let config = PortableConfig::parse_bytes(&response.body).unwrap();
+        let scope = SyncWriteScope {
+            settings: std::collections::BTreeSet::from(["log_level".to_owned()]),
+            room_configuration: false,
+        };
+        let snapshot = configuration_snapshot(&state).await.unwrap();
+        let source_sha256 = hex::encode(Sha256::digest(&response.body));
+        let service_sha256 = service_digest(&config).unwrap();
+        let candidate = ConfigSyncState {
+            management_revision: 1,
+            status: ConfigSyncStatus::UpToDate,
+            next_check_at: Some(Utc::now() + chrono::Duration::hours(1)),
+            baseline: Some(managed_projection(&snapshot.portable, &scope).unwrap()),
+            last_source_sha256: Some(source_sha256.clone()),
+            last_service_sha256: Some(service_sha256.clone()),
+            policy: crate::config_sync::ConfigSyncPolicy {
+                enabled: true,
+                source_url: Some(
+                    "https://raw.githubusercontent.com/example/somaris-config/main/config.json"
+                        .to_owned(),
+                ),
+                scope,
+                approval: Some(ConfigSyncApproval {
+                    source_sha256,
+                    service_sha256,
+                    settings_revision: snapshot.revision,
+                    management_revision: 1,
+                }),
+            },
+            ..ConfigSyncState::default()
+        };
+        state
+            .config_sync
+            .save_candidate(candidate, Some(0))
+            .await
+            .unwrap();
+
+        state.config_sync.notify_configuration_changed();
+        let sync_path = data_path.with_file_name("config-sync.json");
+        std::fs::remove_file(&sync_path).unwrap();
+        std::fs::create_dir(&sync_path).unwrap();
+        let current = state.config_sync.snapshot().await.unwrap();
+        assert_eq!(
+            state
+                .config_sync
+                .save_candidate(current, Some(1))
+                .await
+                .unwrap_err(),
+            ConfigSyncRuntimeError::Storage
+        );
+
+        assert!(state.config_sync.has_pending_check());
     }
 
     #[tokio::test]
