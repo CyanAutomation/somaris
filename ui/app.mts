@@ -1309,7 +1309,7 @@ function handlePortableConfigSourceChange(target:EventTarget|null):boolean {
  if(urlInput)urlInput.value='';
  portableConfigImport.selectFile(portableConfigSelectedFile);
  snackbarQueue.dismissByKey(portableConfigPreviewNoticeKey);
- render(true);
+ render();
  return true;
 }
 function loadServerSettings(force=false): Promise<void> {
@@ -1363,11 +1363,11 @@ function restoreRenderFocus(app:HTMLElement,focus:{action:string|null;positionGr
 function healthFreshnessRenderProps(){
  return {diagnosticsCheckedAt,diagnosticsCheckError,setupChecksCheckedAt,setupChecksError};
 }
-function commitMarkup(target:HTMLElement,markup:string,preserveDOM:boolean,routeChanged:boolean):void {
- if(preserveDOM&&!routeChanged)reconcileMarkup(target,markup,{preservePositionId:positionInteractionId});
+function commitMarkup(target:HTMLElement,markup:string,forceReplace:boolean,routeChanged:boolean):void {
+ if(!forceReplace&&!routeChanged)reconcileMarkup(target,markup,{preservePositionId:positionInteractionId});
  else target.innerHTML=markup;
 }
-function render(preserveDOM=false): void {
+function render(forceReplace=false): void {
  if(!app)return;
  pendingQuietRender=false;
  const route=page();
@@ -1396,13 +1396,9 @@ function render(preserveDOM=false): void {
   app.removeAttribute('aria-busy');
   app.removeAttribute('aria-label');
   const markup=`${state.demoMode?renderDemoBanner():''}${content}${document.documentElement.dataset.displayMode==='panel'?'':renderMobileTabs(route)}`;
-  commitMarkup(app,markup,preserveDOM,routeChanged);
+  commitMarkup(app,markup,forceReplace,routeChanged);
   restoreOpenDisclosures(app,openDisclosures);
   for(const input of app.querySelectorAll<HTMLInputElement>('[data-codepoint-min], [data-codepoint-max]'))syncPassphraseLengthValidity(input);
-  for(const popover of app.querySelectorAll<HTMLElement>('[popover]'))popover.addEventListener('toggle',()=>{
-   const trigger=app?.querySelector<HTMLButtonElement>(`[aria-controls="${CSS.escape(popover.id)}"]`);
-   trigger?.setAttribute('aria-expanded',String(popover.matches(':popover-open')));
-  });
   updateTopbar();
   const mobileScroll=app.querySelector<HTMLElement>('.device-list--mobile');
   if(mobileScroll)mobileScroll.scrollTop=mobileScrollTop;
@@ -1789,15 +1785,27 @@ export async function removeEnrolledBlind(target: RefreshTarget, request: ApiReq
   return true;
 }
 
+function quietRefreshShouldWait():boolean {
+ const active=document.activeElement;
+ return shouldPauseRefresh({dragging:positionInteraction,focusedTag:active?.tagName||'',confirmationOpen:!!state.confirmingRemovalId||!!confirmingRoomRemoval||!!confirmingBatchAction,documentHidden:document.hidden});
+}
+function flushPendingQuietRender():void {
+ if(!pendingQuietRender||quietRefreshShouldWait())return;
+ updatePositionFeedback();
+ render();
+ pendingQuietRender=false;
+}
 async function refresh(quiet = false): Promise<void> {
  await refreshService(state,api);
- const active=document.activeElement;
- const shouldDefer=quiet&&shouldPauseRefresh({dragging:positionInteraction,focusedTag:active?.tagName||'',confirmationOpen:!!state.confirmingRemovalId||!!confirmingRoomRemoval||!!confirmingBatchAction,documentHidden:document.hidden});
- if(shouldDefer){pendingQuietRender=true;cancelLockedPositionInteraction();return;}
+ if(quiet&&quietRefreshShouldWait()){
+  pendingQuietRender=true;
+  cancelLockedPositionInteraction();
+  flushPendingQuietRender();
+  return;
+ }
  if(document.hidden)return;
  updatePositionFeedback();
- if(quiet&&!pendingQuietRender)patchCards();
- else render();
+ render();
  pendingQuietRender=false;
 }
 
@@ -2412,7 +2420,7 @@ const clickActionHandlers: Record<string, ClickActionHandler> = {
  'admin-logout':()=>{void logoutAdmin();return true;},
  'settings-reset':()=>{void resetServiceSettings();return true;},
  'service-restart':()=>{void restartService();return true;},
- 'settings-discard':()=>{serviceSettingsDraft=null;persistServiceSettingsDraft(null);serviceSettingsSaveStatus='Draft discarded.';render();return true;},
+ 'settings-discard':()=>{serviceSettingsDraft=null;persistServiceSettingsDraft(null);serviceSettingsSaveStatus='Draft discarded.';render(true);return true;},
  'settings-health-refresh':()=>{void refresh(true).finally(()=>loadServerSettings(true));return true;},
  'config-export':()=>{void exportPortableConfig();return true;},
  'config-preview':()=>{void previewPortableConfig();return true;},
@@ -2720,14 +2728,16 @@ async function submitServiceSettings(form:HTMLFormElement):Promise<void> {
  if(!form.reportValidity())return;
  const draft=serviceSettingsDraftFromForm(form);
  const update=serviceSettingsUpdate(draft,serverSettings);
- if(!Object.keys(update).length){serviceSettingsDraft=null;persistServiceSettingsDraft(null);serviceSettingsSaveStatus='No changes to save.';render();return;}
+ if(!Object.keys(update).length){serviceSettingsDraft=null;persistServiceSettingsDraft(null);serviceSettingsSaveStatus='No changes to save.';render(true);return;}
  serviceSettingsDraft=draft;
  persistServiceSettingsDraft(draft);
  serviceSettingsSaving=true;
  serviceSettingsSaveStatus=null;
+ let replaceControlsAfterSave=false;
  render();
  try{
   await settingsMutation('/api/control/v1/settings','PUT',update);
+  replaceControlsAfterSave=true;
   serviceSettingsDraft=null;
   persistServiceSettingsDraft(null);
   serviceSettingsSaveStatus='Changes saved.';
@@ -2738,13 +2748,15 @@ async function submitServiceSettings(form:HTMLFormElement):Promise<void> {
    serviceSettingsSaveStatus='Settings changed elsewhere. Your draft is kept; review the refreshed values, then save again or discard it.';
   }else serviceSettingsSaveStatus=`Settings could not be saved: ${errorMessage(error)}`;
   snackbarQueue.push({message:serviceSettingsSaveStatus,tone:'error'});
- }finally{serviceSettingsSaving=false;render();}
+ }finally{serviceSettingsSaving=false;render(replaceControlsAfterSave);}
 }
 
 async function submitAdminSetup(form:HTMLFormElement):Promise<void> {
  const values=new FormData(form);
+ const payload={code:String(values.get('code')||''),passphrase:String(values.get('passphrase')||'')};
  try{
-  await api('/api/control/v1/auth/setup',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:String(values.get('code')||''),passphrase:String(values.get('passphrase')||'')})});
+  await api('/api/control/v1/auth/setup',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  form.reset();
   await loadServerSettings(true);
   snackbarQueue.push({message:'Administrator passphrase set.',tone:'success'});
  }catch(error){snackbarQueue.push({message:`Could not set the passphrase: ${errorMessage(error)}`,tone:'error'});render();}
@@ -2752,8 +2764,10 @@ async function submitAdminSetup(form:HTMLFormElement):Promise<void> {
 
 async function submitAdminLogin(form:HTMLFormElement):Promise<void> {
  const values=new FormData(form);
+ const passphrase=String(values.get('passphrase')||'');
+ form.reset();
  try{
-  await api('/api/control/v1/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({passphrase:String(values.get('passphrase')||'')})});
+  await api('/api/control/v1/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({passphrase})});
   await loadServerSettings(true);
   snackbarQueue.push({message:'Signed in to service settings.',tone:'success'});
  }catch(error){snackbarQueue.push({message:`Sign in failed: ${errorMessage(error)}`,tone:'error'});render();}
@@ -2766,6 +2780,9 @@ async function submitAdminPassphraseChange(form:HTMLFormElement):Promise<void> {
  const values=new FormData(form);
  const currentPassphrase=String(values.get('current_passphrase')||'');
  const newPassphrase=String(values.get('new_passphrase')||'');
+ form.reset();
+ for(const input of form.querySelectorAll<HTMLInputElement>('[data-codepoint-min], [data-codepoint-max]'))syncPassphraseLengthValidity(input);
+ syncAdminPassphraseConfirmation(form);
  const button=form.querySelector<HTMLButtonElement>('button[type="submit"]');
  if(button)button.disabled=true;
  try{
@@ -2781,6 +2798,7 @@ async function submitAdminPassphraseChange(form:HTMLFormElement):Promise<void> {
 }
 
 async function logoutAdmin():Promise<void> {
+ for(const input of app?.querySelectorAll<HTMLInputElement>('input[type="password"]')||[])input.value='';
  try{
   await api('/api/control/v1/auth/logout',{method:'POST'});
   await loadServerSettings(true);
@@ -2792,6 +2810,7 @@ async function resetServiceSettings():Promise<void> {
  try{
   await settingsMutation('/api/control/v1/settings/reset','POST',{});
   await refresh();
+  render(true);
   snackbarQueue.push({message:'Service settings reset.',tone:'success'});
  }catch(error){snackbarQueue.push({message:`Settings could not be reset: ${errorMessage(error)}`,tone:'error'});render();}
 }
@@ -3014,11 +3033,7 @@ if(app){
  });
  document.addEventListener('focusout',()=>{
   setTimeout(()=>{
-   const active=document.activeElement;
-   if(!pendingQuietRender||shouldPauseRefresh({dragging:positionInteraction,focusedTag:active?.tagName||'',confirmationOpen:!!state.confirmingRemovalId||!!confirmingRoomRemoval||!!confirmingBatchAction,documentHidden:document.hidden}))return;
-   pendingQuietRender=false;
-   updatePositionFeedback();
-   render();
+   flushPendingQuietRender();
   },0);
  });
  document.addEventListener('keydown',(event:KeyboardEvent)=>{
@@ -3213,6 +3228,12 @@ if(app){
   const range=closestHtmlElement(event.target,'[data-position-input]');
   if(range instanceof HTMLInputElement){const id=range.dataset.positionInput||'';if(!positionInteraction)beginPositionInteraction(id,Number(range.value));commitPosition(id,Number(range.value));}
  });
+ actionRoot.addEventListener('toggle',(event:Event)=>{
+  const popover=event.target;
+  if(!(popover instanceof HTMLElement)||!popover.hasAttribute('popover'))return;
+  const trigger=actionRoot.querySelector<HTMLButtonElement>(`[aria-controls="${CSS.escape(popover.id)}"]`);
+  trigger?.setAttribute('aria-expanded',String(popover.matches(':popover-open')));
+ },true);
  app.addEventListener('submit',(event: SubmitEvent)=>void handleFormSubmit(event));
  const initializeDashboard=async()=>{
   restoreLastBatch();

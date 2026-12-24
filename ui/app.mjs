@@ -1311,7 +1311,7 @@ function handlePortableConfigSourceChange(target) {
         urlInput.value = '';
     portableConfigImport.selectFile(portableConfigSelectedFile);
     snackbarQueue.dismissByKey(portableConfigPreviewNoticeKey);
-    render(true);
+    render();
     return true;
 }
 function loadServerSettings(force = false) {
@@ -1395,13 +1395,13 @@ function restoreRenderFocus(app, focus) {
 function healthFreshnessRenderProps() {
     return { diagnosticsCheckedAt, diagnosticsCheckError, setupChecksCheckedAt, setupChecksError };
 }
-function commitMarkup(target, markup, preserveDOM, routeChanged) {
-    if (preserveDOM && !routeChanged)
+function commitMarkup(target, markup, forceReplace, routeChanged) {
+    if (!forceReplace && !routeChanged)
         reconcileMarkup(target, markup, { preservePositionId: positionInteractionId });
     else
         target.innerHTML = markup;
 }
-function render(preserveDOM = false) {
+function render(forceReplace = false) {
     if (!app)
         return;
     pendingQuietRender = false;
@@ -1434,15 +1434,10 @@ function render(preserveDOM = false) {
         app.removeAttribute('aria-busy');
         app.removeAttribute('aria-label');
         const markup = `${state.demoMode ? renderDemoBanner() : ''}${content}${document.documentElement.dataset.displayMode === 'panel' ? '' : renderMobileTabs(route)}`;
-        commitMarkup(app, markup, preserveDOM, routeChanged);
+        commitMarkup(app, markup, forceReplace, routeChanged);
         restoreOpenDisclosures(app, openDisclosures);
         for (const input of app.querySelectorAll('[data-codepoint-min], [data-codepoint-max]'))
             syncPassphraseLengthValidity(input);
-        for (const popover of app.querySelectorAll('[popover]'))
-            popover.addEventListener('toggle', () => {
-                const trigger = app?.querySelector(`[aria-controls="${CSS.escape(popover.id)}"]`);
-                trigger?.setAttribute('aria-expanded', String(popover.matches(':popover-open')));
-            });
         updateTopbar();
         const mobileScroll = app.querySelector('.device-list--mobile');
         if (mobileScroll)
@@ -1856,22 +1851,29 @@ export async function removeEnrolledBlind(target, request, refreshData, managedD
     }
     return true;
 }
+function quietRefreshShouldWait() {
+    const active = document.activeElement;
+    return shouldPauseRefresh({ dragging: positionInteraction, focusedTag: active?.tagName || '', confirmationOpen: !!state.confirmingRemovalId || !!confirmingRoomRemoval || !!confirmingBatchAction, documentHidden: document.hidden });
+}
+function flushPendingQuietRender() {
+    if (!pendingQuietRender || quietRefreshShouldWait())
+        return;
+    updatePositionFeedback();
+    render();
+    pendingQuietRender = false;
+}
 async function refresh(quiet = false) {
     await refreshService(state, api);
-    const active = document.activeElement;
-    const shouldDefer = quiet && shouldPauseRefresh({ dragging: positionInteraction, focusedTag: active?.tagName || '', confirmationOpen: !!state.confirmingRemovalId || !!confirmingRoomRemoval || !!confirmingBatchAction, documentHidden: document.hidden });
-    if (shouldDefer) {
+    if (quiet && quietRefreshShouldWait()) {
         pendingQuietRender = true;
         cancelLockedPositionInteraction();
+        flushPendingQuietRender();
         return;
     }
     if (document.hidden)
         return;
     updatePositionFeedback();
-    if (quiet && !pendingQuietRender)
-        patchCards();
-    else
-        render();
+    render();
     pendingQuietRender = false;
 }
 function cancelLockedPositionInteraction() {
@@ -2608,7 +2610,7 @@ const clickActionHandlers = {
     'admin-logout': () => { void logoutAdmin(); return true; },
     'settings-reset': () => { void resetServiceSettings(); return true; },
     'service-restart': () => { void restartService(); return true; },
-    'settings-discard': () => { serviceSettingsDraft = null; persistServiceSettingsDraft(null); serviceSettingsSaveStatus = 'Draft discarded.'; render(); return true; },
+    'settings-discard': () => { serviceSettingsDraft = null; persistServiceSettingsDraft(null); serviceSettingsSaveStatus = 'Draft discarded.'; render(true); return true; },
     'settings-health-refresh': () => { void refresh(true).finally(() => loadServerSettings(true)); return true; },
     'config-export': () => { void exportPortableConfig(); return true; },
     'config-preview': () => { void previewPortableConfig(); return true; },
@@ -2968,16 +2970,18 @@ async function submitServiceSettings(form) {
         serviceSettingsDraft = null;
         persistServiceSettingsDraft(null);
         serviceSettingsSaveStatus = 'No changes to save.';
-        render();
+        render(true);
         return;
     }
     serviceSettingsDraft = draft;
     persistServiceSettingsDraft(draft);
     serviceSettingsSaving = true;
     serviceSettingsSaveStatus = null;
+    let replaceControlsAfterSave = false;
     render();
     try {
         await settingsMutation('/api/control/v1/settings', 'PUT', update);
+        replaceControlsAfterSave = true;
         serviceSettingsDraft = null;
         persistServiceSettingsDraft(null);
         serviceSettingsSaveStatus = 'Changes saved.';
@@ -2994,13 +2998,15 @@ async function submitServiceSettings(form) {
     }
     finally {
         serviceSettingsSaving = false;
-        render();
+        render(replaceControlsAfterSave);
     }
 }
 async function submitAdminSetup(form) {
     const values = new FormData(form);
+    const payload = { code: String(values.get('code') || ''), passphrase: String(values.get('passphrase') || '') };
     try {
-        await api('/api/control/v1/auth/setup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: String(values.get('code') || ''), passphrase: String(values.get('passphrase') || '') }) });
+        await api('/api/control/v1/auth/setup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+        form.reset();
         await loadServerSettings(true);
         snackbarQueue.push({ message: 'Administrator passphrase set.', tone: 'success' });
     }
@@ -3011,8 +3017,10 @@ async function submitAdminSetup(form) {
 }
 async function submitAdminLogin(form) {
     const values = new FormData(form);
+    const passphrase = String(values.get('passphrase') || '');
+    form.reset();
     try {
-        await api('/api/control/v1/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ passphrase: String(values.get('passphrase') || '') }) });
+        await api('/api/control/v1/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ passphrase }) });
         await loadServerSettings(true);
         snackbarQueue.push({ message: 'Signed in to service settings.', tone: 'success' });
     }
@@ -3030,6 +3038,10 @@ async function submitAdminPassphraseChange(form) {
     const values = new FormData(form);
     const currentPassphrase = String(values.get('current_passphrase') || '');
     const newPassphrase = String(values.get('new_passphrase') || '');
+    form.reset();
+    for (const input of form.querySelectorAll('[data-codepoint-min], [data-codepoint-max]'))
+        syncPassphraseLengthValidity(input);
+    syncAdminPassphraseConfirmation(form);
     const button = form.querySelector('button[type="submit"]');
     if (button)
         button.disabled = true;
@@ -3051,6 +3063,8 @@ async function submitAdminPassphraseChange(form) {
     }
 }
 async function logoutAdmin() {
+    for (const input of app?.querySelectorAll('input[type="password"]') || [])
+        input.value = '';
     try {
         await api('/api/control/v1/auth/logout', { method: 'POST' });
         await loadServerSettings(true);
@@ -3066,6 +3080,7 @@ async function resetServiceSettings() {
     try {
         await settingsMutation('/api/control/v1/settings/reset', 'POST', {});
         await refresh();
+        render(true);
         snackbarQueue.push({ message: 'Service settings reset.', tone: 'success' });
     }
     catch (error) {
@@ -3324,12 +3339,7 @@ if (app) {
         });
         document.addEventListener('focusout', () => {
             setTimeout(() => {
-                const active = document.activeElement;
-                if (!pendingQuietRender || shouldPauseRefresh({ dragging: positionInteraction, focusedTag: active?.tagName || '', confirmationOpen: !!state.confirmingRemovalId || !!confirmingRoomRemoval || !!confirmingBatchAction, documentHidden: document.hidden }))
-                    return;
-                pendingQuietRender = false;
-                updatePositionFeedback();
-                render();
+                flushPendingQuietRender();
             }, 0);
         });
         document.addEventListener('keydown', (event) => {
@@ -3614,6 +3624,13 @@ if (app) {
                 commitPosition(id, Number(range.value));
             }
         });
+        actionRoot.addEventListener('toggle', (event) => {
+            const popover = event.target;
+            if (!(popover instanceof HTMLElement) || !popover.hasAttribute('popover'))
+                return;
+            const trigger = actionRoot.querySelector(`[aria-controls="${CSS.escape(popover.id)}"]`);
+            trigger?.setAttribute('aria-expanded', String(popover.matches(':popover-open')));
+        }, true);
         app.addEventListener('submit', (event) => void handleFormSubmit(event));
         const initializeDashboard = async () => {
             restoreLastBatch();
