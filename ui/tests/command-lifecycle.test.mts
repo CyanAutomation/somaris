@@ -148,6 +148,31 @@ test('possibly-sent command keeps movement locked and Stop available',async()=>{
   }finally{await page.close();}
 });
 
+test('panel command polling reconciles the complete card movement state',async()=>{
+ const server=commandServer();
+ const api=async(route:Route):Promise<boolean>=>{
+  const request=route.request();
+  if(request.method()==='GET'&&new URL(request.url()).pathname==='/api/v1/devices'){
+   await route.fulfill({json:{data:[{
+    id:'main',logical_id:'main',is_simulated:true,
+    freshness:'fresh',last_seen_at:now,movement_status:'opening',
+   }]}});
+   return true;
+  }
+  return server.handle(route);
+ };
+ const page=await openDashboard(browser,'Desktop Chrome',800,800,api);
+ try{
+  assert.equal(await page.locator('html').getAttribute('data-display-mode'),'panel');
+  const graphic=page.locator('[data-device-card="main"] .blind-art');
+  assert.equal(await graphic.getAttribute('data-movement'),'opening');
+  await page.getByRole('button',{name:'Stop Living Room — Main Window',exact:true}).click();
+  await server.firstPoll;
+  await page.waitForTimeout(50);
+  assert.equal(await graphic.getAttribute('data-movement'),'stopping');
+ }finally{await page.close();}
+});
+
 test('phone puts the selected blind controls before whole-home actions',async()=>{
  const page=await openDashboard(browser,'iPhone SE',375,667);
  try{

@@ -1,4 +1,4 @@
-import { escapeHtml, renderBlindActions, renderBlindCard, renderBlindStatus, movementStatusFromPositions, renderIcon, renderButton, renderIconButton, renderLinkButton, renderDismissButton, renderDemoBanner, renderRoomGroup, renderRoomSections, renderRoomCollection, renderRoomPicker, roomFromChoice, renderServiceSummary, renderIconLinkButton, renderDestructiveButton, renderConfirmationPanel, renderDeviceList, renderChoiceField, renderTopbarActions, DISPLAY_MODE_OPTIONS, renderHomeSupportingSections, syncLanComponentField, renderBatchControls, renderRoomBatchControls, renderPanelNotice, renderInfoGrid, renderBatteryReading, renderRelativeTime, relativeTimeLabel, renderActivitySection, renderBackButton, renderMotorSpeedControl, renderCalibrationControls, renderEmptyState, renderHomeContent, renderEnrollmentConfirmation, renderPageHeader, renderDisclosure, renderMobileTabs, renderSnackbar, renderSnackbarRegion, } from './components.mjs';
+import { escapeHtml, renderBlindActions, renderBlindCard, renderBlindStatus, movementStatusFromPositions, renderIcon, renderButton, renderIconButton, renderLinkButton, renderDismissButton, renderDemoBanner, renderRoomGroup, renderRoomSections, renderRoomCollection, renderRoomPicker, roomFromChoice, renderServiceSummary, renderIconLinkButton, renderDestructiveButton, renderConfirmationPanel, renderDeviceList, renderChoiceField, renderTopbarActions, renderAvailabilitySummary, renderRefreshStatus, DISPLAY_MODE_OPTIONS, renderHomeSupportingSections, syncLanComponentField, renderBatchControls, renderRoomBatchControls, renderPanelNotice, renderInfoGrid, renderBatteryReading, renderRelativeTime, relativeTimeLabel, renderActivitySection, renderBackButton, renderMotorSpeedControl, renderCalibrationControls, renderEmptyState, renderHomeContent, renderEnrollmentConfirmation, renderPageHeader, renderDisclosure, renderMobileTabs, renderSnackbar, renderSnackbarRegion, renderUpdateStatus, } from './components.mjs';
 import { UI_PAGE_SIZE, windowPage, renderLoadMore } from './pagination.mjs';
 import { changeAdministratorPassphrase, passphraseConfirmationError, passphraseLengthError } from './admin-auth.mjs';
 import { createLazyModule } from './lazy-module.mjs';
@@ -159,7 +159,23 @@ const app = typeof document === 'undefined' ? null : document.querySelector('#ap
 const snackbarRoot = typeof document === 'undefined' ? null : document.querySelector('#snackbar-root');
 let renderSnackbars = () => { };
 const snackbarQueue = new SnackbarQueue({ onChange: items => renderSnackbars(items) });
-const state = { demoMode: false, managed: [], rooms: [], observations: [], diagnostics: null, activity: [], commands: {}, batch: null, serviceError: null, confirmingRemovalId: null, pendingRemovalFocusId: null, removingEnrollmentId: null, busy: new Set(), reconciliationRequired: new Set(), tokens: {}, simulators: null, notify: item => snackbarQueue.push(item), dismissNotification: key => snackbarQueue.dismissByKey(key) };
+function emptyRefreshSections() {
+    const section = () => ({ lastSuccessAt: null, error: null });
+    return { managed: section(), observations: section(), diagnostics: section(), simulators: section(), activity: section(), rooms: section() };
+}
+export const API_READ_TIMEOUT_MS = 5000;
+export async function requestRead(request, path, timeoutMs = API_READ_TIMEOUT_MS) {
+    return request(path, { signal: AbortSignal.timeout(timeoutMs) });
+}
+function readArray(value, section) {
+    if (!Array.isArray(value))
+        throw new Error(`The service returned an invalid ${section} response.`);
+    return value;
+}
+const state = { demoMode: false, managed: [], rooms: [], observations: [], diagnostics: null, activity: [], commands: {}, batch: null, serviceError: null, confirmingRemovalId: null, pendingRemovalFocusId: null, removingEnrollmentId: null, busy: new Set(), reconciliationRequired: new Set(), tokens: {}, simulators: null, lastSuccessfulRefreshAt: null, refreshSections: emptyRefreshSections(), notify: item => snackbarQueue.push(item), dismissNotification: key => snackbarQueue.dismissByKey(key) };
+let pendingApiOperations = 0;
+let serviceWorkerUpdateAvailable = false;
+let serviceWorkerUpdateHandler = null;
 let recentEnrollmentConfirmation = null;
 let visibleManagedCount = UI_PAGE_SIZE;
 let visibleNearbyCount = UI_PAGE_SIZE;
@@ -240,9 +256,25 @@ function apiError(error) {
 function errorMessage(error) {
     return error instanceof Error ? error.message : String(error);
 }
+function apiRequestSettled() {
+    pendingApiOperations = Math.max(0, pendingApiOperations - 1);
+    serviceWorkerUpdateHandler?.onSafeStateChange();
+    if (serviceWorkerUpdateAvailable || serviceWorkerUpdateHandler?.activationPending || serviceWorkerUpdateHandler?.reloadPending)
+        render();
+}
+async function trackedFetchResponse(input, init) {
+    pendingApiOperations++;
+    try {
+        const response = await fetch(input, init);
+        const body = await response.json().catch(() => ({}));
+        return { response, body };
+    }
+    finally {
+        apiRequestSettled();
+    }
+}
 async function api(path, options = {}, recoverExpiredSession = true) {
-    const response = await fetch(path, { cache: 'no-store', credentials: 'same-origin', ...options });
-    const body = await response.json().catch(() => ({}));
+    const { response, body } = await trackedFetchResponse(path, { cache: 'no-store', credentials: 'same-origin', ...options });
     const envelope = isRecord(body) ? body : {};
     const errorValue = isRecord(envelope.error) ? envelope.error : {};
     if (!response.ok) {
@@ -280,11 +312,30 @@ function notifyTarget(target, notification) {
     }
 }
 function dismissTargetNotification(target, key) { target.dismissNotification?.(key); }
+function refreshSectionsFor(target) {
+    if (!target.refreshSections)
+        target.refreshSections = emptyRefreshSections();
+    return target.refreshSections;
+}
+function recordRefreshResult(target, section, result, apply, checkedAt) {
+    const status = refreshSectionsFor(target)[section];
+    if (result.status === 'fulfilled') {
+        apply(result.value);
+        status.lastSuccessAt = checkedAt;
+        status.error = null;
+        return true;
+    }
+    status.error = errorMessage(result.reason);
+    return false;
+}
 function serviceFailure(target, error) {
     const message = `Could not refresh Somaris: ${errorMessage(error)}`;
-    if (target.serviceError !== message) {
-        if (target.serviceError)
-            dismissTargetNotification(target, 'service-refresh');
+    refreshSectionsFor(target).managed.error = errorMessage(error);
+    if (!target.serviceError) {
+        notifyTarget(target, { key: 'service-refresh', message, tone: 'error' });
+    }
+    else if (target.serviceError !== message) {
+        dismissTargetNotification(target, 'service-refresh');
         notifyTarget(target, { key: 'service-refresh', message, tone: 'error' });
     }
     target.serviceError = message;
@@ -292,6 +343,7 @@ function serviceFailure(target, error) {
 function serviceRecovered(target) {
     const recovered = !!target.serviceError;
     target.serviceError = null;
+    refreshSectionsFor(target).managed.error = null;
     if (recovered) {
         dismissTargetNotification(target, 'service-refresh');
         notifyTarget(target, { key: 'service-restored', message: 'The connection to Somaris is back.', tone: 'success' });
@@ -453,9 +505,14 @@ function roomBatchMarkup(group) {
     if (!roomBatchAvailable(group))
         return '';
     const preview = confirmingBatchAction?.roomId === group.roomId ? confirmingBatchAction : null;
-    const openReadyCount = batchEligibleCount(group.devices, 'open');
-    const closeReadyCount = batchEligibleCount(group.devices, 'close');
-    return renderRoomBatchControls({ room: group.room, roomId: group.roomId, memberCount: group.devices.length, openReadyCount, closeReadyCount, preview, disabled: !!state.serviceError || globalThis.navigator?.onLine === false, busy: roomBatchLocked(preview) });
+    const authoritative = roomCatalogIsAuthoritative(state);
+    const openReadyCount = authoritative ? batchEligibleCount(group.devices, 'open') : 0;
+    const closeReadyCount = authoritative ? batchEligibleCount(group.devices, 'close') : 0;
+    return renderRoomBatchControls({ room: group.room, roomId: group.roomId, memberCount: group.devices.length, openReadyCount, closeReadyCount, preview, disabled: !authoritative || !!state.serviceError || globalThis.navigator?.onLine === false, busy: roomBatchLocked(preview) });
+}
+function roomCatalogIsAuthoritative(target) {
+    const status = target.refreshSections?.rooms;
+    return !!status?.lastSuccessAt && !status.error;
 }
 function roomBatchAvailable(group) {
     return group.devices.length >= 2 && !group.roomId.startsWith('name:') && group.roomId !== 'unassigned' && document.documentElement.dataset.displayMode !== 'panel';
@@ -605,7 +662,7 @@ export async function checkBlindBatch(target, request, onChange = () => { }) {
     onChange();
     try {
         const result = batch.id
-            ? await request(`/api/control/v1/batches/${encodeURIComponent(batch.id)}`)
+            ? await requestRead(request, `/api/control/v1/batches/${encodeURIComponent(batch.id)}`)
             : await request('/api/control/v1/batches', batchRequestOptions(batch));
         return applyBatchResult(target, batch, result, onChange);
     }
@@ -850,12 +907,17 @@ function home() {
     const panelMode = document.documentElement.dataset.displayMode === 'panel';
     const mobileMode = document.documentElement.dataset.displayMode === 'mobile';
     const desktopOverview = !panelMode && !mobileMode;
-    const empty = panelMode
-        ? renderEmptyState({ title: 'No blinds yet', description: 'Add a nearby blind to see its status and controls here.' })
-        : renderEmptyState({ title: 'Let’s bring your blinds in.', description: 'When a blind is nearby and discovered, add it here to see its status and control it.', icon: 'home', actionMarkup: renderIconButton({ label: 'Add a blind', action: 'add', icon: 'add' }) });
+    const empty = state.serviceError && !state.managed.length
+        ? renderEmptyState({ title: 'Blind data unavailable', description: 'The last known blind list is unavailable for control. Retry the refresh to restore current status.' })
+        : panelMode
+            ? renderEmptyState({ title: 'No blinds yet', description: 'Add a nearby blind to see its status and controls here.' })
+            : renderEmptyState({ title: 'Let’s bring your blinds in.', description: 'When a blind is nearby and discovered, add it here to see its status and control it.', icon: 'home', actionMarkup: renderIconButton({ label: 'Add a blind', action: 'add', icon: 'add' }) });
+    const managedAvailable = !state.serviceError && globalThis.navigator?.onLine !== false;
     const batchControls = renderBatchControls({
-        blindCount: state.managed.length, openReadyCount: batchEligibleCount(state.managed, 'open'), closeReadyCount: batchEligibleCount(state.managed, 'close'),
-        disabled: !!state.serviceError || globalThis.navigator?.onLine === false || state.busy.size > 0,
+        blindCount: state.managed.length,
+        openReadyCount: managedAvailable ? batchEligibleCount(state.managed, 'open') : 0,
+        closeReadyCount: managedAvailable ? batchEligibleCount(state.managed, 'close') : 0,
+        disabled: !managedAvailable || state.busy.size > 0,
         busy: blindBatchIsLocked(state.batch), panelMode, mobileMode, batch: state.batch,
         preview: confirmingBatchAction?.roomId ? null : confirmingBatchAction,
     });
@@ -865,10 +927,7 @@ function home() {
     if (mobileDevice)
         selectedMobileBlindId = mobileDevice.enrollment.id;
     const groupsMarkup = mobileMode ? renderMobileHomeGroups({ mobileDevice, empty, loadingError, batchControls }) : renderHomeRoomGroups({ panelMode, desktopOverview, page });
-    const ready = state.managed.filter(device => device.availability === 'ready').length;
-    const attention = state.managed.length - ready;
-    const attentionText = `${attention} ${attention === 1 ? 'blind needs' : 'blinds need'} attention`;
-    const statusSummaryMarkup = state.managed.length ? `<p class="availability-summary" role="status" aria-label="${ready} ready, ${attentionText}">${ready} ready · ${attentionText}</p>` : '';
+    const statusSummaryMarkup = state.managed.length ? renderAvailabilitySummary({ readyCount: state.managed.filter(device => device.availability === 'ready').length, totalCount: state.managed.length, available: managedAvailable }) : '';
     const listMarkup = renderDeviceList({
         count: state.managed.length, panelMode, mobileMode, headingLevel: 1,
         cardsMarkup: panelMode ? page.items.map(device => card(device)).join('') : '', emptyMarkup: loadingError || empty, toolbarMarkup: mobileMode ? '' : batchControls,
@@ -1052,6 +1111,8 @@ function topbarStatus() {
         return { serviceLabel: 'Disconnected', serviceShortLabel: 'Offline', serviceTone: 'bad' };
     if (state.serviceError)
         return { serviceLabel: 'Disconnected', serviceShortLabel: 'Offline', serviceTone: 'bad' };
+    if (Object.values(state.refreshSections).some(section => section.error))
+        return { serviceLabel: 'Partial data', serviceShortLabel: 'Partial', serviceTone: 'warn' };
     if (!diagnostics)
         return { serviceLabel: 'Connecting', serviceShortLabel: 'Loading', serviceTone: '' };
     if (diagnostics.demo_mode && diagnostics.simulator_ready) {
@@ -1407,8 +1468,7 @@ function loadServerSettings(force = false) {
     }
     serverSettingsLoad = (async () => {
         try {
-            const response = await fetch('/api/control/v1/settings', { cache: 'no-store', credentials: 'same-origin' });
-            const body = await response.json().catch(() => ({}));
+            const { response, body } = await trackedFetchResponse('/api/control/v1/settings', { cache: 'no-store', credentials: 'same-origin' });
             if (!response.ok) {
                 const error = isRecord(body) && isRecord(body.error) ? body.error : {};
                 throw new Error(String(error.message ?? `Request failed (${response.status})`));
@@ -1483,6 +1543,53 @@ function commitMarkup(target, markup, forceReplace, routeChanged) {
     else
         target.innerHTML = markup;
 }
+function refreshStatusMarkup() {
+    const labels = { managed: 'Blind list', observations: 'Nearby devices', diagnostics: 'Service diagnostics', simulators: 'Simulator status', activity: 'Recent activity', rooms: 'Room catalog' };
+    const issues = Object.entries(state.refreshSections)
+        .filter(([, section]) => section.error)
+        .map(([section, status]) => ({ label: labels[section], error: status.error || 'Read failed', lastSuccessAt: status.lastSuccessAt }));
+    const disconnected = !!state.serviceError || globalThis.navigator?.onLine === false;
+    return disconnected || issues.length ? renderRefreshStatus({ disconnected, issues, lastSuccessfulRefreshAt: state.lastSuccessfulRefreshAt }) : '';
+}
+export function serviceWorkerUpdateIsSafe(snapshot) {
+    return snapshot.pendingApiOperations === 0
+        && !snapshot.serverSettingsLoadPending
+        && snapshot.busyCommandCount === 0
+        && !snapshot.batchLocked
+        && !snapshot.serviceSettingsSaving
+        && !snapshot.serviceSettingsDirty
+        && !snapshot.portableConfigImporting
+        && !snapshot.portableConfigPreviewPending
+        && !snapshot.portableConfigPreviewReady
+        && !snapshot.portableConfigFileSelected
+        && !snapshot.positionInteraction
+        && !snapshot.focusedEditable;
+}
+function serviceWorkerUpdateSafe() {
+    const active = document.activeElement;
+    const focusedEditable = active instanceof HTMLElement && !!app?.contains(active)
+        && (active.matches('input,select,textarea') || active.isContentEditable);
+    const portableSnapshot = portableConfigImport.snapshot;
+    return serviceWorkerUpdateIsSafe({
+        pendingApiOperations,
+        serverSettingsLoadPending: serverSettingsLoad !== null,
+        busyCommandCount: state.busy.size,
+        batchLocked: blindBatchIsLocked(state.batch),
+        serviceSettingsSaving,
+        serviceSettingsDirty: serviceSettingsHasChanges(serviceSettingsDraft, serverSettings),
+        portableConfigImporting,
+        portableConfigPreviewPending: portableSnapshot.pending,
+        portableConfigPreviewReady: portableSnapshot.previewReady,
+        portableConfigFileSelected: portableConfigSelectedFile !== null,
+        positionInteraction,
+        focusedEditable,
+    });
+}
+function updateStatusMarkup() {
+    if (!serviceWorkerUpdateAvailable && !serviceWorkerUpdateHandler?.activationPending && !serviceWorkerUpdateHandler?.reloadPending)
+        return '';
+    return renderUpdateStatus({ busy: !serviceWorkerUpdateSafe(), activationPending: !!serviceWorkerUpdateHandler?.activationPending, reloadPending: !!serviceWorkerUpdateHandler?.reloadPending });
+}
 function render(forceReplace = false) {
     if (!app)
         return;
@@ -1517,7 +1624,7 @@ function render(forceReplace = false) {
             return;
         app.removeAttribute('aria-busy');
         app.removeAttribute('aria-label');
-        const markup = `${state.demoMode ? renderDemoBanner() : ''}${content}${document.documentElement.dataset.displayMode === 'panel' ? '' : renderMobileTabs(route)}`;
+        const markup = `${updateStatusMarkup()}${state.demoMode ? renderDemoBanner() : ''}${refreshStatusMarkup()}${content}${document.documentElement.dataset.displayMode === 'panel' ? '' : renderMobileTabs(route)}`;
         commitMarkup(app, markup, forceReplace, routeChanged);
         restoreOpenDisclosures(app, openDisclosures);
         for (const input of app.querySelectorAll('[data-codepoint-min], [data-codepoint-max]'))
@@ -1530,12 +1637,8 @@ function render(forceReplace = false) {
         document.title = documentTitleForRoute(route);
         if (routeChanged)
             focusRouteHeading(app);
-        if (isSettingsRoute(route)) {
-            window.scrollTo({ top: scrollPositionAfterRender({ routeChanged, scrollY, routeScrollY: routeScrollPositions.get(route) }), behavior: 'instant' });
-        }
-        else {
-            window.scrollTo({ top: scrollPositionAfterRender({ routeChanged, scrollY, routeScrollY: routeScrollPositions.get(route) }), behavior: 'instant' });
-        }
+        serviceWorkerUpdateHandler?.onSafeStateChange();
+        window.scrollTo({ top: scrollPositionAfterRender({ routeChanged, scrollY, routeScrollY: routeScrollPositions.get(route) }), behavior: 'instant' });
         lastCommittedRoute = route;
     };
     if (route === 'add' && addPageModule.loaded) {
@@ -1659,41 +1762,47 @@ export function refreshService(target, request, options = {}) {
         });
     }
     const refreshPromise = (async () => {
-        try {
-            const diagnosticsRequest = request('/api/v1/diagnostics').then(value => {
-                if (target === state) {
-                    diagnosticsCheckedAt = new Date().toISOString();
-                    diagnosticsCheckError = null;
-                }
+        const [managedResult, observationsResult, diagnosticsResult, simulatorsResult, activityResult, roomsResult] = await Promise.allSettled([
+            requestRead(request, '/api/control/v1/devices').then(value => readArray(value, 'managed-device')),
+            requestRead(request, '/api/v1/devices').then(value => readArray(value, 'observation')),
+            requestRead(request, '/api/v1/diagnostics').then(value => {
+                if (!isRecord(value))
+                    throw new Error('The service returned an invalid diagnostics response.');
                 return value;
-            }, error => {
-                if (target === state)
-                    diagnosticsCheckError = errorMessage(error);
-                throw error;
-            });
-            const [managed, observations, diagnostics, simulators, activity, rooms] = await Promise.all([
-                request('/api/control/v1/devices'), request('/api/v1/devices'),
-                diagnosticsRequest, request('/api/dev/simulators').catch(() => null),
-                request('/api/control/v1/audit-log'),
-                request('/api/control/v1/rooms').catch(() => null),
-            ]);
-            Object.assign(target, {
-                managed: managed,
-                rooms: Array.isArray(rooms) ? rooms : roomSummariesFromDevices(managed),
-                observations: observations,
-                diagnostics: diagnostics,
-                demoMode: diagnostics.demo_mode === true,
-                simulators: simulators,
-                activity: activity,
-            });
+            }),
+            requestRead(request, '/api/dev/simulators').then(value => readArray(value, 'simulator')),
+            requestRead(request, '/api/control/v1/audit-log').then(value => readArray(value, 'activity')),
+            requestRead(request, '/api/control/v1/rooms').then(value => readArray(value, 'room')),
+        ]);
+        const checkedAt = new Date().toISOString();
+        const successfulSections = [
+            recordRefreshResult(target, 'managed', managedResult, value => { target.managed = value; }, checkedAt),
+            recordRefreshResult(target, 'observations', observationsResult, value => { target.observations = value; }, checkedAt),
+            recordRefreshResult(target, 'diagnostics', diagnosticsResult, value => { target.diagnostics = value; target.demoMode = value.demo_mode === true; }, checkedAt),
+            recordRefreshResult(target, 'simulators', simulatorsResult, value => { target.simulators = value; }, checkedAt),
+            recordRefreshResult(target, 'activity', activityResult, value => { target.activity = value; }, checkedAt),
+            recordRefreshResult(target, 'rooms', roomsResult, value => { target.rooms = value; }, checkedAt),
+        ];
+        if (target === state) {
+            if (diagnosticsResult.status === 'fulfilled') {
+                diagnosticsCheckedAt = checkedAt;
+                diagnosticsCheckError = null;
+            }
+            else
+                diagnosticsCheckError = errorMessage(diagnosticsResult.reason);
+        }
+        if (managedResult.status === 'fulfilled')
             serviceRecovered(target);
+        else
+            serviceFailure(target, managedResult.reason);
+        if (successfulSections.every(Boolean))
+            target.lastSuccessfulRefreshAt = checkedAt;
+        if (managedResult.status === 'fulfilled') {
             const released = releaseReconciledCommandLocks(target);
             if (released)
                 notifyTarget(target, { message: 'A fresh position is available. Verify it before trying again.', tone: 'warning' });
         }
-        catch (error) {
-            serviceFailure(target, error);
-        }
+        // Keep failed section data intact; only a fresh room response is authoritative.
     })();
     inFlightRefreshes.set(target, refreshPromise);
     void refreshPromise.then(() => { if (inFlightRefreshes.get(target) === refreshPromise)
@@ -1752,18 +1861,33 @@ function releaseReconciledCommandLocks(target) {
 }
 export async function refreshCommandTelemetry(target, request, managedDeviceId) {
     const [managedResult, observationsResult] = await Promise.allSettled([
-        Promise.resolve().then(() => request('/api/control/v1/devices')),
-        Promise.resolve().then(() => request('/api/v1/devices')),
+        Promise.resolve().then(() => requestRead(request, '/api/control/v1/devices')).then(value => readArray(value, 'managed-device')),
+        Promise.resolve().then(() => requestRead(request, '/api/v1/devices')).then(value => readArray(value, 'observation')),
     ]);
     const failures = [];
-    if (managedResult.status === 'fulfilled')
+    const checkedAt = new Date().toISOString();
+    if (managedResult.status === 'fulfilled') {
         target.managed = managedResult.value;
-    else
+        const status = refreshSectionsFor(target).managed;
+        status.lastSuccessAt = checkedAt;
+        status.error = null;
+        serviceRecovered(target);
+    }
+    else {
+        refreshSectionsFor(target).managed.error = errorMessage(managedResult.reason);
+        serviceFailure(target, managedResult.reason);
         failures.push(`Managed devices: ${errorMessage(managedResult.reason)}`);
-    if (observationsResult.status === 'fulfilled')
+    }
+    if (observationsResult.status === 'fulfilled') {
         target.observations = observationsResult.value;
-    else
+        const status = refreshSectionsFor(target).observations;
+        status.lastSuccessAt = checkedAt;
+        status.error = null;
+    }
+    else {
+        refreshSectionsFor(target).observations.error = errorMessage(observationsResult.reason);
         failures.push(`Observations: ${errorMessage(observationsResult.reason)}`);
+    }
     const device = managedResult.status === 'fulfilled'
         ? managedResult.value.find(item => item.enrollment?.id === managedDeviceId)
         : null;
@@ -2068,34 +2192,71 @@ async function undoBatchTargets() {
             await sendCommand(id, position === 0 ? 'open' : 'close');
     }
 }
-export function createServiceWorkerUpdateHandler(reload) {
-    let expectingControllerChange = false;
-    return {
+export function createServiceWorkerUpdateHandler(reload, isSafeToReload = () => true) {
+    let pendingWorker = null;
+    let activationRequested = false;
+    let reloadIsPending = false;
+    let reloadStarted = false;
+    const tryReload = () => {
+        if (reloadStarted) {
+            reloadIsPending = false;
+            return;
+        }
+        if (!reloadIsPending || !isSafeToReload())
+            return;
+        reloadIsPending = false;
+        reloadStarted = true;
+        reload();
+    };
+    const handler = {
         requestActivation(worker) {
             if (!worker)
                 return;
-            expectingControllerChange = true;
+            if (!isSafeToReload()) {
+                pendingWorker = worker;
+                return;
+            }
+            pendingWorker = null;
+            activationRequested = true;
             worker.postMessage({ type: 'SKIP_WAITING' });
         },
         onControllerChange() {
-            if (!expectingControllerChange)
+            if (!activationRequested)
                 return;
-            expectingControllerChange = false;
-            reload();
+            activationRequested = false;
+            reloadIsPending = true;
+            tryReload();
         },
+        onUpdateActivated() { reloadIsPending = true; tryReload(); },
+        onSafeStateChange() {
+            if (pendingWorker && isSafeToReload()) {
+                const worker = pendingWorker;
+                pendingWorker = null;
+                activationRequested = true;
+                worker.postMessage({ type: 'SKIP_WAITING' });
+            }
+            tryReload();
+        },
+        get activationPending() { return pendingWorker !== null || activationRequested; },
+        get reloadPending() { return reloadIsPending; },
     };
+    return handler;
 }
-const serviceWorkerUpdateHandler = createServiceWorkerUpdateHandler(() => globalThis.location.reload());
+serviceWorkerUpdateHandler = createServiceWorkerUpdateHandler(() => globalThis.location.reload(), serviceWorkerUpdateSafe);
 async function activateWaitingWorker() {
     const registration = await navigator.serviceWorker?.getRegistration('/');
-    serviceWorkerUpdateHandler.requestActivation(registration?.waiting);
+    serviceWorkerUpdateHandler?.requestActivation(registration?.waiting);
+    render();
 }
 async function registerServiceWorker() {
     if (!('serviceWorker' in navigator))
         return;
+    const updateHandler = serviceWorkerUpdateHandler;
+    if (!updateHandler)
+        return;
     try {
         const registration = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
-        const announce = () => snackbarQueue.push({ key: 'pwa-update', message: 'A Somaris update is ready to install.', tone: 'info', duration: 8000, action: { label: 'Install update', action: 'pwa-update', icon: 'refresh' } });
+        const announce = () => { serviceWorkerUpdateAvailable = true; render(); };
         if (registration.waiting && navigator.serviceWorker.controller)
             announce();
         registration.addEventListener('updatefound', () => {
@@ -2103,119 +2264,28 @@ async function registerServiceWorker() {
             worker?.addEventListener('statechange', () => { if (worker.state === 'installed' && navigator.serviceWorker.controller)
                 announce(); });
         });
-        navigator.serviceWorker.addEventListener('controllerchange', serviceWorkerUpdateHandler.onControllerChange);
+        navigator.serviceWorker.addEventListener('controllerchange', updateHandler.onControllerChange);
+        navigator.serviceWorker.addEventListener('message', event => {
+            if (event.data?.type !== 'SHELL_UPDATED')
+                return;
+            serviceWorkerUpdateAvailable = false;
+            serviceWorkerUpdateHandler?.onUpdateActivated();
+            render();
+        });
+        const updateSafetyChanged = () => {
+            serviceWorkerUpdateHandler?.onSafeStateChange();
+            if (serviceWorkerUpdateAvailable || serviceWorkerUpdateHandler?.activationPending || serviceWorkerUpdateHandler?.reloadPending)
+                render();
+        };
+        app?.addEventListener('focusout', updateSafetyChanged);
+        app?.addEventListener('change', updateSafetyChanged);
     }
     catch { /* Offline or unsupported browser: the app continues without installation support. */ }
 }
-function patchCards() {
-    if (!app)
-        return;
-    if (!['home', 'activity'].includes(page())) {
-        render();
-        return;
-    }
-    const panelMode = document.documentElement.dataset.displayMode === 'panel';
-    const oldCards = [...app.querySelectorAll('[data-device-card]')];
-    const mobileMode = document.documentElement.dataset.displayMode === 'mobile';
-    const desktopOverview = document.documentElement.dataset.displayMode === 'desktop';
-    const visibleDevices = desktopOverview ? state.managed : windowPage(state.managed, visibleManagedCount).items;
-    const expectedIds = visibleDevices.map(device => device.enrollment.id);
-    const oldIds = new Set(oldCards.map(card => card.dataset.deviceCard));
-    if (oldCards.length !== expectedIds.length || expectedIds.some(id => !oldIds.has(id))) {
-        render();
-        return;
-    }
-    if (state.serviceError && !state.managed.length && !app.querySelector('.error-state')) {
-        render();
-        return;
-    }
-    if (!state.serviceError && app.querySelector('.error-state')) {
-        render();
-        return;
-    }
-    for (const device of visibleDevices) {
-        const id = device.enrollment.id;
-        const current = app.querySelector(`[data-device-card="${CSS.escape(id)}"]`);
-        if (!current)
-            continue;
-        const nextTemplate = document.createElement('template');
-        nextTemplate.innerHTML = renderManagedDeviceCard(device, state, panelMode, Date.now(), false, mobileMode, desktopOverview);
-        const next = nextTemplate.content.querySelector('[data-device-card]');
-        if (!next)
-            continue;
-        if (current.dataset.room !== next.dataset.room) {
-            render();
-            return;
-        }
-        for (const selector of ['.status-indicator', '.blind-state', '.position-readout']) {
-            const oldNode = current.querySelector(selector);
-            const newNode = next.querySelector(selector);
-            if (oldNode && newNode)
-                oldNode.replaceWith(newNode.cloneNode(true));
-        }
-        const oldGraphic = current.querySelector('[data-position-graphic]');
-        const newGraphic = next.querySelector('[data-position-graphic]');
-        if (oldGraphic && newGraphic && document.activeElement !== oldGraphic && !positionInteraction) {
-            for (const name of ['aria-valuenow', 'aria-valuetext', 'data-movement']) {
-                const value = newGraphic.getAttribute(name);
-                if (value === null)
-                    oldGraphic.removeAttribute(name);
-                else
-                    oldGraphic.setAttribute(name, value);
-            }
-            const oldFill = oldGraphic.querySelector('.blind-art__fill');
-            const newFill = newGraphic.querySelector('.blind-art__fill');
-            if (oldFill && newFill)
-                oldFill.style.setProperty('--blind-fill', newFill.style.getPropertyValue('--blind-fill'));
-        }
-        const oldMessages = current.querySelector('[data-card-messages]');
-        const newMessages = next.querySelector('[data-card-messages]');
-        if (oldMessages && newMessages)
-            oldMessages.innerHTML = newMessages.innerHTML;
-        const oldControls = [...current.querySelectorAll('.controls button')];
-        const newControls = [...next.querySelectorAll('.controls button')];
-        for (const oldControl of oldControls) {
-            const replacement = newControls.find(button => button.dataset.action === oldControl.dataset.action);
-            if (replacement) {
-                oldControl.disabled = replacement.disabled;
-                const description = replacement.getAttribute('aria-describedby');
-                if (description)
-                    oldControl.setAttribute('aria-describedby', description);
-                else
-                    oldControl.removeAttribute('aria-describedby');
-            }
-        }
-        const oldReasons = new Map([...current.querySelectorAll('.control-reason')].map(reason => [reason.id, reason]));
-        const newReasons = new Map([...next.querySelectorAll('.control-reason')].map(reason => [reason.id, reason]));
-        for (const [id, reason] of oldReasons) {
-            const replacement = newReasons.get(id);
-            if (replacement)
-                reason.textContent = replacement.textContent;
-            else
-                reason.remove();
-        }
-        const oldControlGroup = current.querySelector('.controls');
-        for (const [id, reason] of newReasons)
-            if (!oldReasons.has(id))
-                oldControlGroup?.append(reason.cloneNode(true));
-        const oldRange = current.querySelector('[data-position-input]');
-        const newRange = next.querySelector('[data-position-input]');
-        if (oldRange && newRange) {
-            oldRange.disabled = newRange.disabled;
-            const description = newRange.getAttribute('aria-describedby');
-            if (description)
-                oldRange.setAttribute('aria-describedby', description);
-            else
-                oldRange.removeAttribute('aria-describedby');
-            if (document.activeElement !== oldRange && !positionInteraction)
-                oldRange.value = newRange.value;
-        }
-        const oldOutput = current.querySelector('[data-position-output]');
-        const newOutput = next.querySelector('[data-position-output]');
-        if (oldOutput && newOutput && document.activeElement !== oldRange)
-            oldOutput.value = newOutput.value;
-    }
-    updateTopbar();
+function reconcileCommandFeedback() {
+    // Use the keyed renderer so every command-dependent card field stays in sync.
+    // reconcileMarkup preserves focused controls and an active position gesture.
+    render();
 }
 function notifyCommandResult(id, command) {
     const [message] = commandMessage(command);
@@ -2325,7 +2395,7 @@ async function sendCommand(id, action, positionClosedPercent, motorSpeedPercent)
                 state.reconciliationRequired.delete(id);
                 state.busy.delete(id);
             }
-            patchCards();
+            reconcileCommandFeedback();
             restorePendingCommandFocus(id);
         }).catch(() => { });
     }
@@ -2351,7 +2421,7 @@ function restorePendingCommandFocus(id) {
 async function pollCommand(id, commandId, token) {
     let command;
     try {
-        command = await api(`/api/control/v1/commands/${encodeURIComponent(commandId)}`);
+        command = await requestRead(api, `/api/control/v1/commands/${encodeURIComponent(commandId)}`);
     }
     catch (error) {
         let updates = 0;
@@ -2367,7 +2437,7 @@ async function pollCommand(id, commandId, token) {
         return;
     state.commands[id] = command;
     if (!terminal.has(command.status)) {
-        patchCards();
+        reconcileCommandFeedback();
         setTimeout(() => pollCommand(id, commandId, token), 1500);
         return;
     }
@@ -2376,7 +2446,7 @@ async function pollCommand(id, commandId, token) {
     if (!state.reconciliationRequired.has(id))
         state.busy.delete(id);
     notifyCommandResult(id, command);
-    patchCards();
+    reconcileCommandFeedback();
     restorePendingCommandFocus(id);
     void refresh(true).catch(() => { });
 }
@@ -2549,7 +2619,7 @@ function handleBatchClick(argument) {
     return true;
 }
 function handleRoomBatchClick(action, encodedRoomId) {
-    if (!['open', 'close'].includes(action) || state.busy.size || blindBatchIsLocked(state.batch))
+    if (!['open', 'close'].includes(action) || state.busy.size || blindBatchIsLocked(state.batch) || !roomCatalogIsAuthoritative(state) || !!state.serviceError || globalThis.navigator?.onLine === false)
         return true;
     const roomId = decodeURIComponent(encodedRoomId);
     const group = managedRoomGroups(state.managed, state.rooms).find(item => item.roomId === roomId);
@@ -2568,11 +2638,8 @@ async function confirmBatchScope(scopeKey) {
     await refreshService(state, api);
     if (confirmingBatchAction !== requested || page() !== 'home')
         return;
-    if (state.serviceError) {
-        snackbarQueue.push({ message: 'Somaris could not refresh the batch scope. Reconnect and review the blinds before trying again.', tone: 'error' });
-        render();
+    if (!batchScopeRefreshReady(requested))
         return;
-    }
     const currentDevices = batchScopeDevices(requested);
     const current = buildBatchScopePreview({ action: requested.action, roomId: requested.roomId, roomName: requested.roomName, devices: currentDevices });
     if (requested.roomId && !current.targetIds.length) {
@@ -2593,6 +2660,20 @@ async function confirmBatchScope(scopeKey) {
     confirmingBatchAction = null;
     render();
     await startBlindBatch(current);
+}
+function batchScopeRefreshReady(requested) {
+    if (state.serviceError) {
+        snackbarQueue.push({ message: 'Somaris could not refresh the batch scope. Reconnect and review the blinds before trying again.', tone: 'error' });
+        render();
+        return false;
+    }
+    if (requested.roomId && !roomCatalogIsAuthoritative(state)) {
+        snackbarQueue.push({ message: 'The room catalog could not be refreshed. The batch was cancelled; retry after room data is available.', tone: 'error' });
+        confirmingBatchAction = null;
+        render();
+        return false;
+    }
+    return true;
 }
 function batchScopeKey(scope) {
     return scope.roomId ? `room~${scope.roomId}` : 'global';
@@ -3032,13 +3113,12 @@ async function settingsMutation(path, method, payload) {
         await loadServerSettings(true);
     if (!serverSettingsEtag)
         throw new Error('Refresh the settings before saving changes.');
-    const response = await fetch(path, {
+    const { response, body } = await trackedFetchResponse(path, {
         method,
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json', 'If-Match': serverSettingsEtag },
         body: JSON.stringify(payload),
     });
-    const body = await response.json().catch(() => ({}));
     if (!response.ok) {
         const error = settingsFailure(body, response.status);
         if (response.status === 412)
@@ -3189,8 +3269,7 @@ async function exportPortableConfig() {
     try {
         const versionControl = document.querySelector('[data-config-export-version]');
         const version = versionControl?.value === '1' ? 1 : 2;
-        const response = await fetch(`/api/control/v1/config/export?version=${version}`, { cache: 'no-store', credentials: 'same-origin' });
-        const body = await response.json().catch(() => ({}));
+        const { response, body } = await trackedFetchResponse(`/api/control/v1/config/export?version=${version}`, { cache: 'no-store', credentials: 'same-origin' });
         if (!response.ok)
             throw settingsFailure(body, response.status);
         if (!isRecord(body) || !isRecord(body.data))
@@ -3236,20 +3315,18 @@ async function previewPortableConfig() {
         return;
     }
     const outcome = await portableConfigImport.preview(async () => {
-        const response = await fetch('/api/control/v1/config/export', { cache: 'no-store', credentials: 'same-origin' });
-        const body = await response.json().catch(() => ({}));
+        const { response, body } = await trackedFetchResponse('/api/control/v1/config/export', { cache: 'no-store', credentials: 'same-origin' });
         if (!response.ok)
             throw settingsFailure(body, response.status);
         if (!isRecord(body) || !isRecord(body.data))
             throw new Error('The service returned invalid configuration.');
         return response.headers.get('ETag');
     }, async (configuration, etag) => {
-        const response = await fetch('/api/control/v1/config/preview', {
+        const { response, body } = await trackedFetchResponse('/api/control/v1/config/preview', {
             method: 'POST', credentials: 'same-origin',
             headers: { 'Content-Type': 'application/json', 'If-Match': etag },
             body: JSON.stringify(configuration),
         });
-        const body = await response.json().catch(() => ({}));
         if (!response.ok)
             throw settingsFailure(body, response.status);
         const uiChanges = [];
@@ -3287,12 +3364,11 @@ async function applyPortableConfig() {
     portableConfigImporting = true;
     render();
     try {
-        const response = await fetch('/api/control/v1/config/import', {
+        const { response, body } = await trackedFetchResponse('/api/control/v1/config/import', {
             method: 'POST', credentials: 'same-origin',
             headers: { 'Content-Type': 'application/json', 'If-Match': currentApply.etag },
             body: JSON.stringify(currentApply.configuration),
         });
-        const body = await response.json().catch(() => ({}));
         if (!response.ok)
             throw settingsFailure(body, response.status);
         const uiPreferences = currentApply.configuration.ui;
@@ -3358,7 +3434,7 @@ async function restartService() {
         for (let attempt = 0; attempt < 8; attempt++) {
             await new Promise(resolve => setTimeout(resolve, 750));
             try {
-                const response = await fetch('/api/v1/diagnostics', { cache: 'no-store', credentials: 'same-origin', signal: AbortSignal.timeout(2000) });
+                const { response } = await trackedFetchResponse('/api/v1/diagnostics', { cache: 'no-store', credentials: 'same-origin', signal: AbortSignal.timeout(2000) });
                 if (!response.ok)
                     continue;
                 await refresh(true);

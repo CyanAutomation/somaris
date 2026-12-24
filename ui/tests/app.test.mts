@@ -1,8 +1,9 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
 import {parseHTML} from 'linkedom';
-import {activityMessage, availability, batchEligibleCount, buildCommandRequestBody, closedPercentFromOpenPercent, commandAwareMovementStatus, commandMessage, displayPreferenceFrom, escapeHtml, gattReadinessLabel, gattTransportEvidenceLabel, handleCommandPollFailure, isThemePreference, motionFeedbackLabel, nextDisplayPreference, observationFor, openPercentFromClosedPercent, pageRouteFromHash, positionCommandMessage, refreshCommandTelemetry, refreshService, relativeAt, renderDashboardRoomHeading, resetDemo, resolveDisplayMode, shouldPauseRefresh, updateFieldError, validateDisplayName, validateNewRoomName} from '../app.mjs';
+import {activityMessage, availability, batchEligibleCount, buildCommandRequestBody, closedPercentFromOpenPercent, commandAwareMovementStatus, commandMessage, displayPreferenceFrom, escapeHtml, gattReadinessLabel, gattTransportEvidenceLabel, handleCommandPollFailure, isThemePreference, motionFeedbackLabel, nextDisplayPreference, observationFor, openPercentFromClosedPercent, pageRouteFromHash, positionCommandMessage, refreshCommandTelemetry, refreshService, relativeAt, renderDashboardRoomHeading, requestRead, resetDemo, resolveDisplayMode, serviceWorkerUpdateIsSafe, shouldPauseRefresh, updateFieldError, validateDisplayName, validateNewRoomName} from '../app.mjs';
 import type {ActivityEntry, ApiError, ApiRequest, BatchState, CommandRecord, DashboardState, ManagedDevice, Notification, RefreshTarget} from '../types.mjs';
 
 type CommandTarget = RefreshTarget & {
@@ -69,9 +70,56 @@ test('service worker reloads only after a user-requested waiting worker activati
  assert.equal(reloads,1);
 });
 
+test('service worker activation waits for safe work and lets each client defer its reload',async()=>{
+ const {createServiceWorkerUpdateHandler}=await import('../app.mjs') as unknown as {
+  createServiceWorkerUpdateHandler:(reload:()=>void,isSafeToReload:()=>boolean)=>{
+   requestActivation:(worker:Pick<ServiceWorker,'postMessage'>|null|undefined)=>void;
+   onControllerChange:()=>void;
+   onUpdateActivated:()=>void;
+   onSafeStateChange:()=>void;
+  };
+ };
+ let safe=true;
+ let reloads=0;
+ const first=createServiceWorkerUpdateHandler(()=>{reloads++;},()=>safe);
+ const messages:unknown[]=[];
+ const worker={postMessage:(message:unknown)=>messages.push(message)} as unknown as Pick<ServiceWorker,'postMessage'>;
+ safe=false;
+ first.requestActivation(worker);
+ assert.deepEqual(messages,[]);
+ first.onUpdateActivated();
+ assert.equal(reloads,0);
+ safe=true;
+ first.onSafeStateChange();
+ assert.deepEqual(messages,[{type:'SKIP_WAITING'}]);
+ first.onControllerChange();
+ assert.equal(reloads,1);
+
+ let secondTabSafe=false;
+ let secondReloads=0;
+ const second=createServiceWorkerUpdateHandler(()=>{secondReloads++;},()=>secondTabSafe);
+ second.onUpdateActivated();
+ assert.equal(secondReloads,0);
+ secondTabSafe=true;
+ second.onSafeStateChange();
+ assert.equal(secondReloads,1);
+});
+
+test('service worker safety blocks unsaved input and each active operation',()=>{
+ const safe={pendingApiOperations:0,serverSettingsLoadPending:false,busyCommandCount:0,batchLocked:false,serviceSettingsSaving:false,serviceSettingsDirty:false,portableConfigImporting:false,portableConfigPreviewPending:false,portableConfigPreviewReady:false,portableConfigFileSelected:false,positionInteraction:false,focusedEditable:false};
+ assert.equal(serviceWorkerUpdateIsSafe(safe),true);
+ for(const key of Object.keys(safe) as (keyof typeof safe)[]){
+  if(typeof safe[key]==='boolean')assert.equal(serviceWorkerUpdateIsSafe({...safe,[key]:true}),false,`${key} must defer reload`);
+  else assert.equal(serviceWorkerUpdateIsSafe({...safe,[key]:1}),false,`${key} must defer reload`);
+ }
+});
+
 test('static app changes advance the offline shell cache version',()=>{
  const worker=readFileSync(new URL('../sw.js',import.meta.url),'utf8');
- assert.match(worker,/const CACHE_NAME = 'somaris-shell-v17'/);
+ assert.match(worker,/const CACHE_NAME = 'somaris-shell-v18'/);
+ assert.match(worker,/cache\.addAll\(PRECACHE\)/);
+ assert.match(worker,/url\.pathname\.startsWith\('\/api\/'\)\) return/);
+ assert.doesNotMatch(worker,/const update = fetch\(request\)/);
  assert.match(worker,/\/ui\/primitives\.mjs/);
  assert.match(worker,/\/ui\/blind-control\.mjs/);
  assert.match(worker,/\/ui\/render-state\.mjs/);
@@ -81,6 +129,59 @@ test('static app changes advance the offline shell cache version',()=>{
  assert.match(worker,/\/ui\/lan-enrollment\.mjs/);
 });
 
+test('service worker stages one complete shell before deleting old caches and tells every tab',async()=>{
+ type WorkerEvent=(event:{waitUntil?:(promise:Promise<unknown>)=>void;request?:{method:string;url:string};respondWith?:(promise:Promise<unknown>)=>void})=>void;
+ const handlers=new Map<string,WorkerEvent>();
+ const shellCaches=new Map<string,Set<string>>([['somaris-shell-v17',new Set(['/ui/app.mjs'])],['other-cache',new Set(['/keep'])]]);
+ const deleted:string[]=[];
+ const messages:unknown[]=[];
+ let cachedName='';
+ let networkReads=0;
+ const cacheApi={
+  async open(name:string){
+   cachedName=name;
+   if(!shellCaches.has(name))shellCaches.set(name,new Set());
+   const paths=shellCaches.get(name)!;
+   return {
+    async addAll(items:string[]){for(const path of items)paths.add(path);},
+    async match(request:{url:string}){const path=new URL(request.url).pathname;return paths.has(path)?`cached:${name}:${path}`:undefined;},
+   };
+  },
+  async keys(){return [...shellCaches.keys()];},
+  async delete(name:string){deleted.push(name);return shellCaches.delete(name);},
+ };
+ const self={
+  location:{origin:'https://somaris.test'},
+  clients:{claim:async()=>{},matchAll:async()=>[{postMessage:(message:unknown)=>messages.push(message)}]},
+  addEventListener:(type:string,listener:WorkerEvent)=>handlers.set(type,listener),
+  skipWaiting:async()=>{},
+ };
+ runInNewContext(readFileSync(new URL('../sw.js',import.meta.url),'utf8'),{self,caches:cacheApi,fetch:async()=>{networkReads++;return 'network';},URL});
+ let install:Promise<unknown>|undefined;
+ handlers.get('install')?.({waitUntil:promise=>{install=promise;}});
+ assert.ok(install);
+ await install;
+ assert.equal(cachedName,'somaris-shell-v18');
+ assert.ok(shellCaches.get('somaris-shell-v18')?.has('/ui/app.mjs'));
+ assert.ok(shellCaches.get('somaris-shell-v18')?.has('/ui/style.css'));
+ assert.deepEqual(deleted,[],'the active shell stays cached until the complete new cache is installed');
+
+ let activation:Promise<unknown>|undefined;
+ handlers.get('activate')?.({waitUntil:promise=>{activation=promise;}});
+ assert.ok(activation);
+ await activation;
+ assert.deepEqual(deleted,['somaris-shell-v17']);
+ assert.deepEqual(JSON.parse(JSON.stringify(messages)),[{type:'SHELL_UPDATED',cacheName:'somaris-shell-v18'}]);
+
+ let cachedResponse:Promise<unknown>|undefined;
+ handlers.get('fetch')?.({request:{method:'GET',url:'https://somaris.test/ui/app.mjs'},respondWith:promise=>{cachedResponse=promise;}});
+ assert.equal(await cachedResponse,'cached:somaris-shell-v18:/ui/app.mjs');
+ let apiWasIntercepted=false;
+ handlers.get('fetch')?.({request:{method:'GET',url:'https://somaris.test/api/v1/devices'},respondWith:()=>{apiWasIntercepted=true;}});
+ assert.equal(apiWasIntercepted,false);
+ assert.equal(networkReads,0);
+});
+
 test('availability and relative timestamps use plain language',()=>{
  assert.deepEqual((['ready','stale','not_seen','ambiguous','unavailable'] as const).map(value=>availability(value)[0]),[
   'Online','Not responding','Not found','Needs attention','Unavailable',
@@ -88,6 +189,15 @@ test('availability and relative timestamps use plain language',()=>{
  assert.equal(relativeAt('2026-11-16T11:57:00.000Z',Date.parse('2026-11-16T12:00:00.000Z')),'Last heard from 3 min ago');
  assert.equal(relativeAt('2026-11-15T12:00:00.000Z',Date.parse('2026-11-16T12:00:00.000Z')),'Last heard from 1 day ago');
  assert.equal(relativeAt(null,Date.parse('2026-11-16T12:00:00.000Z')),'No observation recorded');
+});
+
+test('read requests abort when their bounded deadline expires',async()=>{
+ const request:ApiRequest=(_path,options)=>new Promise((_resolve,reject)=>{
+  const signal=options?.signal;
+  if(!signal)throw new Error('Expected a request deadline signal.');
+  signal.addEventListener('abort',()=>reject(signal.reason),{once:true});
+ });
+ await assert.rejects(requestRead(request,'/api/test/hung',15),{name:'TimeoutError'});
 });
 
 test('refresh pauses while a drag, focused input, or confirmation is active',()=>{
@@ -469,6 +579,7 @@ test('managed device cards preserve targets, status details, and panel safety st
   demoMode:false,managed:[],rooms:[],observations:[],diagnostics:null,activity:[],commands:{},batch:null,
   serviceError:null,confirmingRemovalId:null,pendingRemovalFocusId:null,removingEnrollmentId:null,
   busy:new Set(),reconciliationRequired:new Set(),tokens:{},simulators:null,
+  lastSuccessfulRefreshAt:null,refreshSections:{managed:{lastSuccessAt:null,error:null},observations:{lastSuccessAt:null,error:null},diagnostics:{lastSuccessAt:null,error:null},simulators:{lastSuccessAt:null,error:null},activity:{lastSuccessAt:null,error:null},rooms:{lastSuccessAt:null,error:null}},
   notify:()=>{},dismissNotification:()=>{},
  };
  const device: ManagedDevice = {
@@ -604,6 +715,7 @@ test('percent-open controls convert to the unchanged percent-closed command cont
 test('command poll failure refreshes position before movement controls unlock', async()=>{
  const id='blind-1';
  const token=Symbol('command');
+ const dismissed:string[]=[];
  const state: CommandTarget={
   commands:{[id]:{status:'connecting',accepted_at:'2026-11-05T22:40:00.000Z'}},
   busy:new Set([id]),
@@ -612,6 +724,7 @@ test('command poll failure refreshes position before movement controls unlock', 
   observations:[{id:'old-observation'}],
   notifications:[],
   notify(item: Notification){this.notifications?.push(item);},
+  dismissNotification(key:string){dismissed.push(key);},
   serviceError:'Could not refresh diagnostics.',
   reconciliationRequired:new Set(),
  };
@@ -647,7 +760,9 @@ test('command poll failure refreshes position before movement controls unlock', 
  assert.match(state.notifications.at(-1).message,/Could not check command status/);
  assert.match(state.notifications.at(-1).message,/latest reported position/);
  assert.equal(state.notifications.at(-1).tone,'warning');
- assert.equal(state.serviceError,'Could not refresh diagnostics.');
+ assert.equal(state.serviceError,null);
+ assert.deepEqual(dismissed,['service-refresh']);
+ assert.ok(state.notifications.some(item=>item.key==='service-restored'));
 });
 
 test('failed managed-position refresh keeps movement locked until a later fresh refresh', async()=>{
@@ -676,7 +791,7 @@ test('failed managed-position refresh keeps movement locked until a later fresh 
  assert.equal(state.reconciliationRequired.has(id),true);
  assert.equal(state.managed[0].position.current_closed_percent,100);
  assert.equal(state.observations[0].id,'new-observation');
- assert.equal(state.serviceError,'Unrelated service error.');
+ assert.equal(state.serviceError,'Could not refresh Somaris: Managed-device request failed.');
  assert.match(state.notifications.at(-1).message,/movement controls remain locked/);
 
  const fullRefresh: ApiRequest=async path=>{
@@ -801,6 +916,38 @@ test('service refresh loads recent activity and activity descriptions stay reada
  assert.equal(activityMessage({kind:'enrollment_removed', subject:'Study blind'}), 'Removed Study blind');
 });
 
+test('partial reads preserve the last authoritative room catalog while applying successful sections',async()=>{
+ const {refreshService}=await import('../app.mjs');
+ const previousRoom={id:'room-old',name:'Old room',blind_count:2};
+ const nextDevices=[
+  {enrollment:{id:'blind-1',room:'New room',room_id:'room-new'},availability:'ready'},
+  {enrollment:{id:'blind-2',room:'New room',room_id:'room-new'},availability:'ready'},
+ ];
+ const target:RefreshTarget&{
+  lastSuccessfulRefreshAt?:string|null;
+  refreshSections?:Record<string,{lastSuccessAt:string|null;error:string|null}>;
+ }={managed:[{enrollment:{id:'blind-old'}}],rooms:[previousRoom],observations:[],activity:[],serviceError:null,lastSuccessfulRefreshAt:null};
+ const request:ApiRequest=async path=>{
+  if(path==='/api/control/v1/devices')return nextDevices;
+  if(path==='/api/v1/devices')return [];
+  if(path==='/api/v1/diagnostics')return {scanner:{adapter_available:true}};
+  if(path==='/api/dev/simulators')return [];
+  if(path==='/api/control/v1/audit-log')throw new Error('Audit read failed');
+  if(path==='/api/control/v1/rooms')throw new Error('Room read failed');
+  throw new Error(`Unexpected request: ${path}`);
+ };
+
+ await refreshService(target,request);
+
+ assert.equal(target.managed?.[0]?.enrollment.id,'blind-1');
+ assert.deepEqual(target.rooms,[previousRoom]);
+ assert.equal(target.serviceError,null);
+ assert.match(target.refreshSections?.activity.error||'',/Audit read failed/);
+ assert.match(target.refreshSections?.rooms.error||'',/Room read failed/);
+ assert.equal(target.refreshSections?.rooms.lastSuccessAt,null);
+ assert.equal(target.lastSuccessfulRefreshAt,null);
+});
+
 test('service refresh errors notify once per outage and announce recovery', async () => {
  const {refreshService} = await import('../app.mjs');
  const notices: Notification[] = [];
@@ -819,6 +966,31 @@ test('service refresh errors notify once per outage and announce recovery', asyn
  assert.equal(notices.length,2);
  assert.equal(notices[1].tone,'success');
  assert.match(notices[1].message,/connection to Somaris is back/i);
+});
+
+test('service refresh replaces the failure notification when the error changes',async()=>{
+ const {refreshService}=await import('../app.mjs');
+ const notices:Notification[]=[];
+ const dismissed:string[]=[];
+ const state:RefreshTarget={notify:item=>notices.push(item),dismissNotification:key=>dismissed.push(key)};
+ let message='First managed-device failure';
+ const request:ApiRequest=async path=>{
+  if(path==='/api/control/v1/devices')throw new Error(message);
+  if(path==='/api/v1/diagnostics')return {scanner:{adapter_available:true}};
+  return [];
+ };
+
+ await refreshService(state,request);
+ message='Second managed-device failure';
+ await refreshService(state,request);
+
+ assert.equal(state.serviceError,'Could not refresh Somaris: Second managed-device failure');
+ assert.deepEqual(dismissed,['service-refresh']);
+ assert.deepEqual(notices.map(item=>item.message),[
+  'Could not refresh Somaris: First managed-device failure',
+  'Could not refresh Somaris: Second managed-device failure',
+ ]);
+ assert.deepEqual(notices.map(item=>item.key),['service-refresh','service-refresh']);
 });
 
 test('enrollment errors notify in context and successful enrollment reports completion', async () => {

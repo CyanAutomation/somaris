@@ -1,4 +1,4 @@
-const CACHE_NAME = 'somaris-shell-v17';
+const CACHE_NAME = 'somaris-shell-v18';
 // precache-manifest for the versioned, same-origin static app shell.
 const PRECACHE = [
   '/',
@@ -44,9 +44,15 @@ self.addEventListener('install', event => {
 });
 
 self.addEventListener('activate', event => {
-  event.waitUntil(caches.keys().then(keys => Promise.all(
-    keys.filter(key => key.startsWith('somaris-shell-') && key !== CACHE_NAME).map(key => caches.delete(key)),
-  )).then(() => self.clients.claim()));
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    const oldShells = keys.filter(key => key.startsWith('somaris-shell-') && key !== CACHE_NAME);
+    await Promise.all(oldShells.map(key => caches.delete(key)));
+    await self.clients.claim();
+    if (!oldShells.length) return;
+    const clients = await self.clients.matchAll({type:'window', includeUncontrolled:true});
+    for (const client of clients) client.postMessage({type:'SHELL_UPDATED', cacheName:CACHE_NAME});
+  })());
 });
 
 self.addEventListener('message', event => {
@@ -63,14 +69,6 @@ self.addEventListener('fetch', event => {
 
   event.respondWith(caches.open(CACHE_NAME).then(async cache => {
     const cached = await cache.match(request, {ignoreSearch:true});
-    const update = fetch(request).then(response => {
-      if (response.ok && !url.pathname.startsWith('/api/')) cache.put(request, response.clone());
-      return response;
-    });
-    if (cached) {
-      event.waitUntil(update.catch(() => undefined));
-      return cached;
-    }
-    return update;
+    return cached || fetch(request);
   }));
 });

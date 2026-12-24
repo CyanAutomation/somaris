@@ -225,6 +225,15 @@ export interface Diagnostics {
   history_enabled?: boolean;
 }
 
+export type RefreshSectionName = 'managed'|'observations'|'diagnostics'|'simulators'|'activity'|'rooms';
+
+export interface RefreshSectionStatus {
+  lastSuccessAt: string|null;
+  error: string|null;
+}
+
+export type RefreshSections = Record<RefreshSectionName,RefreshSectionStatus>;
+
 export interface SettingValue<T> {
   value: T;
   default: T;
@@ -331,6 +340,8 @@ export interface DashboardData {
   reconciliationRequired: Set<string>;
   tokens: Record<string, symbol>;
   simulators: Simulator[] | null;
+  lastSuccessfulRefreshAt: string|null;
+  refreshSections: RefreshSections;
   notifications?: Notification[];
 }
 
