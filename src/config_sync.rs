@@ -494,9 +494,10 @@ fn merge_value(
     let Some(incoming) = incoming else {
         if local != base {
             collect_local_changes(base, local, path, local_changes);
-            return local.cloned();
         }
-        return None;
+        // Portable imports do not delete settings or rooms when they are
+        // omitted. Keep the current value and report drift when it changed.
+        return local.cloned();
     };
     if local == Some(incoming) {
         return local.cloned();
@@ -955,13 +956,19 @@ mod tests {
     }
 
     #[test]
-    fn upstream_deletions_apply_when_local_matches_baseline_and_keep_local_edits() {
-        let base = json!({"settings":{"log_level":"info","history_retention":30},"rooms":{}});
-        let local = json!({"settings":{"log_level":"info","history_retention":45},"rooms":{}});
+    fn omitted_upstream_fields_and_rooms_preserve_local_values() {
+        let base = json!({
+            "settings":{"log_level":"info","history_retention":30},
+            "rooms":{"room-one":{"id":"room-one","name":"Office"}}
+        });
+        let local = json!({
+            "settings":{"log_level":"info","history_retention":45},
+            "rooms":{"room-one":{"id":"room-one","name":"Study"}}
+        });
         let incoming = json!({"settings":{"history_retention":30},"rooms":{}});
 
         let result = analyze_managed_projection(&base, &base, &incoming);
-        assert_eq!(result.merged, incoming);
+        assert_eq!(result.merged, base);
         assert!(result.local_changes.is_empty());
         assert!(result.conflicts.is_empty());
 
@@ -971,8 +978,12 @@ mod tests {
             45
         );
         assert_eq!(
+            locally_edited_result.merged["rooms"]["room-one"]["name"],
+            "Study"
+        );
+        assert_eq!(
             locally_edited_result.local_changes,
-            vec!["settings.history_retention"]
+            vec!["rooms.room-one.name", "settings.history_retention"]
         );
         assert!(locally_edited_result.conflicts.is_empty());
     }
