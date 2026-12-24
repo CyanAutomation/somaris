@@ -14,6 +14,7 @@ use std::{
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
+use self::config_sync_service::ConfigSyncRuntime;
 use self::portable_import_service::{PortableImportError, PortableImportService};
 use crate::{
     auth::{AdminAuth, AuthFailure},
@@ -60,6 +61,7 @@ use tower_http::{
 use url::Url;
 use uuid::Uuid;
 
+mod config_sync_service;
 mod portable_import_service;
 
 const OPENAPI_JSON: &str = include_str!("../openapi.json");
@@ -231,6 +233,7 @@ pub struct AppState {
     allowed_origins: Arc<std::sync::RwLock<Vec<HeaderValue>>>,
     settings_document: Arc<RwLock<SettingsDocument>>,
     configuration_write_lock: Arc<Mutex<()>>,
+    configuration_revision: Arc<AtomicU64>,
     settings_environment: Arc<HashMap<String, String>>,
     settings_path: Option<PathBuf>,
     admin_auth: Arc<Mutex<AdminAuth>>,
@@ -244,6 +247,7 @@ pub struct AppState {
     history_persisted_count: Arc<AtomicUsize>,
     history_api_enabled: Arc<AtomicBool>,
     data_path: Option<PathBuf>,
+    config_sync: ConfigSyncRuntime,
     state_changes: StateChangePublisher,
     demo_mode: bool,
     demo_sessions: Option<Arc<Mutex<DemoSessionStore>>>,
@@ -959,6 +963,11 @@ impl AppState {
         let (pending_adapter_commands, _) = watch::channel(0_usize);
         let (scan_window_generation, _) = watch::channel(0_u64);
         let (background_cancel, _) = watch::channel(false);
+        let config_sync = ConfigSyncRuntime::new(
+            data_path
+                .as_ref()
+                .map(|path| path.with_file_name("config-sync.json")),
+        );
         Self {
             inner: Arc::new(Mutex::new(inner)),
             device_locks: Arc::new(Mutex::new(HashMap::new())),
@@ -978,6 +987,7 @@ impl AppState {
             allowed_origins: Arc::new(std::sync::RwLock::new(Vec::new())),
             settings_document: Arc::new(RwLock::new(SettingsDocument::default())),
             configuration_write_lock: Arc::new(Mutex::new(())),
+            configuration_revision: Arc::new(AtomicU64::new(0)),
             settings_environment: Arc::new(HashMap::new()),
             settings_path,
             admin_auth: Arc::new(Mutex::new(AdminAuth::memory())),
@@ -991,6 +1001,7 @@ impl AppState {
             history_persisted_count: Arc::new(AtomicUsize::new(history_persisted_count)),
             history_api_enabled: Arc::new(AtomicBool::new(history_api_enabled)),
             data_path,
+            config_sync,
             state_changes: StateChangePublisher::default(),
             demo_mode: false,
             demo_sessions: None,
@@ -1544,6 +1555,7 @@ impl AppState {
                 }
             }
         });
+        self.config_sync.start_worker(self.clone());
         if self.ble_enabled {
             let scanner_state = self.clone();
             tokio::spawn(async move { scanner_state.scanner_supervisor().await });
@@ -2288,6 +2300,20 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/control/v1/service/restart",
             post(restart_service).options(preflight),
+        )
+        .route(
+            "/api/control/v1/config-sync",
+            get(config_sync_service::get_status)
+                .put(config_sync_service::update_policy)
+                .options(preflight),
+        )
+        .route(
+            "/api/control/v1/config-sync/preview",
+            post(config_sync_service::preview).options(preflight),
+        )
+        .route(
+            "/api/control/v1/config-sync/check",
+            post(config_sync_service::check_now).options(preflight),
         )
     };
     app.with_state(state)
@@ -5400,6 +5426,7 @@ async fn create_room(
         Ok(value) => value,
         Err(response) => return *response,
     };
+    let _configuration_guard = state.configuration_write_lock.lock().await;
     let mut inner = state.inner.lock().await;
     let room = match inner.rooms.create(&request.name) {
         Ok(room) => room,
@@ -5428,6 +5455,8 @@ async fn create_room(
         None,
         None,
     );
+    state.configuration_revision.fetch_add(1, Ordering::AcqRel);
+    state.config_sync.notify_configuration_changed();
     if state.persist(&inner).await.is_err() {
         return error_response(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -5466,7 +5495,9 @@ async fn update_device_room(
             );
         }
     };
+    let _configuration_guard = state.configuration_write_lock.lock().await;
     let mut inner = state.inner.lock().await;
+    let room_count_before = inner.rooms.list().len();
     let Some(current) = inner.enrollments.get(&id).cloned() else {
         return error_response(
             StatusCode::NOT_FOUND,
@@ -5506,12 +5537,17 @@ async fn update_device_room(
         .map(|room| strip_room_prefix(&current.label, &room.name))
         .unwrap_or_else(|| current.label.clone());
     let changed = current.room_id != room_id || current.label != label;
+    let rooms_changed = inner.rooms.list().len() != room_count_before;
     let Some(enrollment) = inner.enrollments.get_mut(&id) else {
         unreachable!("enrollment was checked while holding the state lock");
     };
     enrollment.room_id = room_id;
     enrollment.label = label;
     let enrollment = enrollment.clone();
+    if rooms_changed {
+        state.configuration_revision.fetch_add(1, Ordering::AcqRel);
+        state.config_sync.notify_configuration_changed();
+    }
     if changed {
         let detail = match room_name {
             Some(room) => format!("Room: {room}"),
@@ -5547,6 +5583,7 @@ async fn rename_room(
         Ok(value) => value,
         Err(response) => return *response,
     };
+    let _configuration_guard = state.configuration_write_lock.lock().await;
     let mut inner = state.inner.lock().await;
     let Some(room) = room_by_identifier(&inner.rooms, &identifier).cloned() else {
         return error_response(
@@ -5611,6 +5648,8 @@ async fn rename_room(
             renamed.name
         )),
     );
+    state.configuration_revision.fetch_add(1, Ordering::AcqRel);
+    state.config_sync.notify_configuration_changed();
     if state.persist(&inner).await.is_err() {
         return error_response(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -5636,6 +5675,7 @@ async fn remove_room(
     RequestState(state): RequestState,
     RoutePath(identifier): RoutePath<String>,
 ) -> Response {
+    let _configuration_guard = state.configuration_write_lock.lock().await;
     let mut inner = state.inner.lock().await;
     let Some(room) = room_by_identifier(&inner.rooms, &identifier).cloned() else {
         return error_response(
@@ -5671,6 +5711,8 @@ async fn remove_room(
         None,
         Some(format!("Unassigned {unassigned_count} blinds")),
     );
+    state.configuration_revision.fetch_add(1, Ordering::AcqRel);
+    state.config_sync.notify_configuration_changed();
     if state.persist(&inner).await.is_err() {
         return error_response(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -7619,6 +7661,8 @@ async fn mutate_settings(
         .map(|key| (*key).to_owned())
         .collect::<Vec<_>>();
     if !changed_keys.is_empty() {
+        state.configuration_revision.fetch_add(1, Ordering::AcqRel);
+        state.config_sync.notify_configuration_changed();
         let mut inner = state.inner.lock().await;
         record_activity(
             &mut inner,

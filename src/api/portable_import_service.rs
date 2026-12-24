@@ -1,4 +1,4 @@
-use std::{collections::HashSet, io, path::PathBuf};
+use std::{collections::HashSet, io, path::PathBuf, sync::atomic::Ordering};
 
 use axum::http::HeaderValue;
 use serde::Serialize;
@@ -122,6 +122,45 @@ impl<'a> PortableImportService<'a> {
         config: &PortableConfig,
         if_match: &HeaderValue,
     ) -> Result<(PortableConfigPreview, HeaderValue), PortableImportError> {
+        self.import_if(config, if_match, || true).await
+    }
+
+    pub(super) async fn import_if<F>(
+        &self,
+        config: &PortableConfig,
+        if_match: &HeaderValue,
+        can_commit: F,
+    ) -> Result<(PortableConfigPreview, HeaderValue), PortableImportError>
+    where
+        F: Fn() -> bool,
+    {
+        self.import_if_internal(config, if_match, can_commit, false)
+            .await
+    }
+
+    pub(super) async fn import_if_serialized<F>(
+        &self,
+        config: &PortableConfig,
+        if_match: &HeaderValue,
+        can_commit: F,
+    ) -> Result<(PortableConfigPreview, HeaderValue), PortableImportError>
+    where
+        F: Fn() -> bool,
+    {
+        self.import_if_internal(config, if_match, can_commit, true)
+            .await
+    }
+
+    async fn import_if_internal<F>(
+        &self,
+        config: &PortableConfig,
+        if_match: &HeaderValue,
+        can_commit: F,
+        serialize_noop: bool,
+    ) -> Result<(PortableConfigPreview, HeaderValue), PortableImportError>
+    where
+        F: Fn() -> bool,
+    {
         let prepared = {
             let document = self.state.settings_document.read().await;
             let inner = self.state.inner.lock().await;
@@ -136,16 +175,25 @@ impl<'a> PortableImportService<'a> {
             }
             self.prepare(config, &document, &inner.rooms)?
         };
-        self.commit_prepared(config, if_match, prepared).await
+        self.commit_prepared(config, if_match, prepared, &can_commit, serialize_noop)
+            .await
     }
 
-    async fn commit_prepared(
+    async fn commit_prepared<F>(
         &self,
         config: &PortableConfig,
         if_match: &HeaderValue,
-        prepared: PreparedPortableImport,
-    ) -> Result<(PortableConfigPreview, HeaderValue), PortableImportError> {
-        if !has_service_changes(&prepared.preview) {
+        _prepared: PreparedPortableImport,
+        can_commit: &F,
+        serialize_noop: bool,
+    ) -> Result<(PortableConfigPreview, HeaderValue), PortableImportError>
+    where
+        F: Fn() -> bool,
+    {
+        if !serialize_noop && !has_service_changes(&_prepared.preview) {
+            if !can_commit() {
+                return Err(PortableImportError::Stale);
+            }
             let document = self.state.settings_document.read().await;
             let inner = self.state.inner.lock().await;
             let current_config = PortableConfig::from_saved(
@@ -173,6 +221,9 @@ impl<'a> PortableImportService<'a> {
             .clone()
             .lock_owned()
             .await;
+        if !can_commit() {
+            return Err(PortableImportError::Stale);
+        }
         let document = self.state.settings_document.clone().write_owned().await;
         let inner = self.state.inner.clone().lock_owned().await;
         let current_config = PortableConfig::from_saved(
@@ -468,6 +519,8 @@ async fn commit_portable_import_transaction(
     drop(document);
     state.state_changes.publish();
     apply_runtime_settings(&state, &settings).await;
+    state.configuration_revision.fetch_add(1, Ordering::AcqRel);
+    state.config_sync.notify_configuration_changed();
     if let Err(error) = tokio::task::spawn_blocking(move || cleanup.cleanup()).await {
         tracing::warn!(%error, "Could not clean up committed portable configuration staging files");
     }
@@ -523,7 +576,7 @@ mod tests {
         state.settings_document.write().await.allowed_origins = Some(allowed_origins.clone());
 
         let (preview, _) = service
-            .commit_prepared(&config, &etag, prepared)
+            .commit_prepared(&config, &etag, prepared, &|| true, false)
             .await
             .unwrap();
         assert_eq!(preview.setting_changes[0].imported, json!(41));

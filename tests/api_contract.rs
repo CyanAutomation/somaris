@@ -1638,6 +1638,9 @@ async fn documented_routes_are_registered_and_openapi_paths_are_complete() {
         ("/api/control/v1/config/capabilities", &["get", "options"]),
         ("/api/control/v1/config/preview", &["post", "options"]),
         ("/api/control/v1/config/import", &["post", "options"]),
+        ("/api/control/v1/config-sync", &["get", "put", "options"]),
+        ("/api/control/v1/config-sync/preview", &["post", "options"]),
+        ("/api/control/v1/config-sync/check", &["post", "options"]),
         (
             "/api/control/v1/rooms/{name}",
             &["patch", "delete", "options"],
@@ -2061,11 +2064,13 @@ async fn documented_routes_are_registered_and_openapi_paths_are_complete() {
                 .and_then(|value| value.to_str().ok())
                 .unwrap_or_default();
             if status == StatusCode::NOT_FOUND {
+                let normal_mode_only = uri.starts_with("/api/control/v1/config-sync");
                 assert!(
-                    content_type.contains("application/json")
-                        && body
-                            .as_ref()
-                            .is_some_and(|body| body["error"]["code"].is_string()),
+                    normal_mode_only
+                        || (content_type.contains("application/json")
+                            && body
+                                .as_ref()
+                                .is_some_and(|body| body["error"]["code"].is_string())),
                     "documented route did not resolve: {method_name} {uri}"
                 );
             }
@@ -2113,6 +2118,26 @@ async fn documented_routes_are_registered_and_openapi_paths_are_complete() {
         assert_eq!(
             documented_methods, expected_methods,
             "method drift on {path}"
+        );
+    }
+
+    let normal_app = router(AppState::new());
+    for (method, path) in [
+        (Method::GET, "/api/control/v1/config-sync"),
+        (Method::PUT, "/api/control/v1/config-sync"),
+        (Method::POST, "/api/control/v1/config-sync/preview"),
+        (Method::POST, "/api/control/v1/config-sync/check"),
+    ] {
+        let (status, _, _) = request(&normal_app, method, path, &[], None).await;
+        assert_ne!(
+            status,
+            StatusCode::NOT_FOUND,
+            "normal route missing: {path}"
+        );
+        assert_ne!(
+            status,
+            StatusCode::METHOD_NOT_ALLOWED,
+            "method missing: {path}"
         );
     }
 
