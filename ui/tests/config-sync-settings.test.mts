@@ -84,3 +84,26 @@ test('status polling keeps an edited source and write scope while refreshing ser
  assert.equal(session.snapshot.status?.enabled,true);
  assert.equal(session.snapshot.preview,null);
 });
+
+test('preview fails closed when status reconciliation is superseded by a failed refresh',async()=>{
+ const session=new ConfigSyncManagementSession();
+ await session.refreshStatus(transport());
+ session.setDraft(preview.source_url,{settings:['log_level'],room_configuration:false});
+ let markRefreshStarted!:()=>void;
+ let rejectStatusRead!:(error:Error)=>void;
+ const refreshStarted=new Promise<void>(resolve=>{markRefreshStarted=resolve;});
+ const pendingStatus=new Promise<{data:ConfigSyncStatus;etag:string|null}>((_,reject)=>{rejectStatusRead=reject;});
+ const api=transport({
+  preview:async()=>({data:{...preview,management_revision:1}}),
+  readStatus:()=>{markRefreshStarted();return pendingStatus;},
+ });
+ const pendingPreview=session.preview(api);
+ await refreshStarted;
+ await session.refreshStatus(transport({readStatus:async()=>({data:{...status,management_revision:1},etag:'"config-sync-1"'})}));
+ rejectStatusRead(new Error('temporary status failure'));
+
+ assert.equal(await pendingPreview,'failed');
+ assert.equal(session.snapshot.preview,null);
+ assert.equal(session.snapshot.canEnable,false);
+ assert.match(session.snapshot.error||'',/status could not be verified/i);
+});

@@ -3172,6 +3172,15 @@ function handleConfigSyncFormSubmit(event) {
     readConfigSyncDraft(form);
     void previewConfigSync();
 }
+function handleConfigSyncInputChange(target) {
+    const configSyncInput = closestHtmlElement(target, '[data-config-sync-source], [data-config-sync-setting], [data-config-sync-rooms]');
+    const configSyncForm = configSyncInput?.closest('[data-config-sync-preview]');
+    if (!configSyncForm)
+        return false;
+    readConfigSyncDraft(configSyncForm);
+    render();
+    return true;
+}
 async function loadConfigSyncStatus(force = false) {
     if (state.demoMode || adminAuth?.authenticated !== true)
         return;
@@ -3180,7 +3189,7 @@ async function loadConfigSyncStatus(force = false) {
     if (configSyncStatusLoaded && !force)
         return;
     let load;
-    load = configSyncManagement.refreshStatus(configSyncTransport).finally(() => {
+    load = configSyncManagement.refreshStatus(configSyncTransport).then(() => undefined).finally(() => {
         if (configSyncStatusLoad === load)
             configSyncStatusLoad = null;
         configSyncStatusLoaded = true;
@@ -3940,14 +3949,6 @@ if (app) {
             }
             previewPosition(id, Number(range.value));
         });
-        actionRoot.addEventListener('change', (event) => {
-            const configSyncInput = closestHtmlElement(event.target, '[data-config-sync-source], [data-config-sync-setting], [data-config-sync-rooms]');
-            const configSyncForm = configSyncInput?.closest('[data-config-sync-preview]');
-            if (configSyncForm) {
-                readConfigSyncDraft(configSyncForm);
-                render();
-            }
-        });
         const changeHandlers = [
             target => handlePortableConfigSourceChange(target),
             handleChangedSimulator,
@@ -3957,6 +3958,7 @@ if (app) {
             target => handleChangedAppearance(target, applyDisplayMode),
             handleChangedRoomChoice,
             handleChangedPosition,
+            handleConfigSyncInputChange,
         ];
         actionRoot.addEventListener('change', (event) => {
             for (const handle of changeHandlers)

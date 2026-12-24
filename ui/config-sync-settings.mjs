@@ -84,7 +84,7 @@ export class ConfigSyncManagementSession {
         try {
             const response = await transport.readStatus();
             if (generation !== this.#statusGeneration)
-                return;
+                return false;
             this.#status = response.data;
             this.#etag = response.etag;
             if (this.#generation === 0 && !this.#sourceUrl && response.data.source_url) {
@@ -96,10 +96,12 @@ export class ConfigSyncManagementSession {
                 this.#previewGeneration = null;
                 this.#error = 'Sync settings changed. Preview this source again before enabling.';
             }
+            return true;
         }
         catch (error) {
             if (generation === this.#statusGeneration)
                 this.#error = `Sync status could not be loaded: ${errorText(error)}`;
+            return false;
         }
     }
     async preview(transport) {
@@ -129,11 +131,17 @@ export class ConfigSyncManagementSession {
             this.#preview = response.data;
             this.#previewGeneration = generation;
             if (this.#status && response.data.management_revision !== this.#status.management_revision) {
-                await this.refreshStatus(transport);
-                if (generation !== this.#generation || response.data.management_revision !== this.#status?.management_revision) {
+                const statusRefreshed = await this.refreshStatus(transport);
+                if (generation !== this.#generation) {
                     this.#preview = null;
                     this.#previewGeneration = null;
-                    this.#error = 'Sync settings changed while the preview was loading. Preview this source again.';
+                    return 'stale';
+                }
+                if (!statusRefreshed || response.data.management_revision !== this.#status?.management_revision) {
+                    this.#preview = null;
+                    this.#previewGeneration = null;
+                    if (!this.#error)
+                        this.#error = 'Sync status could not be verified. Preview this source again.';
                     return 'failed';
                 }
             }

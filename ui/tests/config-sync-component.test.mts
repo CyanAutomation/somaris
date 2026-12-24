@@ -56,3 +56,23 @@ test('server preview shows its digests, proposed changes, and unresolved conflic
  assert.match(conflictSection.querySelector('.config-sync-preview')?.textContent||'',/Resolve local conflicts before enabling automatic sync/);
  assert.equal(conflictSection.querySelector('[data-action="config-sync-enable"]'),null);
 });
+
+test('untrusted status and preview values remain escaped in rendered markup',()=>{
+ const hostileStatus={...status,status:'disabled" data-pwned="yes' as ConfigSyncStatus['status']};
+ const statusSection=markup(snapshot({status:hostileStatus}));
+ const statusNode=statusSection.querySelector('[data-config-sync-status]');
+ assert.ok(statusNode);
+ assert.equal(statusNode.getAttribute('data-pwned'),null);
+
+ const hostilePreview={
+  ...preview,
+  source_schema_version:'2"><img src=x onerror=alert(1)>' as unknown as number,
+  settings_revision:'4"><img src=x onerror=alert(1)>' as unknown as number,
+  rooms_presentation_changed:[{
+   id:'room-1',name:'Living room',changes:[{key:'color"><img src=x onerror=alert(1)>',current:'black',imported:'rose'}],
+  }],
+ } as ConfigSyncPreview;
+ const previewSection=markup(snapshot({preview:hostilePreview,previewReady:true}));
+ assert.equal(previewSection.querySelector('.config-sync-preview img'),null);
+ assert.equal(previewSection.querySelector('.config-sync-preview [onerror]'),null);
+});

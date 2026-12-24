@@ -2958,12 +2958,21 @@ function handleConfigSyncFormSubmit(event:SubmitEvent):void {
  void previewConfigSync();
 }
 
+function handleConfigSyncInputChange(target:EventTarget|null):boolean {
+ const configSyncInput=closestHtmlElement(target,'[data-config-sync-source], [data-config-sync-setting], [data-config-sync-rooms]');
+ const configSyncForm=configSyncInput?.closest<HTMLFormElement>('[data-config-sync-preview]');
+ if(!configSyncForm)return false;
+ readConfigSyncDraft(configSyncForm);
+ render();
+ return true;
+}
+
 async function loadConfigSyncStatus(force=false):Promise<void> {
  if(state.demoMode||adminAuth?.authenticated!==true)return;
  if(configSyncStatusLoad)return configSyncStatusLoad;
  if(configSyncStatusLoaded&&!force)return;
  let load!:Promise<void>;
- load=configSyncManagement.refreshStatus(configSyncTransport).finally(()=>{
+ load=configSyncManagement.refreshStatus(configSyncTransport).then(()=>undefined).finally(()=>{
   if(configSyncStatusLoad===load)configSyncStatusLoad=null;
   configSyncStatusLoaded=true;
   if(page()==='settings/backup')render();
@@ -3548,11 +3557,6 @@ if(app){
   if(!positionInteraction){const device=state.managed.find(item=>item.enrollment.id===id);const closed=device?.position?.target_closed_percent??device?.position?.current_closed_percent;beginPositionInteraction(id,typeof closed==='number'?openPercentFromClosedPercent(closed):Number(range.value));}
   previewPosition(id,Number(range.value));
  });
- actionRoot.addEventListener('change',(event:Event)=>{
-  const configSyncInput=closestHtmlElement(event.target,'[data-config-sync-source], [data-config-sync-setting], [data-config-sync-rooms]');
-  const configSyncForm=configSyncInput?.closest<HTMLFormElement>('[data-config-sync-preview]');
-  if(configSyncForm){readConfigSyncDraft(configSyncForm);render();}
- });
  const changeHandlers:DelegatedChangeHandler[]=[
   target=>handlePortableConfigSourceChange(target),
   handleChangedSimulator,
@@ -3562,6 +3566,7 @@ if(app){
   target=>handleChangedAppearance(target,applyDisplayMode),
   handleChangedRoomChoice,
   handleChangedPosition,
+  handleConfigSyncInputChange,
  ];
  actionRoot.addEventListener('change',(event:Event)=>{
   for(const handle of changeHandlers)if(handle(event.target))return;
