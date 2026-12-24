@@ -1,8 +1,9 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
 import {parseHTML} from 'linkedom';
-import {activityMessage, availability, batchEligibleCount, buildCommandRequestBody, closedPercentFromOpenPercent, commandAwareMovementStatus, commandMessage, displayPreferenceFrom, escapeHtml, gattReadinessLabel, gattTransportEvidenceLabel, handleCommandPollFailure, isThemePreference, motionFeedbackLabel, nextDisplayPreference, observationFor, openPercentFromClosedPercent, pageRouteFromHash, positionCommandMessage, refreshCommandTelemetry, refreshService, relativeAt, renderDashboardRoomHeading, requestRead, resetDemo, resolveDisplayMode, shouldPauseRefresh, updateFieldError, validateDisplayName, validateNewRoomName} from '../app.mjs';
+import {activityMessage, availability, batchEligibleCount, buildCommandRequestBody, closedPercentFromOpenPercent, commandAwareMovementStatus, commandMessage, displayPreferenceFrom, escapeHtml, gattReadinessLabel, gattTransportEvidenceLabel, handleCommandPollFailure, isThemePreference, motionFeedbackLabel, nextDisplayPreference, observationFor, openPercentFromClosedPercent, pageRouteFromHash, positionCommandMessage, refreshCommandTelemetry, refreshService, relativeAt, renderDashboardRoomHeading, requestRead, resetDemo, resolveDisplayMode, serviceWorkerUpdateIsSafe, shouldPauseRefresh, updateFieldError, validateDisplayName, validateNewRoomName} from '../app.mjs';
 import type {ActivityEntry, ApiError, ApiRequest, BatchState, CommandRecord, DashboardState, ManagedDevice, Notification, RefreshTarget} from '../types.mjs';
 
 type CommandTarget = RefreshTarget & {
@@ -69,9 +70,56 @@ test('service worker reloads only after a user-requested waiting worker activati
  assert.equal(reloads,1);
 });
 
+test('service worker activation waits for safe work and lets each client defer its reload',async()=>{
+ const {createServiceWorkerUpdateHandler}=await import('../app.mjs') as unknown as {
+  createServiceWorkerUpdateHandler:(reload:()=>void,isSafeToReload:()=>boolean)=>{
+   requestActivation:(worker:Pick<ServiceWorker,'postMessage'>|null|undefined)=>void;
+   onControllerChange:()=>void;
+   onUpdateActivated:()=>void;
+   onSafeStateChange:()=>void;
+  };
+ };
+ let safe=true;
+ let reloads=0;
+ const first=createServiceWorkerUpdateHandler(()=>{reloads++;},()=>safe);
+ const messages:unknown[]=[];
+ const worker={postMessage:(message:unknown)=>messages.push(message)} as unknown as Pick<ServiceWorker,'postMessage'>;
+ safe=false;
+ first.requestActivation(worker);
+ assert.deepEqual(messages,[]);
+ first.onUpdateActivated();
+ assert.equal(reloads,0);
+ safe=true;
+ first.onSafeStateChange();
+ assert.deepEqual(messages,[{type:'SKIP_WAITING'}]);
+ first.onControllerChange();
+ assert.equal(reloads,1);
+
+ let secondTabSafe=false;
+ let secondReloads=0;
+ const second=createServiceWorkerUpdateHandler(()=>{secondReloads++;},()=>secondTabSafe);
+ second.onUpdateActivated();
+ assert.equal(secondReloads,0);
+ secondTabSafe=true;
+ second.onSafeStateChange();
+ assert.equal(secondReloads,1);
+});
+
+test('service worker safety blocks unsaved input and each active operation',()=>{
+ const safe={pendingApiOperations:0,serverSettingsLoadPending:false,busyCommandCount:0,batchLocked:false,serviceSettingsSaving:false,serviceSettingsDirty:false,portableConfigImporting:false,portableConfigPreviewPending:false,portableConfigPreviewReady:false,portableConfigFileSelected:false,positionInteraction:false,focusedEditable:false};
+ assert.equal(serviceWorkerUpdateIsSafe(safe),true);
+ for(const key of Object.keys(safe) as (keyof typeof safe)[]){
+  if(typeof safe[key]==='boolean')assert.equal(serviceWorkerUpdateIsSafe({...safe,[key]:true}),false,`${key} must defer reload`);
+  else assert.equal(serviceWorkerUpdateIsSafe({...safe,[key]:1}),false,`${key} must defer reload`);
+ }
+});
+
 test('static app changes advance the offline shell cache version',()=>{
  const worker=readFileSync(new URL('../sw.js',import.meta.url),'utf8');
- assert.match(worker,/const CACHE_NAME = 'somaris-shell-v16'/);
+ assert.match(worker,/const CACHE_NAME = 'somaris-shell-v17'/);
+ assert.match(worker,/cache\.addAll\(PRECACHE\)/);
+ assert.match(worker,/url\.pathname\.startsWith\('\/api\/'\)\) return/);
+ assert.doesNotMatch(worker,/const update = fetch\(request\)/);
  assert.match(worker,/\/ui\/primitives\.mjs/);
  assert.match(worker,/\/ui\/blind-control\.mjs/);
  assert.match(worker,/\/ui\/render-state\.mjs/);
@@ -79,6 +127,59 @@ test('static app changes advance the offline shell cache version',()=>{
  assert.match(worker,/\/ui\/portable-config-import\.mjs/);
  assert.match(worker,/\/ui\/remembered-config-url\.mjs/);
  assert.match(worker,/\/ui\/lan-enrollment\.mjs/);
+});
+
+test('service worker stages one complete shell before deleting old caches and tells every tab',async()=>{
+ type WorkerEvent=(event:{waitUntil?:(promise:Promise<unknown>)=>void;request?:{method:string;url:string};respondWith?:(promise:Promise<unknown>)=>void})=>void;
+ const handlers=new Map<string,WorkerEvent>();
+ const shellCaches=new Map<string,Set<string>>([['somaris-shell-v16',new Set(['/ui/app.mjs'])],['other-cache',new Set(['/keep'])]]);
+ const deleted:string[]=[];
+ const messages:unknown[]=[];
+ let cachedName='';
+ let networkReads=0;
+ const cacheApi={
+  async open(name:string){
+   cachedName=name;
+   if(!shellCaches.has(name))shellCaches.set(name,new Set());
+   const paths=shellCaches.get(name)!;
+   return {
+    async addAll(items:string[]){for(const path of items)paths.add(path);},
+    async match(request:{url:string}){const path=new URL(request.url).pathname;return paths.has(path)?`cached:${name}:${path}`:undefined;},
+   };
+  },
+  async keys(){return [...shellCaches.keys()];},
+  async delete(name:string){deleted.push(name);return shellCaches.delete(name);},
+ };
+ const self={
+  location:{origin:'https://somaris.test'},
+  clients:{claim:async()=>{},matchAll:async()=>[{postMessage:(message:unknown)=>messages.push(message)}]},
+  addEventListener:(type:string,listener:WorkerEvent)=>handlers.set(type,listener),
+  skipWaiting:async()=>{},
+ };
+ runInNewContext(readFileSync(new URL('../sw.js',import.meta.url),'utf8'),{self,caches:cacheApi,fetch:async()=>{networkReads++;return 'network';},URL});
+ let install:Promise<unknown>|undefined;
+ handlers.get('install')?.({waitUntil:promise=>{install=promise;}});
+ assert.ok(install);
+ await install;
+ assert.equal(cachedName,'somaris-shell-v17');
+ assert.ok(shellCaches.get('somaris-shell-v17')?.has('/ui/app.mjs'));
+ assert.ok(shellCaches.get('somaris-shell-v17')?.has('/ui/style.css'));
+ assert.deepEqual(deleted,[],'the active shell stays cached until the complete new cache is installed');
+
+ let activation:Promise<unknown>|undefined;
+ handlers.get('activate')?.({waitUntil:promise=>{activation=promise;}});
+ assert.ok(activation);
+ await activation;
+ assert.deepEqual(deleted,['somaris-shell-v16']);
+ assert.deepEqual(JSON.parse(JSON.stringify(messages)),[{type:'SHELL_UPDATED',cacheName:'somaris-shell-v17'}]);
+
+ let cachedResponse:Promise<unknown>|undefined;
+ handlers.get('fetch')?.({request:{method:'GET',url:'https://somaris.test/ui/app.mjs'},respondWith:promise=>{cachedResponse=promise;}});
+ assert.equal(await cachedResponse,'cached:somaris-shell-v17:/ui/app.mjs');
+ let apiWasIntercepted=false;
+ handlers.get('fetch')?.({request:{method:'GET',url:'https://somaris.test/api/v1/devices'},respondWith:()=>{apiWasIntercepted=true;}});
+ assert.equal(apiWasIntercepted,false);
+ assert.equal(networkReads,0);
 });
 
 test('availability and relative timestamps use plain language',()=>{

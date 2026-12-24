@@ -1,4 +1,4 @@
-import { escapeHtml, renderBlindActions, renderBlindCard, renderBlindStatus, movementStatusFromPositions, renderIcon, renderButton, renderIconButton, renderLinkButton, renderDismissButton, renderDemoBanner, renderRoomGroup, renderRoomSections, renderRoomCollection, renderRoomPicker, roomFromChoice, renderServiceSummary, renderIconLinkButton, renderDestructiveButton, renderConfirmationPanel, renderDeviceList, renderChoiceField, renderTopbarActions, renderAvailabilitySummary, renderRefreshStatus, DISPLAY_MODE_OPTIONS, renderHomeSupportingSections, syncLanComponentField, renderBatchControls, renderRoomBatchControls, renderPanelNotice, renderInfoGrid, renderBatteryReading, renderRelativeTime, relativeTimeLabel, renderActivitySection, renderBackButton, renderMotorSpeedControl, renderCalibrationControls, renderEmptyState, renderHomeContent, renderEnrollmentConfirmation, renderPageHeader, renderDisclosure, renderMobileTabs, renderSnackbar, renderSnackbarRegion, } from './components.mjs';
+import { escapeHtml, renderBlindActions, renderBlindCard, renderBlindStatus, movementStatusFromPositions, renderIcon, renderButton, renderIconButton, renderLinkButton, renderDismissButton, renderDemoBanner, renderRoomGroup, renderRoomSections, renderRoomCollection, renderRoomPicker, roomFromChoice, renderServiceSummary, renderIconLinkButton, renderDestructiveButton, renderConfirmationPanel, renderDeviceList, renderChoiceField, renderTopbarActions, renderAvailabilitySummary, renderRefreshStatus, DISPLAY_MODE_OPTIONS, renderHomeSupportingSections, syncLanComponentField, renderBatchControls, renderRoomBatchControls, renderPanelNotice, renderInfoGrid, renderBatteryReading, renderRelativeTime, relativeTimeLabel, renderActivitySection, renderBackButton, renderMotorSpeedControl, renderCalibrationControls, renderEmptyState, renderHomeContent, renderEnrollmentConfirmation, renderPageHeader, renderDisclosure, renderMobileTabs, renderSnackbar, renderSnackbarRegion, renderUpdateStatus, } from './components.mjs';
 import { UI_PAGE_SIZE, windowPage, renderLoadMore } from './pagination.mjs';
 import { changeAdministratorPassphrase, passphraseConfirmationError, passphraseLengthError } from './admin-auth.mjs';
 import { createLazyModule } from './lazy-module.mjs';
@@ -173,6 +173,9 @@ function readArray(value, section) {
     return value;
 }
 const state = { demoMode: false, managed: [], rooms: [], observations: [], diagnostics: null, activity: [], commands: {}, batch: null, serviceError: null, confirmingRemovalId: null, pendingRemovalFocusId: null, removingEnrollmentId: null, busy: new Set(), reconciliationRequired: new Set(), tokens: {}, simulators: null, lastSuccessfulRefreshAt: null, refreshSections: emptyRefreshSections(), notify: item => snackbarQueue.push(item), dismissNotification: key => snackbarQueue.dismissByKey(key) };
+let pendingApiOperations = 0;
+let serviceWorkerUpdateAvailable = false;
+let serviceWorkerUpdateHandler = null;
 let recentEnrollmentConfirmation = null;
 let visibleManagedCount = UI_PAGE_SIZE;
 let visibleNearbyCount = UI_PAGE_SIZE;
@@ -253,9 +256,25 @@ function apiError(error) {
 function errorMessage(error) {
     return error instanceof Error ? error.message : String(error);
 }
+function apiRequestSettled() {
+    pendingApiOperations = Math.max(0, pendingApiOperations - 1);
+    serviceWorkerUpdateHandler?.onSafeStateChange();
+    if (serviceWorkerUpdateAvailable || serviceWorkerUpdateHandler?.activationPending || serviceWorkerUpdateHandler?.reloadPending)
+        render();
+}
+async function trackedFetchResponse(input, init) {
+    pendingApiOperations++;
+    try {
+        const response = await fetch(input, init);
+        const body = await response.json().catch(() => ({}));
+        return { response, body };
+    }
+    finally {
+        apiRequestSettled();
+    }
+}
 async function api(path, options = {}, recoverExpiredSession = true) {
-    const response = await fetch(path, { cache: 'no-store', credentials: 'same-origin', ...options });
-    const body = await response.json().catch(() => ({}));
+    const { response, body } = await trackedFetchResponse(path, { cache: 'no-store', credentials: 'same-origin', ...options });
     const envelope = isRecord(body) ? body : {};
     const errorValue = isRecord(envelope.error) ? envelope.error : {};
     if (!response.ok) {
@@ -1432,8 +1451,7 @@ function loadServerSettings(force = false) {
     }
     serverSettingsLoad = (async () => {
         try {
-            const response = await fetch('/api/control/v1/settings', { cache: 'no-store', credentials: 'same-origin' });
-            const body = await response.json().catch(() => ({}));
+            const { response, body } = await trackedFetchResponse('/api/control/v1/settings', { cache: 'no-store', credentials: 'same-origin' });
             if (!response.ok) {
                 const error = isRecord(body) && isRecord(body.error) ? body.error : {};
                 throw new Error(String(error.message ?? `Request failed (${response.status})`));
@@ -1512,6 +1530,45 @@ function refreshStatusMarkup() {
     const disconnected = !!state.serviceError || globalThis.navigator?.onLine === false;
     return disconnected || issues.length ? renderRefreshStatus({ disconnected, issues, lastSuccessfulRefreshAt: state.lastSuccessfulRefreshAt }) : '';
 }
+export function serviceWorkerUpdateIsSafe(snapshot) {
+    return snapshot.pendingApiOperations === 0
+        && !snapshot.serverSettingsLoadPending
+        && snapshot.busyCommandCount === 0
+        && !snapshot.batchLocked
+        && !snapshot.serviceSettingsSaving
+        && !snapshot.serviceSettingsDirty
+        && !snapshot.portableConfigImporting
+        && !snapshot.portableConfigPreviewPending
+        && !snapshot.portableConfigPreviewReady
+        && !snapshot.portableConfigFileSelected
+        && !snapshot.positionInteraction
+        && !snapshot.focusedEditable;
+}
+function serviceWorkerUpdateSafe() {
+    const active = document.activeElement;
+    const focusedEditable = active instanceof HTMLElement && !!app?.contains(active)
+        && (active.matches('input,select,textarea') || active.isContentEditable);
+    const portableSnapshot = portableConfigImport.snapshot;
+    return serviceWorkerUpdateIsSafe({
+        pendingApiOperations,
+        serverSettingsLoadPending: serverSettingsLoad !== null,
+        busyCommandCount: state.busy.size,
+        batchLocked: blindBatchIsLocked(state.batch),
+        serviceSettingsSaving,
+        serviceSettingsDirty: serviceSettingsHasChanges(serviceSettingsDraft, serverSettings),
+        portableConfigImporting,
+        portableConfigPreviewPending: portableSnapshot.pending,
+        portableConfigPreviewReady: portableSnapshot.previewReady,
+        portableConfigFileSelected: portableConfigSelectedFile !== null,
+        positionInteraction,
+        focusedEditable,
+    });
+}
+function updateStatusMarkup() {
+    if (!serviceWorkerUpdateAvailable && !serviceWorkerUpdateHandler?.activationPending && !serviceWorkerUpdateHandler?.reloadPending)
+        return '';
+    return renderUpdateStatus({ busy: !serviceWorkerUpdateSafe(), activationPending: !!serviceWorkerUpdateHandler?.activationPending, reloadPending: !!serviceWorkerUpdateHandler?.reloadPending });
+}
 function render(forceReplace = false) {
     if (!app)
         return;
@@ -1546,7 +1603,7 @@ function render(forceReplace = false) {
             return;
         app.removeAttribute('aria-busy');
         app.removeAttribute('aria-label');
-        const markup = `${state.demoMode ? renderDemoBanner() : ''}${refreshStatusMarkup()}${content}${document.documentElement.dataset.displayMode === 'panel' ? '' : renderMobileTabs(route)}`;
+        const markup = `${updateStatusMarkup()}${state.demoMode ? renderDemoBanner() : ''}${refreshStatusMarkup()}${content}${document.documentElement.dataset.displayMode === 'panel' ? '' : renderMobileTabs(route)}`;
         commitMarkup(app, markup, forceReplace, routeChanged);
         restoreOpenDisclosures(app, openDisclosures);
         for (const input of app.querySelectorAll('[data-codepoint-min], [data-codepoint-max]'))
@@ -1556,6 +1613,7 @@ function render(forceReplace = false) {
         if (mobileScroll)
             mobileScroll.scrollTop = mobileScrollTop;
         restoreRenderFocus(app, { action: focusedAction, positionGraphic: focusedPositionGraphic, positionInput: focusedPositionInput, inputId: focusedInputId, summaryIndex: focusedSummaryIndex, routeChanged });
+        serviceWorkerUpdateHandler?.onSafeStateChange();
         if (isSettingsRoute(route)) {
             const view = route.slice('settings/'.length);
             const names = { device: 'This device', service: 'Service', health: 'System health', backup: 'Backup & restore', account: 'Account', maintenance: 'Maintenance', developer: 'Developer' };
@@ -2121,34 +2179,71 @@ async function undoBatchTargets() {
             await sendCommand(id, position === 0 ? 'open' : 'close');
     }
 }
-export function createServiceWorkerUpdateHandler(reload) {
-    let expectingControllerChange = false;
-    return {
+export function createServiceWorkerUpdateHandler(reload, isSafeToReload = () => true) {
+    let pendingWorker = null;
+    let activationRequested = false;
+    let reloadIsPending = false;
+    let reloadStarted = false;
+    const tryReload = () => {
+        if (reloadStarted) {
+            reloadIsPending = false;
+            return;
+        }
+        if (!reloadIsPending || !isSafeToReload())
+            return;
+        reloadIsPending = false;
+        reloadStarted = true;
+        reload();
+    };
+    const handler = {
         requestActivation(worker) {
             if (!worker)
                 return;
-            expectingControllerChange = true;
+            if (!isSafeToReload()) {
+                pendingWorker = worker;
+                return;
+            }
+            pendingWorker = null;
+            activationRequested = true;
             worker.postMessage({ type: 'SKIP_WAITING' });
         },
         onControllerChange() {
-            if (!expectingControllerChange)
+            if (!activationRequested)
                 return;
-            expectingControllerChange = false;
-            reload();
+            activationRequested = false;
+            reloadIsPending = true;
+            tryReload();
         },
+        onUpdateActivated() { reloadIsPending = true; tryReload(); },
+        onSafeStateChange() {
+            if (pendingWorker && isSafeToReload()) {
+                const worker = pendingWorker;
+                pendingWorker = null;
+                activationRequested = true;
+                worker.postMessage({ type: 'SKIP_WAITING' });
+            }
+            tryReload();
+        },
+        get activationPending() { return pendingWorker !== null || activationRequested; },
+        get reloadPending() { return reloadIsPending; },
     };
+    return handler;
 }
-const serviceWorkerUpdateHandler = createServiceWorkerUpdateHandler(() => globalThis.location.reload());
+serviceWorkerUpdateHandler = createServiceWorkerUpdateHandler(() => globalThis.location.reload(), serviceWorkerUpdateSafe);
 async function activateWaitingWorker() {
     const registration = await navigator.serviceWorker?.getRegistration('/');
-    serviceWorkerUpdateHandler.requestActivation(registration?.waiting);
+    serviceWorkerUpdateHandler?.requestActivation(registration?.waiting);
+    render();
 }
 async function registerServiceWorker() {
     if (!('serviceWorker' in navigator))
         return;
+    const updateHandler = serviceWorkerUpdateHandler;
+    if (!updateHandler)
+        return;
     try {
         const registration = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
-        const announce = () => snackbarQueue.push({ key: 'pwa-update', message: 'A Somaris update is ready to install.', tone: 'info', duration: 8000, action: { label: 'Install update', action: 'pwa-update', icon: 'refresh' } });
+        const announce = () => { serviceWorkerUpdateAvailable = true; render(); };
         if (registration.waiting && navigator.serviceWorker.controller)
             announce();
         registration.addEventListener('updatefound', () => {
@@ -2156,7 +2251,21 @@ async function registerServiceWorker() {
             worker?.addEventListener('statechange', () => { if (worker.state === 'installed' && navigator.serviceWorker.controller)
                 announce(); });
         });
-        navigator.serviceWorker.addEventListener('controllerchange', serviceWorkerUpdateHandler.onControllerChange);
+        navigator.serviceWorker.addEventListener('controllerchange', updateHandler.onControllerChange);
+        navigator.serviceWorker.addEventListener('message', event => {
+            if (event.data?.type !== 'SHELL_UPDATED')
+                return;
+            serviceWorkerUpdateAvailable = false;
+            serviceWorkerUpdateHandler?.onUpdateActivated();
+            render();
+        });
+        const updateSafetyChanged = () => {
+            serviceWorkerUpdateHandler?.onSafeStateChange();
+            if (serviceWorkerUpdateAvailable || serviceWorkerUpdateHandler?.activationPending || serviceWorkerUpdateHandler?.reloadPending)
+                render();
+        };
+        app?.addEventListener('focusout', updateSafetyChanged);
+        app?.addEventListener('change', updateSafetyChanged);
     }
     catch { /* Offline or unsupported browser: the app continues without installation support. */ }
 }
@@ -2991,13 +3100,12 @@ async function settingsMutation(path, method, payload) {
         await loadServerSettings(true);
     if (!serverSettingsEtag)
         throw new Error('Refresh the settings before saving changes.');
-    const response = await fetch(path, {
+    const { response, body } = await trackedFetchResponse(path, {
         method,
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json', 'If-Match': serverSettingsEtag },
         body: JSON.stringify(payload),
     });
-    const body = await response.json().catch(() => ({}));
     if (!response.ok) {
         const error = settingsFailure(body, response.status);
         if (response.status === 412)
@@ -3148,8 +3256,7 @@ async function exportPortableConfig() {
     try {
         const versionControl = document.querySelector('[data-config-export-version]');
         const version = versionControl?.value === '1' ? 1 : 2;
-        const response = await fetch(`/api/control/v1/config/export?version=${version}`, { cache: 'no-store', credentials: 'same-origin' });
-        const body = await response.json().catch(() => ({}));
+        const { response, body } = await trackedFetchResponse(`/api/control/v1/config/export?version=${version}`, { cache: 'no-store', credentials: 'same-origin' });
         if (!response.ok)
             throw settingsFailure(body, response.status);
         if (!isRecord(body) || !isRecord(body.data))
@@ -3195,20 +3302,18 @@ async function previewPortableConfig() {
         return;
     }
     const outcome = await portableConfigImport.preview(async () => {
-        const response = await fetch('/api/control/v1/config/export', { cache: 'no-store', credentials: 'same-origin' });
-        const body = await response.json().catch(() => ({}));
+        const { response, body } = await trackedFetchResponse('/api/control/v1/config/export', { cache: 'no-store', credentials: 'same-origin' });
         if (!response.ok)
             throw settingsFailure(body, response.status);
         if (!isRecord(body) || !isRecord(body.data))
             throw new Error('The service returned invalid configuration.');
         return response.headers.get('ETag');
     }, async (configuration, etag) => {
-        const response = await fetch('/api/control/v1/config/preview', {
+        const { response, body } = await trackedFetchResponse('/api/control/v1/config/preview', {
             method: 'POST', credentials: 'same-origin',
             headers: { 'Content-Type': 'application/json', 'If-Match': etag },
             body: JSON.stringify(configuration),
         });
-        const body = await response.json().catch(() => ({}));
         if (!response.ok)
             throw settingsFailure(body, response.status);
         const uiChanges = [];
@@ -3246,12 +3351,11 @@ async function applyPortableConfig() {
     portableConfigImporting = true;
     render();
     try {
-        const response = await fetch('/api/control/v1/config/import', {
+        const { response, body } = await trackedFetchResponse('/api/control/v1/config/import', {
             method: 'POST', credentials: 'same-origin',
             headers: { 'Content-Type': 'application/json', 'If-Match': currentApply.etag },
             body: JSON.stringify(currentApply.configuration),
         });
-        const body = await response.json().catch(() => ({}));
         if (!response.ok)
             throw settingsFailure(body, response.status);
         const uiPreferences = currentApply.configuration.ui;
@@ -3317,7 +3421,7 @@ async function restartService() {
         for (let attempt = 0; attempt < 8; attempt++) {
             await new Promise(resolve => setTimeout(resolve, 750));
             try {
-                const response = await fetch('/api/v1/diagnostics', { cache: 'no-store', credentials: 'same-origin', signal: AbortSignal.timeout(2000) });
+                const { response } = await trackedFetchResponse('/api/v1/diagnostics', { cache: 'no-store', credentials: 'same-origin', signal: AbortSignal.timeout(2000) });
                 if (!response.ok)
                     continue;
                 await refresh(true);

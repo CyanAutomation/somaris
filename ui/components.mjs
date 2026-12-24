@@ -718,6 +718,16 @@ export function renderRefreshStatus({ disconnected, issues, lastSuccessfulRefres
         : 'No complete refresh has succeeded yet.';
     return `<section class="refresh-status refresh-status--${disconnected ? 'disconnected' : 'partial'}" role="status" aria-label="${disconnected ? 'Connection status' : 'Refresh status'}" data-refresh-status><div class="refresh-status__copy"><h2>${heading}</h2><p>${message}</p><p class="refresh-status__last-success">${lastSuccess}</p>${issueMarkup}</div>${renderButton({ label: 'Retry refresh', action: 'refresh', variant: 'secondary refresh-status__retry', icon: 'refresh' })}</section>`;
 }
+export function renderUpdateStatus({ busy, activationPending, reloadPending }) {
+    const message = reloadPending
+        ? 'The new shell is installed. This tab will reload after its current work is safe.'
+        : activationPending
+            ? 'Somaris will install the update and reload after the current work is safe.'
+            : busy
+                ? 'An update is ready. You can keep working; installing waits for drafts and active operations to finish.'
+                : 'An update is ready. Install it when you are ready; Somaris will protect active work.';
+    return `<section class="update-status" role="status" aria-label="Somaris update" data-update-status><div class="update-status__copy"><h2>Dashboard update ready</h2><p>${message}</p></div>${reloadPending ? '' : renderButton({ label: busy ? 'Install when safe' : 'Install update', action: 'pwa-update', variant: 'secondary update-status__install', icon: 'refresh' })}</section>`;
+}
 function renderNavigationItem({ href, label, icon, active = false, className = 'navigation-item', labelClass = '' }) {
     const safeLabelClass = labelClass ? ` class="${escapeHtml(labelClass)}"` : '';
     return `<a class="${escapeHtml(className)}" href="${escapeHtml(href)}" aria-label="${escapeHtml(label)}"${active ? ' aria-current="page"' : ''}>${icon ? iconMarkup(icon) : ''}<span${safeLabelClass}>${escapeHtml(label)}</span></a>`;
