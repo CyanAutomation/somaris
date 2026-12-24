@@ -73,15 +73,25 @@ function renderServiceSettingsRow({ key, label, setting, kind, draft, authentica
     const labelId = `setting-label-${key}`;
     const helpId = `setting-help-${key}`;
     const helpText = settingHelpText(key, setting.constraints, draft?.history_api_enabled ?? historyEnabledValue);
-    const control = editable
-        ? renderSettingControl(key, kind, value, labelId, helpId, serviceSettingUnit(key), retentionInactive)
-        : `<span class="setting-value" aria-labelledby="${labelId}" aria-describedby="${helpId}">${escapeHtml(settingDisplayValue(setting, key))}</span>`;
-    const lock = setting.locked || setting.source === 'env' ? '<span class="setting-lock"><span aria-hidden="true">🔒</span> Managed by deployment</span>' : '';
-    const className = editable ? ' settings-row--editable' : '';
-    const lockedAttribute = setting.locked ? ' data-locked="true"' : '';
-    const inactiveAttribute = retentionInactive ? ' data-inactive="true"' : '';
-    const helpMarkup = key === 'history_retention' ? `<p class="setting-help" id="${helpId}" data-history-retention-help data-help-active="${escapeHtml(humanReadableSettingLimit(key, setting.constraints))}" data-help-inactive="${escapeHtml(helpText)}">${escapeHtml(helpText)}</p>` : `<p class="setting-help" id="${helpId}">${escapeHtml(helpText)}</p>`;
-    return `<div class="settings-row${className}${retentionInactive ? ' settings-row--inactive' : ''}" data-setting="${key}"${lockedAttribute}${inactiveAttribute}><div><div class="settings-row__heading" id="${labelId}"><strong>${escapeHtml(label)}</strong>${lock}</div>${control}${helpMarkup}${renderSettingSourceDetails(key, setting)}</div></div>`;
+    const lock = renderServiceSettingLock(setting);
+    const className = `settings-row${editable ? ' settings-row--editable' : ''}${retentionInactive ? ' settings-row--inactive' : ''}`;
+    const stateAttributes = `${setting.locked ? ' data-locked="true"' : ''}${retentionInactive ? ' data-inactive="true"' : ''}`;
+    return `<div class="${className}" data-setting="${key}"${stateAttributes}><div><div class="settings-row__heading" id="${labelId}"><strong>${escapeHtml(label)}</strong>${lock}</div>${renderServiceSettingControl({ editable, key, kind, value, labelId, helpId, unit: serviceSettingUnit(key), disabled: retentionInactive, setting })}${renderServiceSettingHelpMarkup({ key, helpId, helpText, setting })}${renderSettingSourceDetails(key, setting)}</div></div>`;
+}
+function renderServiceSettingLock(setting) {
+    return setting.locked || setting.source === 'env' ? '<span class="setting-lock"><span aria-hidden="true">🔒</span> Managed by deployment</span>' : '';
+}
+function renderServiceSettingControl({ editable, key, kind, value, labelId, helpId, unit, disabled, setting }) {
+    if (!editable)
+        return `<span class="setting-value" aria-labelledby="${labelId}" aria-describedby="${helpId}">${escapeHtml(settingDisplayValue(setting, key))}</span>`;
+    return renderSettingControl(key, kind, value, labelId, helpId, unit, disabled);
+}
+function renderServiceSettingHelpMarkup({ key, helpId, helpText, setting }) {
+    const content = escapeHtml(helpText);
+    if (key !== 'history_retention')
+        return `<p class="setting-help" id="${helpId}">${content}</p>`;
+    const activeText = escapeHtml(humanReadableSettingLimit(key, setting.constraints));
+    return `<p class="setting-help" id="${helpId}" data-history-retention-help data-help-active="${activeText}" data-help-inactive="${content}">${content}</p>`;
 }
 function valueAsBoolean(value) { return value === true || value === 'true'; }
 function serviceSettingUnit(key) {
@@ -252,25 +262,36 @@ function renderDeveloper({ demoMode, simulators, serverSettings }) {
         return '<section class="panel"><p class="subtle">No simulator instances are available.</p></section>';
     return renderSimulatorControls(simulators);
 }
+const logLevelChoices = ['error', 'warn', 'info', 'debug'];
+const numericSettingRanges = { history_retention: [100, 500000, 1], queue_max_outstanding: [1, 1000, 1], queue_max_queued_per_device: [1, 1000, 1], adapter_concurrency: [1, 64, 1], adapter_scan_window_ms: [100, 10000, 1], queue_wait_timeout_seconds: [1, 86400, 1] };
 function renderSettingControl(key, kind, value, labelId, helpId, unit = '', disabled = false) {
     const id = `setting-${key}`;
     const unitId = `setting-unit-${key}`;
     const accessible = `aria-labelledby="${labelId}" aria-describedby="${helpId}${unit ? ` ${unitId}` : ''}"`;
-    if (kind === 'boolean') {
-        const selected = value === true || value === 'true';
-        return `<label class="settings-toggle" for="${id}"><input type="hidden" name="${key}" value="false"><input id="${id}" name="${key}" type="checkbox" value="true" ${accessible} data-service-draft${selected ? ' checked' : ''}><span class="visually-hidden">Toggle setting</span></label>`;
-    }
-    if (kind === 'log_level') {
-        const current = String(value);
-        return `<label class="field" for="${id}"><span class="visually-hidden">Log level</span><select id="${id}" name="${key}" ${accessible} data-service-draft>${['error', 'warn', 'info', 'debug'].map(level => `<option value="${level}"${current === level ? ' selected' : ''}>${level}</option>`).join('')}</select></label>`;
-    }
-    if (kind === 'origins') {
-        const origins = Array.isArray(value) ? value.join(', ') : '';
-        const text = typeof value === 'string' ? value : origins;
-        return `<label class="field" for="${id}"><span class="visually-hidden">Allowed browser origins</span><input id="${id}" name="${key}" type="text" value="${escapeHtml(text)}" placeholder="https://dashboard.example" autocomplete="off" ${accessible} data-service-draft></label>`;
-    }
-    const ranges = { history_retention: [100, 500000, 1], queue_max_outstanding: [1, 1000, 1], queue_max_queued_per_device: [1, 1000, 1], adapter_concurrency: [1, 64, 1], adapter_scan_window_ms: [100, 10000, 1], queue_wait_timeout_seconds: [1, 86400, 1] };
-    const [min, max, step] = ranges[key] || [1, 1000, 1];
+    if (kind === 'boolean')
+        return renderBooleanSettingControl({ key, id, accessible, value });
+    if (kind === 'log_level')
+        return renderLogLevelSettingControl({ key, id, accessible, value });
+    if (kind === 'origins')
+        return renderOriginsSettingControl({ key, id, accessible, value });
+    return renderNumericSettingControl({ key, id, unitId, accessible, value, unit, disabled });
+}
+function renderBooleanSettingControl({ key, id, accessible, value }) {
+    const selected = value === true || value === 'true';
+    return `<label class="settings-toggle" for="${id}"><input type="hidden" name="${key}" value="false"><input id="${id}" name="${key}" type="checkbox" value="true" ${accessible} data-service-draft${selected ? ' checked' : ''}><span class="visually-hidden">Toggle setting</span></label>`;
+}
+function renderLogLevelSettingControl({ key, id, accessible, value }) {
+    const current = String(value);
+    const options = logLevelChoices.map(level => `<option value="${level}"${current === level ? ' selected' : ''}>${level}</option>`).join('');
+    return `<label class="field" for="${id}"><span class="visually-hidden">Log level</span><select id="${id}" name="${key}" ${accessible} data-service-draft>${options}</select></label>`;
+}
+function renderOriginsSettingControl({ key, id, accessible, value }) {
+    const origins = Array.isArray(value) ? value.join(', ') : '';
+    const text = typeof value === 'string' ? value : origins;
+    return `<label class="field" for="${id}"><span class="visually-hidden">Allowed browser origins</span><input id="${id}" name="${key}" type="text" value="${escapeHtml(text)}" placeholder="https://dashboard.example" autocomplete="off" ${accessible} data-service-draft></label>`;
+}
+function renderNumericSettingControl({ key, id, unitId, accessible, value, unit, disabled }) {
+    const [min, max, step] = numericSettingRanges[key] || [1, 1000, 1];
     const text = typeof value === 'string' ? value : String(Number(value));
     const input = `<input id="${id}" name="${key}" type="number" min="${min}" max="${max}" step="${step}" value="${escapeHtml(text)}" required ${accessible} data-service-draft${disabled ? ' disabled' : ''}>`;
     const control = unit ? `<span class="field-number-unit">${input}<span id="${unitId}" class="field-number-unit__suffix">${escapeHtml(unit)}</span></span>` : input;
