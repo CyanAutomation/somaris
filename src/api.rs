@@ -14,6 +14,7 @@ use std::{
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
+use self::portable_import_service::{PortableImportError, PortableImportService};
 use crate::{
     auth::{AdminAuth, AuthFailure},
     ble::{
@@ -28,7 +29,7 @@ use crate::{
     },
     portable_config::{
         MAX_PORTABLE_CONFIG_BYTES, PORTABLE_CONFIG_SUPPORTED_IMPORT_VERSIONS,
-        PORTABLE_CONFIG_VERSION, PortableConfig, PortableUiPreferences,
+        PORTABLE_CONFIG_VERSION, PortableConfig,
     },
     rooms::{Room, RoomDirectory, RoomError, RoomId, RoomPresentation, validate_room_name},
     settings::{self, SettingsDocument},
@@ -58,6 +59,8 @@ use tower_http::{
 };
 use url::Url;
 use uuid::Uuid;
+
+mod portable_import_service;
 
 const OPENAPI_JSON: &str = include_str!("../openapi.json");
 static OPENAPI_JSON_ETAG: OnceLock<String> = OnceLock::new();
@@ -227,6 +230,7 @@ pub struct AppState {
     queue_config: Arc<std::sync::RwLock<QueueConfig>>,
     allowed_origins: Arc<std::sync::RwLock<Vec<HeaderValue>>>,
     settings_document: Arc<RwLock<SettingsDocument>>,
+    configuration_write_lock: Arc<Mutex<()>>,
     settings_environment: Arc<HashMap<String, String>>,
     settings_path: Option<PathBuf>,
     admin_auth: Arc<Mutex<AdminAuth>>,
@@ -973,6 +977,7 @@ impl AppState {
             queue_config: Arc::new(std::sync::RwLock::new(queue_config)),
             allowed_origins: Arc::new(std::sync::RwLock::new(Vec::new())),
             settings_document: Arc::new(RwLock::new(SettingsDocument::default())),
+            configuration_write_lock: Arc::new(Mutex::new(())),
             settings_environment: Arc::new(HashMap::new()),
             settings_path,
             admin_auth: Arc::new(Mutex::new(AdminAuth::memory())),
@@ -7086,64 +7091,6 @@ async fn get_settings(State(state): State<AppState>, headers: HeaderMap) -> Resp
     conditional_settings_json(settings, &headers)
 }
 
-#[derive(Debug, Clone, Serialize)]
-struct PortableConfigPreview {
-    source_schema_version: u32,
-    configuration_sha256: String,
-    setting_changes: Vec<PortableSettingChange>,
-    rooms_added: Vec<Room>,
-    rooms_renamed: Vec<PortableRoomRename>,
-    rooms_presentation_changed: Vec<PortableRoomPresentationChange>,
-    skipped_environment_settings: Vec<String>,
-    pending_restart: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    ui_preferences: Option<PortableUiPreferences>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-struct PortableRoomPresentationChange {
-    id: RoomId,
-    name: String,
-    changes: Vec<PortableRoomPresentationFieldChange>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-struct PortableRoomPresentationFieldChange {
-    key: String,
-    current: Value,
-    imported: Value,
-}
-
-#[derive(Debug, Clone, Serialize)]
-struct PortableSettingChange {
-    key: String,
-    current: Value,
-    imported: Value,
-    requires_restart: bool,
-}
-
-#[derive(Debug, Clone, Serialize)]
-struct PortableRoomRename {
-    id: RoomId,
-    current_name: String,
-    imported_name: String,
-}
-
-struct PreparedPortableImport {
-    document: SettingsDocument,
-    rooms: RoomDirectory,
-    preview: PortableConfigPreview,
-    settings: settings::SettingsSnapshot,
-}
-
-struct PortableImportCommit {
-    imported_document: SettingsDocument,
-    candidate_inner: Inner,
-    preview: PortableConfigPreview,
-    settings: settings::SettingsSnapshot,
-    files: Vec<(PathBuf, Vec<u8>)>,
-}
-
 #[derive(Debug, Deserialize)]
 struct PortableConfigExportQuery {
     #[serde(default)]
@@ -7157,63 +7104,32 @@ struct PortableConfigCapabilities {
     features: Vec<&'static str>,
 }
 
-enum PortableImportError {
-    Invalid(String),
-    Room(RoomError),
-}
-
 fn portable_import_error_response(error: PortableImportError) -> Response {
     match error {
         PortableImportError::Invalid(message) => {
             error_response(StatusCode::BAD_REQUEST, "invalid_portable_config", &message)
         }
         PortableImportError::Room(error) => room_error_response(error),
-    }
-}
-
-fn record_portable_import_activity(inner: &mut Inner, preview: &PortableConfigPreview) {
-    for room in &preview.rooms_added {
-        record_activity(
-            inner,
-            None,
-            ActivityKind::RoomCreated,
-            Some(room.name.clone()),
-            None,
-            None,
-            Some("Imported configuration".into()),
-        );
-    }
-    for room in &preview.rooms_renamed {
-        record_activity(
-            inner,
-            None,
-            ActivityKind::RoomRenamed,
-            Some(room.current_name.clone()),
-            None,
-            None,
-            Some(format!(
-                "Renamed to {} · imported configuration",
-                room.imported_name
-            )),
-        );
-    }
-    if !preview.setting_changes.is_empty() {
-        record_activity(
-            inner,
-            None,
-            ActivityKind::SettingsChanged,
-            None,
-            None,
-            Some("updated".into()),
-            Some(
-                preview
-                    .setting_changes
-                    .iter()
-                    .map(|change| change.key.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            ),
-        );
+        PortableImportError::Stale => error_response(
+            StatusCode::PRECONDITION_FAILED,
+            "settings_changed",
+            "Configuration changed since it was exported. Export it again before importing.",
+        ),
+        PortableImportError::StorageUnavailable => error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "config_storage_unavailable",
+            "Persistent settings and state storage are required to import configuration.",
+        ),
+        PortableImportError::Serialization(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "config_serialization_failed",
+            &error,
+        ),
+        PortableImportError::Commit(error) => error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "config_write_failed",
+            &format!("Configuration import was not applied: {error}"),
+        ),
     }
 }
 
@@ -7307,20 +7223,11 @@ async fn preview_portable_config(
             "Export the current configuration and send its ETag in If-Match.",
         );
     };
-    let document = state.settings_document.read().await;
-    let inner = state.inner.lock().await;
-    let current_config =
-        PortableConfig::from_saved(&document, &state.settings_environment, inner.rooms.list());
-    let etag = settings_etag(&current_config);
-    if !if_match_satisfies(if_match, &etag) {
-        return error_response(
-            StatusCode::PRECONDITION_FAILED,
-            "settings_changed",
-            "Configuration changed since it was exported. Export it again before previewing.",
-        );
-    }
-    match prepare_portable_import(&state, &config, &document, &inner.rooms) {
-        Ok(prepared) => portable_config_json(prepared.preview, etag),
+    match PortableImportService::new(&state)
+        .preview(&config, if_match)
+        .await
+    {
+        Ok((preview, etag)) => portable_config_json(preview, etag),
         Err(error) => portable_import_error_response(error),
     }
 }
@@ -7345,167 +7252,13 @@ async fn import_portable_config(
             "Export the current configuration and send its ETag in If-Match.",
         );
     };
-    let (document_snapshot, rooms_snapshot, etag) = {
-        let document = state.settings_document.read().await;
-        let inner = state.inner.lock().await;
-        let current_config =
-            PortableConfig::from_saved(&document, &state.settings_environment, inner.rooms.list());
-        (
-            document.clone(),
-            inner.rooms.clone(),
-            settings_etag(&current_config),
-        )
-    };
-    if !if_match_satisfies(if_match, &etag) {
-        return error_response(
-            StatusCode::PRECONDITION_FAILED,
-            "settings_changed",
-            "Configuration changed since it was exported. Export it again before importing.",
-        );
+    match PortableImportService::new(&state)
+        .import(&config, if_match)
+        .await
+    {
+        Ok((preview, etag)) => portable_config_json(preview, etag),
+        Err(error) => portable_import_error_response(error),
     }
-    let prepared =
-        match prepare_portable_import(&state, &config, &document_snapshot, &rooms_snapshot) {
-            Ok(prepared) => prepared,
-            Err(error) => return portable_import_error_response(error),
-        };
-    if !portable_import_has_service_changes(&prepared.preview) {
-        let document = state.settings_document.read().await;
-        let inner = state.inner.lock().await;
-        let current_config =
-            PortableConfig::from_saved(&document, &state.settings_environment, inner.rooms.list());
-        let current_etag = settings_etag(&current_config);
-        if current_etag != etag || !if_match_satisfies(if_match, &current_etag) {
-            return error_response(
-                StatusCode::PRECONDITION_FAILED,
-                "settings_changed",
-                "Configuration changed since it was exported. Export it again before importing.",
-            );
-        }
-        return portable_config_json(prepared.preview, current_etag);
-    }
-    let document = state.settings_document.clone().write_owned().await;
-    let inner = state.inner.clone().lock_owned().await;
-    let current_config =
-        PortableConfig::from_saved(&document, &state.settings_environment, inner.rooms.list());
-    let current_etag = settings_etag(&current_config);
-    if current_etag != etag || !if_match_satisfies(if_match, &current_etag) {
-        return error_response(
-            StatusCode::PRECONDITION_FAILED,
-            "settings_changed",
-            "Configuration changed since it was exported. Export it again before importing.",
-        );
-    }
-    let (Some(settings_path), Some(data_path)) = (&state.settings_path, &state.data_path) else {
-        return error_response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "config_storage_unavailable",
-            "Persistent settings and state storage are required to import configuration.",
-        );
-    };
-    let settings_path = settings_path.clone();
-    let data_path = data_path.clone();
-
-    let PreparedPortableImport {
-        document: imported_document,
-        rooms,
-        preview,
-        settings,
-    } = prepared;
-    let settings_bytes = match serde_json::to_vec_pretty(&imported_document) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            return error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "config_serialization_failed",
-                &error.to_string(),
-            );
-        }
-    };
-    let mut candidate_inner = inner.clone();
-    candidate_inner.rooms = rooms.clone();
-    candidate_inner.simulator_enabled = settings.values.simulator_enabled.value;
-    record_portable_import_activity(&mut candidate_inner, &preview);
-    let state_bytes =
-        match serialize_durable_state(&candidate_inner, state.history_storage_path.is_some()) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                return error_response(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "config_serialization_failed",
-                    &error.to_string(),
-                );
-            }
-        };
-    let files = vec![(settings_path, settings_bytes), (data_path, state_bytes)];
-
-    // Keep the service snapshot stable through staging and commit. Move the
-    // owned guards into a detached task so a disconnected HTTP client cannot
-    // leave committed files out of sync with in-memory state.
-    let commit = tokio::spawn(commit_portable_import_transaction(
-        state.clone(),
-        document,
-        inner,
-        PortableImportCommit {
-            imported_document,
-            candidate_inner,
-            preview,
-            settings,
-            files,
-        },
-    ));
-    match commit.await {
-        Ok(Ok((preview, etag))) => portable_config_json(preview, etag),
-        Ok(Err(error)) => error_response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "config_write_failed",
-            &format!("Configuration import was not applied: {error}"),
-        ),
-        Err(error) => error_response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "config_write_failed",
-            &format!("Configuration import was not applied: {error}"),
-        ),
-    }
-}
-
-fn portable_import_has_service_changes(preview: &PortableConfigPreview) -> bool {
-    !preview.setting_changes.is_empty()
-        || !preview.rooms_added.is_empty()
-        || !preview.rooms_renamed.is_empty()
-        || !preview.rooms_presentation_changed.is_empty()
-}
-
-async fn commit_portable_import_transaction(
-    state: AppState,
-    mut document: tokio::sync::OwnedRwLockWriteGuard<SettingsDocument>,
-    mut inner: tokio::sync::OwnedMutexGuard<Inner>,
-    commit: PortableImportCommit,
-) -> Result<(PortableConfigPreview, HeaderValue), io::Error> {
-    let PortableImportCommit {
-        imported_document,
-        candidate_inner,
-        preview,
-        settings,
-        files,
-    } = commit;
-    let cleanup =
-        tokio::task::spawn_blocking(move || StagedFileTransaction::prepare(&files)?.commit())
-            .await
-            .map_err(io::Error::other)??;
-
-    *document = imported_document;
-    *inner = candidate_inner;
-    let next_config =
-        PortableConfig::from_saved(&document, &state.settings_environment, inner.rooms.list());
-    let next_etag = settings_etag(&next_config);
-    drop(inner);
-    drop(document);
-    state.state_changes.publish();
-    apply_runtime_settings(&state, &settings).await;
-    if let Err(error) = tokio::task::spawn_blocking(move || cleanup.cleanup()).await {
-        tracing::warn!(%error, "Could not clean up committed portable configuration staging files");
-    }
-    Ok((preview, next_etag))
 }
 
 async fn authorize_portable_config_mutation(
@@ -7535,142 +7288,6 @@ async fn authorize_portable_config_mutation(
         ));
     }
     None
-}
-
-fn prepare_portable_import(
-    state: &AppState,
-    config: &PortableConfig,
-    document: &SettingsDocument,
-    current_rooms: &RoomDirectory,
-) -> Result<PreparedPortableImport, PortableImportError> {
-    let settings_import = config
-        .apply_saved_settings(document, &state.settings_environment)
-        .map_err(PortableImportError::Invalid)?;
-    let mut imported_ids = HashSet::new();
-    if config
-        .rooms
-        .iter()
-        .any(|room| !imported_ids.insert(room.id))
-    {
-        return Err(PortableImportError::Invalid(
-            "The configuration contains duplicate room IDs.".to_owned(),
-        ));
-    }
-    let mut rooms = current_rooms.clone();
-    rooms
-        .merge_imported(&config.rooms)
-        .map_err(PortableImportError::Room)?;
-    let imported_settings = serde_json::to_value(&config.settings)
-        .ok()
-        .and_then(|value| value.as_object().cloned())
-        .unwrap_or_default();
-    let current_config =
-        PortableConfig::from_saved(document, &state.settings_environment, current_rooms.list());
-    let current_settings = serde_json::to_value(current_config.settings)
-        .ok()
-        .and_then(|value| value.as_object().cloned())
-        .unwrap_or_default();
-    let mut settings = settings::resolve(&settings_import.candidate, &state.settings_environment)
-        .map_err(PortableImportError::Invalid)?;
-    add_pending_restart(state, &mut settings);
-    let setting_changes = imported_settings
-        .iter()
-        .filter(|(key, imported)| {
-            !settings_import
-                .skipped_environment_settings
-                .iter()
-                .any(|skipped| skipped == *key)
-                && current_settings.get(*key) != Some(*imported)
-        })
-        .map(|(key, imported)| PortableSettingChange {
-            key: key.clone(),
-            current: current_settings.get(key).cloned().unwrap_or(Value::Null),
-            imported: imported.clone(),
-            requires_restart: settings.pending_restart.contains(key),
-        })
-        .collect::<Vec<_>>();
-    let mut rooms_added = Vec::new();
-    let mut rooms_renamed = Vec::new();
-    let mut rooms_presentation_changed = Vec::new();
-    for imported in &config.rooms {
-        match current_rooms.get(imported.id) {
-            None => rooms_added.push(imported.clone()),
-            Some(current) => {
-                if current.name != imported.name {
-                    rooms_renamed.push(PortableRoomRename {
-                        id: imported.id,
-                        current_name: current.name.clone(),
-                        imported_name: imported.name.clone(),
-                    });
-                }
-                let mut changes = Vec::new();
-                let merged_presentation = &rooms
-                    .get(imported.id)
-                    .expect("room exists after merge")
-                    .presentation;
-                for (key, current, imported) in [
-                    (
-                        "display_order",
-                        serde_json::to_value(current.presentation.display_order)
-                            .unwrap_or(Value::Null),
-                        serde_json::to_value(merged_presentation.display_order)
-                            .unwrap_or(Value::Null),
-                    ),
-                    (
-                        "color",
-                        serde_json::to_value(current.presentation.color).unwrap_or(Value::Null),
-                        serde_json::to_value(merged_presentation.color).unwrap_or(Value::Null),
-                    ),
-                    (
-                        "icon",
-                        serde_json::to_value(current.presentation.icon).unwrap_or(Value::Null),
-                        serde_json::to_value(merged_presentation.icon).unwrap_or(Value::Null),
-                    ),
-                ] {
-                    if imported != current {
-                        changes.push(PortableRoomPresentationFieldChange {
-                            key: key.to_owned(),
-                            current,
-                            imported,
-                        });
-                    }
-                }
-                if !changes.is_empty() {
-                    rooms_presentation_changed.push(PortableRoomPresentationChange {
-                        id: imported.id,
-                        name: rooms
-                            .get(imported.id)
-                            .expect("room exists after merge")
-                            .name
-                            .clone(),
-                        changes,
-                    });
-                }
-            }
-        }
-    }
-    rooms_added.sort_by(|left, right| left.name.cmp(&right.name));
-    rooms_renamed.sort_by(|left, right| left.current_name.cmp(&right.current_name));
-    rooms_presentation_changed.sort_by(|left, right| left.name.cmp(&right.name));
-    let preview = PortableConfigPreview {
-        source_schema_version: config.source_version(),
-        configuration_sha256: hex::encode(Sha256::digest(
-            serde_json::to_vec(config).unwrap_or_default(),
-        )),
-        setting_changes,
-        rooms_added,
-        rooms_renamed,
-        rooms_presentation_changed,
-        skipped_environment_settings: settings_import.skipped_environment_settings,
-        pending_restart: settings.pending_restart.clone(),
-        ui_preferences: config.ui.clone(),
-    };
-    Ok(PreparedPortableImport {
-        document: settings_import.candidate,
-        rooms,
-        preview,
-        settings,
-    })
 }
 
 fn portable_config_json<T: Serialize>(data: T, etag: HeaderValue) -> Response {
@@ -7920,6 +7537,7 @@ async fn mutate_settings(
         );
     };
 
+    let _configuration_guard = state.configuration_write_lock.lock().await;
     let mut document = state.settings_document.write().await;
     let mut current = match settings::resolve(&document, &state.settings_environment) {
         Ok(settings) => settings,
@@ -11671,6 +11289,127 @@ mod security_hardening_tests {
                 .presentation
                 .color,
             Some(crate::rooms::RoomColor::Blue)
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn portable_import_serializes_runtime_application_with_a_manual_settings_edit() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut state = AppState::new();
+        state.settings_path = Some(directory.path().join("settings.json"));
+        state.data_path = Some(directory.path().join("state.json"));
+        let mut auth = AdminAuth::memory();
+        let code = auth.setup_code().unwrap().to_owned();
+        let session = auth.setup(&code, "correct horse battery staple").unwrap();
+        state.admin_auth = Arc::new(Mutex::new(auth));
+
+        let (runtime_entered, runtime_entered_rx) = std::sync::mpsc::channel();
+        let (runtime_release_tx, runtime_release_rx) = std::sync::mpsc::channel();
+        let runtime_release_rx = Arc::new(std::sync::Mutex::new(runtime_release_rx));
+        let first_warning = Arc::new(AtomicBool::new(true));
+        let callback_release = runtime_release_rx.clone();
+        let callback_entered = runtime_entered.clone();
+        let callback_first_warning = first_warning.clone();
+        state
+            .install_log_level_reloader(move |level| {
+                if level == "warn" && callback_first_warning.swap(false, Ordering::AcqRel) {
+                    callback_entered.send(()).unwrap();
+                    callback_release.lock().unwrap().recv().unwrap();
+                }
+                Ok(())
+            })
+            .await;
+
+        let app = router(state.clone());
+        let request_headers = same_origin_headers(&session);
+        let request_headers = request_headers
+            .iter()
+            .map(|(name, value)| (*name, value.as_str()))
+            .collect::<Vec<_>>();
+        let (status, export_headers, _) = call_json(
+            &app,
+            axum::http::Method::GET,
+            "/api/control/v1/config/export",
+            &request_headers,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let import_etag = export_headers[header::ETAG].to_str().unwrap().to_owned();
+        let import_headers = same_origin_headers(&session)
+            .into_iter()
+            .map(|(name, value)| (name, value))
+            .chain(std::iter::once(("if-match", import_etag)))
+            .collect::<Vec<_>>();
+        let import_app = app.clone();
+        let import = tokio::spawn(async move {
+            let import_headers = import_headers
+                .iter()
+                .map(|(name, value)| (*name, value.as_str()))
+                .collect::<Vec<_>>();
+            call_json(
+                &import_app,
+                axum::http::Method::POST,
+                "/api/control/v1/config/import",
+                &import_headers,
+                Some(serde_json::json!({
+                    "format":"somaris-config",
+                    "version":1,
+                    "settings":{"log_level":"warn"},
+                    "rooms":[]
+                })),
+            )
+            .await
+        });
+
+        tokio::task::spawn_blocking(move || {
+            runtime_entered_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("portable import should reach runtime application")
+        })
+        .await
+        .unwrap();
+
+        let (status, current_headers, _) = call_json(
+            &app,
+            axum::http::Method::GET,
+            "/api/control/v1/settings",
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let manual_etag = current_headers[header::ETAG].to_str().unwrap().to_owned();
+        let manual_headers = settings_headers(&session, Some(&manual_etag));
+        let manual_app = app.clone();
+        let manual = tokio::spawn(async move {
+            let manual_headers = manual_headers
+                .iter()
+                .map(|(name, value)| (*name, value.as_str()))
+                .collect::<Vec<_>>();
+            call_json(
+                &manual_app,
+                axum::http::Method::PUT,
+                "/api/control/v1/settings",
+                &manual_headers,
+                Some(serde_json::json!({"queue_max_outstanding":37})),
+            )
+            .await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert!(
+            !manual.is_finished(),
+            "manual settings writers must wait until the import runtime update completes"
+        );
+
+        runtime_release_tx.send(()).unwrap();
+        assert_eq!(import.await.unwrap().0, StatusCode::OK);
+        let (status, _, _) = manual.await.unwrap();
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(state.queue_config_snapshot().max_outstanding_commands, 37);
+        assert_eq!(
+            state.settings_document.read().await.log_level.as_deref(),
+            Some("warn")
         );
     }
 
