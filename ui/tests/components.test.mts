@@ -1220,6 +1220,30 @@ test('account, service, backup and maintenance remain separated while service se
  assert.equal(account.querySelector<HTMLInputElement>('[data-admin-change-passphrase] input[name="confirm_new_passphrase"]')?.getAttribute('autocomplete'),'new-password');
 });
 
+test('editable service settings keep field labels, help text, and inactive state attached',async()=>{
+ const {renderSettingsPage}=await import('../settings-page.mjs');
+ const setting=<T,>(value:T)=>({value,default:value,source:'default' as const,locked:false,requires_restart:false,constraints:[]});
+ const serverSettings:SettingsSnapshot={values:{
+  simulator_enabled:setting(true),allowed_origins:setting([]),log_level:setting('info'),history_api_enabled:setting(false),
+  history_retention:setting(50000),queue_max_outstanding:setting(1000),queue_max_queued_per_device:setting(32),
+  adapter_concurrency:setting(1),adapter_scan_window_ms:setting(1000),queue_wait_timeout_seconds:setting(120),
+ },pending_restart:[]};
+ const page=parseMarkup(renderSettingsPage({
+  themePreference:'auto',displayPreference:'auto',demoMode:false,diagnostics:null,simulators:null,managedCount:0,
+  serviceError:null,serverSettings,serverSettingsError:null,adminAuth:{configured:true,authenticated:true,setup_required:false},
+  adminAuthError:null,setupChecks:null,view:'service',
+ }));
+ const origins=page.querySelector<HTMLInputElement>('#setting-allowed_origins');
+ assert.equal(origins?.getAttribute('type'),'text');
+ assert.equal(origins?.getAttribute('aria-labelledby'),'setting-label-allowed_origins');
+ assert.equal(origins?.getAttribute('aria-describedby'),'setting-help-allowed_origins');
+ assert.equal(page.querySelector<HTMLSelectElement>('#setting-log_level')?.value,'info');
+ assert.equal(page.querySelector<HTMLInputElement>('#setting-history_retention')?.disabled,true);
+ assert.equal(page.querySelector('[data-setting="history_retention"]')?.getAttribute('data-inactive'),'true');
+ assert.equal(page.querySelector('[data-service-settings] input[name="adapter_scan_window_ms"]')?.getAttribute('max'),'10000');
+ assert.equal(page.querySelector('[data-service-settings] input[name="adapter_scan_window_ms"]')?.getAttribute('aria-describedby'),'setting-help-adapter_scan_window_ms setting-unit-adapter_scan_window_ms');
+});
+
 test('backup uses the explicit preview-ready state instead of preview object presence',async()=>{
  const {renderSettingsPage}=await import('../settings-page.mjs');
  const preview:PortableConfigPreview={

@@ -906,6 +906,7 @@ function activityPanel(expandedOverride) {
 function home() {
     const panelMode = document.documentElement.dataset.displayMode === 'panel';
     const mobileMode = document.documentElement.dataset.displayMode === 'mobile';
+    const desktopOverview = !panelMode && !mobileMode;
     const empty = state.serviceError && !state.managed.length
         ? renderEmptyState({ title: 'Blind data unavailable', description: 'The last known blind list is unavailable for control. Retry the refresh to restore current status.' })
         : panelMode
@@ -917,56 +918,45 @@ function home() {
         openReadyCount: managedAvailable ? batchEligibleCount(state.managed, 'open') : 0,
         closeReadyCount: managedAvailable ? batchEligibleCount(state.managed, 'close') : 0,
         disabled: !managedAvailable || state.busy.size > 0,
-        busy: blindBatchIsLocked(state.batch),
-        panelMode,
-        mobileMode,
-        batch: state.batch,
+        busy: blindBatchIsLocked(state.batch), panelMode, mobileMode, batch: state.batch,
         preview: confirmingBatchAction?.roomId ? null : confirmingBatchAction,
     });
-    const desktopOverview = !panelMode && !mobileMode;
+    const loadingError = state.serviceError && !state.managed.length ? `<div class="panel error-state" role="alert"><span class="error-state__icon" role="img" aria-label="Connection problem">${renderIcon('warning')}</span><h3>Somaris is disconnected</h3><p>${esc(globalThis.navigator?.onLine === false ? 'You are offline. Reconnect and try again.' : 'Could not load your blinds. Check the connection and try again.')}</p>${renderIconButton({ label: 'Retry loading blinds', action: 'refresh', icon: 'refresh', variant: 'secondary' })}</div>` : '';
     const page = desktopOverview ? { items: state.managed, total: state.managed.length } : windowPage(state.managed, visibleManagedCount);
-    const visibleIds = new Set(page.items.map(device => device.enrollment.id));
-    const mobileDevice = mobileMode
-        ? state.managed.find(device => device.enrollment.id === selectedMobileBlindId) || state.managed[0] || null
-        : null;
+    const mobileDevice = mobileMode ? state.managed.find(device => device.enrollment.id === selectedMobileBlindId) || state.managed[0] || null : null;
     if (mobileDevice)
         selectedMobileBlindId = mobileDevice.enrollment.id;
+    const groupsMarkup = mobileMode ? renderMobileHomeGroups({ mobileDevice, empty, loadingError, batchControls }) : renderHomeRoomGroups({ panelMode, desktopOverview, page });
+    const statusSummaryMarkup = state.managed.length ? renderAvailabilitySummary({ readyCount: state.managed.filter(device => device.availability === 'ready').length, totalCount: state.managed.length, available: managedAvailable }) : '';
+    const listMarkup = renderDeviceList({
+        count: state.managed.length, panelMode, mobileMode, headingLevel: 1,
+        cardsMarkup: panelMode ? page.items.map(device => card(device)).join('') : '', emptyMarkup: loadingError || empty, toolbarMarkup: mobileMode ? '' : batchControls,
+        paginationMarkup: mobileMode || desktopOverview ? '' : renderLoadMore({ shown: page.items.length, total: page.total, action: 'more-managed', singular: 'blind', plural: 'blinds' }),
+        headingActionsMarkup: state.managed.length && !panelMode ? renderLinkButton({ label: 'Manage rooms', href: '#rooms', variant: 'secondary' }) : '',
+        statusSummaryMarkup, groupsMarkup,
+    });
+    const demoHint = state.demoMode && !hintDismissed && !panelMode && !mobileMode ? `<aside class="demo-hint"><span>${renderIcon('target')} Drag a blind graphic to set its position, or use Open, Stop, and Close for quick moves.</span>${renderDismissButton({ label: 'Dismiss demo hint', action: 'demo-hint-dismiss', variant: 'demo-hint-dismiss' })}</aside>` : '';
+    const supportingSections = renderHomeSupportingSections({ panelMode, mobileMode, activityMarkup: panelMode ? '' : activityPanel(), serviceMarkup: panelMode ? '' : renderServiceSummary(scannerSummary()) });
+    return renderHomeContent({ deviceListMarkup: listMarkup, demoHintMarkup: demoHint, enrollmentConfirmationMarkup: recentEnrollmentMarkup(), supportingMarkup: supportingSections });
+}
+function renderHomeRoomGroups({ panelMode, desktopOverview, page }) {
+    const visibleIds = new Set(page.items.map(device => device.enrollment.id));
     const roomGroups = !panelMode && state.managed.length ? managedRoomGroups(state.managed, state.rooms) : [];
     const visibleRoomGroups = roomGroups.filter(group => group.devices.some(device => visibleIds.has(device.enrollment.id)));
     const roomSectionsMarkup = renderRoomSections(visibleRoomGroups.map(group => ({
-        room: group.room, roomId: group.roomId, presentation: group.presentation,
-        batchMarkup: roomBatchMarkup(group),
+        room: group.room, roomId: group.roomId, presentation: group.presentation, batchMarkup: roomBatchMarkup(group),
         cardsMarkup: group.devices.filter(device => visibleIds.has(device.enrollment.id)).map(device => card(device, !desktopOverview, false, desktopOverview)).join(''),
     })));
-    const roomGroupsMarkup = (desktopOverview && state.managed.length > 0) || visibleRoomGroups.length > 0 ? renderRoomCollection({ groupsMarkup: roomSectionsMarkup }) : '';
-    const mobilePicker = mobileMode && state.managed.length > 1 ? renderChoiceField({
+    return desktopOverview && state.managed.length > 0 || visibleRoomGroups.length > 0 ? renderRoomCollection({ groupsMarkup: roomSectionsMarkup }) : '';
+}
+function renderMobileHomeGroups({ mobileDevice, empty, loadingError, batchControls }) {
+    const mobilePicker = state.managed.length > 1 ? renderChoiceField({
         id: 'mobile-blind-picker', label: 'Choose a blind', name: 'blind', selectedValue: mobileDevice?.enrollment.id || '',
-        options: state.managed.map(device => ({
-            value: device.enrollment.id,
-            label: `${device.enrollment.room || 'Unassigned'} · ${device.enrollment.label || 'Blind'}`,
-        })),
+        options: state.managed.map(device => ({ value: device.enrollment.id, label: `${device.enrollment.room || 'Unassigned'} · ${device.enrollment.label || 'Blind'}` })),
         dataAttribute: 'data-mobile-blind-picker',
     }) : '';
-    const groupsMarkup = mobileMode
-        ? `<div class="mobile-focus-view">${mobilePicker}${mobileDevice ? `<div class="mobile-focus-device">${card(mobileDevice, true, true)}</div>` : `<div class="mobile-focus-empty">${empty}</div>`}${batchControls}</div>`
-        : roomGroupsMarkup;
-    const listMarkup = renderDeviceList({
-        count: state.managed.length, panelMode, mobileMode, headingLevel: 1,
-        cardsMarkup: panelMode ? page.items.map(device => card(device)).join('') : '', emptyMarkup: empty, toolbarMarkup: mobileMode ? '' : batchControls,
-        paginationMarkup: mobileMode || desktopOverview ? '' : renderLoadMore({ shown: page.items.length, total: page.total, action: 'more-managed', singular: 'blind', plural: 'blinds' }),
-        headingActionsMarkup: state.managed.length && !panelMode ? renderLinkButton({ label: 'Manage rooms', href: '#rooms', variant: 'secondary' }) : '',
-        statusSummaryMarkup: state.managed.length ? renderAvailabilitySummary({ readyCount: state.managed.filter(device => device.availability === 'ready').length, totalCount: state.managed.length, available: managedAvailable }) : '',
-        groupsMarkup,
-    });
-    const serviceMarkup = renderServiceSummary(scannerSummary());
-    const demoHint = state.demoMode && !hintDismissed && !panelMode && !mobileMode ? `<aside class="demo-hint"><span>${renderIcon('target')} Drag a blind graphic to set its position, or use Open, Stop, and Close for quick moves.</span>${renderDismissButton({ label: 'Dismiss demo hint', action: 'demo-hint-dismiss', variant: 'demo-hint-dismiss' })}</aside>` : '';
-    const supportingSections = renderHomeSupportingSections({
-        panelMode,
-        mobileMode,
-        activityMarkup: panelMode ? '' : activityPanel(),
-        serviceMarkup: panelMode ? '' : serviceMarkup,
-    });
-    return renderHomeContent({ deviceListMarkup: listMarkup, demoHintMarkup: demoHint, enrollmentConfirmationMarkup: recentEnrollmentMarkup(), supportingMarkup: supportingSections });
+    const mobileContent = mobileDevice ? `<div class="mobile-focus-device">${card(mobileDevice, true, true)}</div>` : `<div class="mobile-focus-empty">${loadingError || empty}</div>`;
+    return `<div class="mobile-focus-view">${mobilePicker}${mobileContent}${batchControls}</div>`;
 }
 function recentEnrollmentMarkup() {
     if (!recentEnrollmentConfirmation)
