@@ -696,6 +696,28 @@ export function renderTopbarActions({ blindCount = 0, panelMode = false, mobileM
     const addAction = demoMode || inSettings ? '' : renderAddBlindButton();
     return `${status}${panelCount}${demoBadge}${serviceButton}${demoReset}${addAction}${themeControl}${refreshButton}`;
 }
+export function renderAvailabilitySummary({ readyCount, totalCount, available }) {
+    const total = Math.max(0, Math.floor(totalCount));
+    if (!available) {
+        const label = `Ready status unavailable; ${total} ${total === 1 ? 'blind' : 'blinds'} last known`;
+        return `<p class="availability-summary availability-summary--unknown" role="status" aria-label="${escapeHtml(label)}">Ready status unavailable · ${total} last known</p>`;
+    }
+    const ready = Math.max(0, Math.min(total, Math.floor(readyCount)));
+    const attention = total - ready;
+    const attentionText = `${attention} ${attention === 1 ? 'blind needs' : 'blinds need'} attention`;
+    return `<p class="availability-summary" role="status" aria-label="${escapeHtml(`${ready} ready, ${attentionText}`)}">${ready} ready · ${attentionText}</p>`;
+}
+export function renderRefreshStatus({ disconnected, issues, lastSuccessfulRefreshAt, now = Date.now() }) {
+    const heading = disconnected ? 'Disconnected · showing last known data' : 'Some data could not be refreshed';
+    const message = disconnected
+        ? 'Control actions are paused until the blind list can be refreshed.'
+        : 'Showing successful sections and last known values for sections that could not be refreshed.';
+    const issueMarkup = issues.length ? `<ul class="refresh-status__issues">${issues.map(issue => `<li><strong>${escapeHtml(issue.label)}:</strong> ${escapeHtml(issue.error)} ${issue.lastSuccessAt ? `Last successful read ${renderRelativeTime(issue.lastSuccessAt, now)}.` : 'No successful read yet.'}</li>`).join('')}</ul>` : '';
+    const lastSuccess = lastSuccessfulRefreshAt
+        ? `Last successful refresh: ${renderRelativeTime(lastSuccessfulRefreshAt, now)}.`
+        : 'No complete refresh has succeeded yet.';
+    return `<section class="refresh-status refresh-status--${disconnected ? 'disconnected' : 'partial'}" role="status" aria-label="${disconnected ? 'Connection status' : 'Refresh status'}" data-refresh-status><div class="refresh-status__copy"><h2>${heading}</h2><p>${message}</p><p class="refresh-status__last-success">${lastSuccess}</p>${issueMarkup}</div>${renderButton({ label: 'Retry refresh', action: 'refresh', variant: 'secondary refresh-status__retry', icon: 'refresh' })}</section>`;
+}
 function renderNavigationItem({ href, label, icon, active = false, className = 'navigation-item', labelClass = '' }) {
     const safeLabelClass = labelClass ? ` class="${escapeHtml(labelClass)}"` : '';
     return `<a class="${escapeHtml(className)}" href="${escapeHtml(href)}" aria-label="${escapeHtml(label)}"${active ? ' aria-current="page"' : ''}>${icon ? iconMarkup(icon) : ''}<span${safeLabelClass}>${escapeHtml(label)}</span></a>`;

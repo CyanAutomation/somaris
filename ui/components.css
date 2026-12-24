@@ -13,6 +13,17 @@
 .button.icon-link-button .ui-icon{width:21px;height:21px}
 .back-navigation .icon-link-button{margin-top:36px}
 .topbar-device-count{color:var(--color-muted);font-size:13px;font-weight:700;white-space:nowrap}
+.refresh-status{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;margin:0 0 16px;padding:14px 16px;border:1px solid var(--color-border);border-radius:16px;background:var(--color-surface)}
+.refresh-status__copy{min-width:0}
+.refresh-status h2{margin:0 0 5px;font-size:16px;line-height:1.3}
+.refresh-status p{margin:5px 0 0;color:var(--color-muted);font-size:13px;line-height:1.45}
+.refresh-status--disconnected{border-color:var(--token-danger-border);background:var(--token-danger-bg)}
+.refresh-status--disconnected h2{color:var(--color-danger)}
+.refresh-status--partial h2{color:var(--color-warn)}
+.refresh-status__issues{display:grid;gap:5px;margin:8px 0 0;padding-inline-start:20px;color:var(--color-muted);font-size:12px;line-height:1.45}
+.refresh-status__retry{flex:none;min-height:44px;padding:9px 14px}
+.availability-summary--unknown{color:var(--color-warn)}
+@media(max-width:600px){.refresh-status{align-items:stretch;flex-direction:column}.refresh-status__retry{align-self:flex-start}}
 .controls .button{display:flex;align-items:center;justify-content:center;gap:8px}
 .discovery-group+.discovery-group{margin-block-start:28px}
 .discovery-group__heading{margin-block:20px 12px}

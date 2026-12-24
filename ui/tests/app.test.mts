@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {parseHTML} from 'linkedom';
-import {activityMessage, availability, batchEligibleCount, buildCommandRequestBody, closedPercentFromOpenPercent, commandAwareMovementStatus, commandMessage, displayPreferenceFrom, escapeHtml, gattReadinessLabel, gattTransportEvidenceLabel, handleCommandPollFailure, isThemePreference, motionFeedbackLabel, nextDisplayPreference, observationFor, openPercentFromClosedPercent, pageRouteFromHash, positionCommandMessage, refreshCommandTelemetry, refreshService, relativeAt, renderDashboardRoomHeading, resetDemo, resolveDisplayMode, shouldPauseRefresh, updateFieldError, validateDisplayName, validateNewRoomName} from '../app.mjs';
+import {activityMessage, availability, batchEligibleCount, buildCommandRequestBody, closedPercentFromOpenPercent, commandAwareMovementStatus, commandMessage, displayPreferenceFrom, escapeHtml, gattReadinessLabel, gattTransportEvidenceLabel, handleCommandPollFailure, isThemePreference, motionFeedbackLabel, nextDisplayPreference, observationFor, openPercentFromClosedPercent, pageRouteFromHash, positionCommandMessage, refreshCommandTelemetry, refreshService, relativeAt, renderDashboardRoomHeading, requestRead, resetDemo, resolveDisplayMode, shouldPauseRefresh, updateFieldError, validateDisplayName, validateNewRoomName} from '../app.mjs';
 import type {ActivityEntry, ApiError, ApiRequest, BatchState, CommandRecord, DashboardState, ManagedDevice, Notification, RefreshTarget} from '../types.mjs';
 
 type CommandTarget = RefreshTarget & {
@@ -88,6 +88,15 @@ test('availability and relative timestamps use plain language',()=>{
  assert.equal(relativeAt('2026-11-16T11:57:00.000Z',Date.parse('2026-11-16T12:00:00.000Z')),'Last heard from 3 min ago');
  assert.equal(relativeAt('2026-11-15T12:00:00.000Z',Date.parse('2026-11-16T12:00:00.000Z')),'Last heard from 1 day ago');
  assert.equal(relativeAt(null,Date.parse('2026-11-16T12:00:00.000Z')),'No observation recorded');
+});
+
+test('read requests abort when their bounded deadline expires',async()=>{
+ const request:ApiRequest=(_path,options)=>new Promise((_resolve,reject)=>{
+  const signal=options?.signal;
+  if(!signal)throw new Error('Expected a request deadline signal.');
+  signal.addEventListener('abort',()=>reject(signal.reason),{once:true});
+ });
+ await assert.rejects(requestRead(request,'/api/test/hung',15),{name:'TimeoutError'});
 });
 
 test('refresh pauses while a drag, focused input, or confirmation is active',()=>{
@@ -469,6 +478,7 @@ test('managed device cards preserve targets, status details, and panel safety st
   demoMode:false,managed:[],rooms:[],observations:[],diagnostics:null,activity:[],commands:{},batch:null,
   serviceError:null,confirmingRemovalId:null,pendingRemovalFocusId:null,removingEnrollmentId:null,
   busy:new Set(),reconciliationRequired:new Set(),tokens:{},simulators:null,
+  lastSuccessfulRefreshAt:null,refreshSections:{managed:{lastSuccessAt:null,error:null},observations:{lastSuccessAt:null,error:null},diagnostics:{lastSuccessAt:null,error:null},simulators:{lastSuccessAt:null,error:null},activity:{lastSuccessAt:null,error:null},rooms:{lastSuccessAt:null,error:null}},
   notify:()=>{},dismissNotification:()=>{},
  };
  const device: ManagedDevice = {
@@ -799,6 +809,38 @@ test('service refresh loads recent activity and activity descriptions stay reada
  assert.equal(activityMessage({kind:'command',action:'set_position',subject:'Hallway Blinds',status:'connection_failed'}), 'Position command not sent · could not connect · Hallway Blinds');
  assert.equal(activityMessage({kind:'command',action:'close',subject:'Study blind',status:'write_failed'}), 'Close command delivery uncertain · check reported position · Study blind');
  assert.equal(activityMessage({kind:'enrollment_removed', subject:'Study blind'}), 'Removed Study blind');
+});
+
+test('partial reads preserve the last authoritative room catalog while applying successful sections',async()=>{
+ const {refreshService}=await import('../app.mjs');
+ const previousRoom={id:'room-old',name:'Old room',blind_count:2};
+ const nextDevices=[
+  {enrollment:{id:'blind-1',room:'New room',room_id:'room-new'},availability:'ready'},
+  {enrollment:{id:'blind-2',room:'New room',room_id:'room-new'},availability:'ready'},
+ ];
+ const target:RefreshTarget&{
+  lastSuccessfulRefreshAt?:string|null;
+  refreshSections?:Record<string,{lastSuccessAt:string|null;error:string|null}>;
+ }={managed:[{enrollment:{id:'blind-old'}}],rooms:[previousRoom],observations:[],activity:[],serviceError:null,lastSuccessfulRefreshAt:null};
+ const request:ApiRequest=async path=>{
+  if(path==='/api/control/v1/devices')return nextDevices;
+  if(path==='/api/v1/devices')return [];
+  if(path==='/api/v1/diagnostics')return {scanner:{adapter_available:true}};
+  if(path==='/api/dev/simulators')return [];
+  if(path==='/api/control/v1/audit-log')throw new Error('Audit read failed');
+  if(path==='/api/control/v1/rooms')throw new Error('Room read failed');
+  throw new Error(`Unexpected request: ${path}`);
+ };
+
+ await refreshService(target,request);
+
+ assert.equal(target.managed?.[0]?.enrollment.id,'blind-1');
+ assert.deepEqual(target.rooms,[previousRoom]);
+ assert.equal(target.serviceError,null);
+ assert.match(target.refreshSections?.activity.error||'',/Audit read failed/);
+ assert.match(target.refreshSections?.rooms.error||'',/Room read failed/);
+ assert.equal(target.refreshSections?.rooms.lastSuccessAt,null);
+ assert.equal(target.lastSuccessfulRefreshAt,null);
 });
 
 test('service refresh errors notify once per outage and announce recovery', async () => {
