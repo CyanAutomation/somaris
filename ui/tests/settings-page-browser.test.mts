@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {chromium,type Browser,type Route} from 'playwright';
+import type {Page} from 'playwright';
 import {openDashboard} from './dashboard-browser.mjs';
 
 let browser:Browser;
@@ -64,6 +65,68 @@ async function openSettings(width=1280,height=900,device='Desktop Chrome',route=
  await page.locator('[data-settings-heading]').waitFor();
  return page;
 }
+
+async function installWaitingWorkerMock(page:Page):Promise<void>{
+ await page.addInitScript(()=>{
+  const messages:unknown[]=[];
+  const listeners:Record<string,((event:unknown)=>void)|undefined>={};
+  const waiting={postMessage:(message:unknown)=>messages.push(message)};
+  const registration={waiting,installing:null,addEventListener:()=>{}};
+  const container={controller:{},register:async()=>registration,getRegistration:async()=>registration,addEventListener:(type:string,listener:(event:unknown)=>void)=>{listeners[type]=listener;}};
+  Object.defineProperty(navigator,'serviceWorker',{configurable:true,value:container});
+  Object.assign(window,{__swHarness:{messages,listeners}});
+ });
+}
+
+test('app defers a waiting service worker while the service settings draft is unsaved',async()=>{
+ const page=await openDashboard(browser,'Desktop Chrome',1280,900,fixtureApi);
+ try{
+  await installWaitingWorkerMock(page);
+  await page.reload();
+  await page.goto('http://somaris.test/#settings/service');
+  await page.locator('#setting-log_level').waitFor();
+  await page.locator('[data-update-status]').waitFor();
+  await page.locator('#setting-log_level').selectOption('debug');
+  await page.keyboard.press('Tab');
+  await page.locator('.settings-draft-status').getByText('Unsaved changes').waitFor();
+  await page.locator('[data-action="pwa-update"]').evaluate(element=>(element as HTMLButtonElement).click());
+  assert.deepEqual(await page.evaluate(()=>((window as unknown as Window&{__swHarness:{messages:unknown[]}}).__swHarness.messages)),[]);
+  assert.match(await page.locator('[data-update-status]').innerText(),/reload after the current work is safe/i);
+ }finally{await page.close();}
+});
+
+test('app defers waiting-worker activation until mocked dashboard reads finish',async()=>{
+ let holdNextRead=false;
+ let resolveHeldRead!:()=>void;
+ let releaseRead!:()=>void;
+ const heldRead=new Promise<void>(resolve=>{resolveHeldRead=resolve;});
+ const readGate=new Promise<void>(resolve=>{releaseRead=resolve;});
+ const page=await openDashboard(browser,'Desktop Chrome',1280,900,async route=>{
+  const request=route.request();
+  if(holdNextRead&&request.method()==='GET'&&new URL(request.url()).pathname==='/api/control/v1/devices'){
+   holdNextRead=false;
+   resolveHeldRead();
+   await readGate;
+   await route.fulfill({json:{data:[]}});
+   return true;
+  }
+  return false;
+ });
+ try{
+  await installWaitingWorkerMock(page);
+  await page.reload();
+  await page.locator('[data-device-card]').first().waitFor();
+  await page.locator('[data-update-status]').waitFor();
+  holdNextRead=true;
+  await page.getByRole('button',{name:'Refresh'}).click();
+  await heldRead;
+  await page.locator('[data-action="pwa-update"]').evaluate(element=>(element as HTMLButtonElement).click());
+  assert.deepEqual(await page.evaluate(()=>((window as unknown as Window&{__swHarness:{messages:unknown[]}}).__swHarness.messages)),[]);
+  releaseRead();
+  await page.waitForFunction(()=>((window as unknown as Window&{__swHarness:{messages:unknown[]}}).__swHarness.messages).length===1);
+  assert.deepEqual(await page.evaluate(()=>((window as unknown as Window&{__swHarness:{messages:unknown[]}}).__swHarness.messages)),[{type:'SKIP_WAITING'}]);
+ }finally{releaseRead();await page.close();}
+});
 
 test('settings sections deep-link, update navigation state, and support browser history and keyboard focus',async()=>{
  const page=await openSettings();

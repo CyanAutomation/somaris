@@ -44,6 +44,7 @@ import {
   renderMobileTabs,
   renderSnackbar,
   renderSnackbarRegion,
+  renderUpdateStatus,
 } from './components.mjs';
 import {UI_PAGE_SIZE, windowPage, renderLoadMore} from './pagination.mjs';
 import {changeAdministratorPassphrase,passphraseConfirmationError,passphraseLengthError} from './admin-auth.mjs';
@@ -236,6 +237,9 @@ const snackbarRoot = typeof document === 'undefined' ? null : document.querySele
 let renderSnackbars: (items: SnackbarItem[]) => void = () => {};
 const snackbarQueue = new SnackbarQueue({onChange:items => renderSnackbars(items)});
 const state: DashboardState = {demoMode:false, managed:[], rooms:[], observations:[], diagnostics:null, activity:[], commands:{}, batch:null, serviceError:null, confirmingRemovalId:null, pendingRemovalFocusId:null, removingEnrollmentId:null, busy:new Set(), reconciliationRequired:new Set(), tokens:{}, simulators:null, notify:item=>snackbarQueue.push(item), dismissNotification:key=>snackbarQueue.dismissByKey(key)};
+let pendingApiOperations=0;
+let serviceWorkerUpdateAvailable=false;
+let serviceWorkerUpdateHandler: ReturnType<typeof createServiceWorkerUpdateHandler>|null=null;
 let recentEnrollmentConfirmation: {id:string;label:string;room:string|null}|null=null;
 let visibleManagedCount = UI_PAGE_SIZE;
 let visibleNearbyCount = UI_PAGE_SIZE;
@@ -301,9 +305,21 @@ function apiError(error: unknown): ApiError {
 function errorMessage(error: unknown): string {
  return error instanceof Error ? error.message : String(error);
 }
+function apiRequestSettled():void {
+ pendingApiOperations=Math.max(0,pendingApiOperations-1);
+ serviceWorkerUpdateHandler?.onSafeStateChange();
+ if(serviceWorkerUpdateAvailable||serviceWorkerUpdateHandler?.activationPending||serviceWorkerUpdateHandler?.reloadPending)render();
+}
+async function trackedFetchResponse(input:RequestInfo|URL,init?:RequestInit):Promise<{response:Response;body:unknown}> {
+ pendingApiOperations++;
+ try{
+  const response=await fetch(input,init);
+  const body:unknown=await response.json().catch(()=>({}));
+  return {response,body};
+ }finally{apiRequestSettled();}
+}
 async function api<T = unknown>(path: string, options: RequestInit = {}, recoverExpiredSession = true): Promise<T> {
- const response = await fetch(path, {cache:'no-store', credentials:'same-origin', ...options});
- const body: unknown = await response.json().catch(() => ({}));
+ const {response,body} = await trackedFetchResponse(path, {cache:'no-store', credentials:'same-origin', ...options});
  const envelope = isRecord(body) ? body : {};
  const errorValue = isRecord(envelope.error) ? envelope.error : {};
  if (!response.ok) {
@@ -1386,8 +1402,7 @@ function loadServerSettings(force=false): Promise<void> {
  if(force){serverSettings=null;serverSettingsError=null;serverSettingsEtag=null;adminAuthError=null;}
  serverSettingsLoad=(async()=>{
   try{
-   const response=await fetch('/api/control/v1/settings',{cache:'no-store',credentials:'same-origin'});
-   const body:unknown=await response.json().catch(()=>({}));
+   const {response,body}=await trackedFetchResponse('/api/control/v1/settings',{cache:'no-store',credentials:'same-origin'});
    if(!response.ok){
     const error=isRecord(body)&&isRecord(body.error)?body.error:{};
     throw new Error(String(error.message??`Request failed (${response.status})`));
@@ -1437,6 +1452,58 @@ function commitMarkup(target:HTMLElement,markup:string,forceReplace:boolean,rout
  if(!forceReplace&&!routeChanged)reconcileMarkup(target,markup,{preservePositionId:positionInteractionId});
  else target.innerHTML=markup;
 }
+export type ServiceWorkerSafetySnapshot={
+ pendingApiOperations:number;
+ serverSettingsLoadPending:boolean;
+ busyCommandCount:number;
+ batchLocked:boolean;
+ serviceSettingsSaving:boolean;
+ serviceSettingsDirty:boolean;
+ portableConfigImporting:boolean;
+ portableConfigPreviewPending:boolean;
+ portableConfigPreviewReady:boolean;
+ portableConfigFileSelected:boolean;
+ positionInteraction:boolean;
+ focusedEditable:boolean;
+};
+export function serviceWorkerUpdateIsSafe(snapshot:ServiceWorkerSafetySnapshot):boolean {
+ return snapshot.pendingApiOperations===0
+  &&!snapshot.serverSettingsLoadPending
+  &&snapshot.busyCommandCount===0
+  &&!snapshot.batchLocked
+  &&!snapshot.serviceSettingsSaving
+  &&!snapshot.serviceSettingsDirty
+  &&!snapshot.portableConfigImporting
+  &&!snapshot.portableConfigPreviewPending
+  &&!snapshot.portableConfigPreviewReady
+  &&!snapshot.portableConfigFileSelected
+  &&!snapshot.positionInteraction
+  &&!snapshot.focusedEditable;
+}
+function serviceWorkerUpdateSafe():boolean {
+ const active=document.activeElement;
+ const focusedEditable=active instanceof HTMLElement&&!!app?.contains(active)
+  &&(active.matches('input,select,textarea')||active.isContentEditable);
+ const portableSnapshot=portableConfigImport.snapshot;
+ return serviceWorkerUpdateIsSafe({
+  pendingApiOperations,
+  serverSettingsLoadPending:serverSettingsLoad!==null,
+  busyCommandCount:state.busy.size,
+  batchLocked:blindBatchIsLocked(state.batch),
+  serviceSettingsSaving,
+  serviceSettingsDirty:serviceSettingsHasChanges(serviceSettingsDraft,serverSettings),
+  portableConfigImporting,
+  portableConfigPreviewPending:portableSnapshot.pending,
+  portableConfigPreviewReady:portableSnapshot.previewReady,
+  portableConfigFileSelected:portableConfigSelectedFile!==null,
+  positionInteraction,
+  focusedEditable,
+ });
+}
+function updateStatusMarkup():string {
+ if(!serviceWorkerUpdateAvailable&&!serviceWorkerUpdateHandler?.activationPending&&!serviceWorkerUpdateHandler?.reloadPending)return '';
+ return renderUpdateStatus({busy:!serviceWorkerUpdateSafe(),activationPending:!!serviceWorkerUpdateHandler?.activationPending,reloadPending:!!serviceWorkerUpdateHandler?.reloadPending});
+}
 function render(forceReplace=false): void {
  if(!app)return;
  pendingQuietRender=false;
@@ -1466,7 +1533,7 @@ function render(forceReplace=false): void {
   if(!app||revision!==pageRenderRevision||route!==page())return;
   app.removeAttribute('aria-busy');
   app.removeAttribute('aria-label');
-  const markup=`${state.demoMode?renderDemoBanner():''}${content}${document.documentElement.dataset.displayMode==='panel'?'':renderMobileTabs(route)}`;
+  const markup=`${updateStatusMarkup()}${state.demoMode?renderDemoBanner():''}${content}${document.documentElement.dataset.displayMode==='panel'?'':renderMobileTabs(route)}`;
   commitMarkup(app,markup,forceReplace,routeChanged);
   restoreOpenDisclosures(app,openDisclosures);
   for(const input of app.querySelectorAll<HTMLInputElement>('[data-codepoint-min], [data-codepoint-max]'))syncPassphraseLengthValidity(input);
@@ -1476,11 +1543,8 @@ function render(forceReplace=false): void {
   restoreRenderFocus(app,{action:focusedAction,positionGraphic:focusedPositionGraphic,positionInput:focusedPositionInput,inputId:focusedInputId,summaryIndex:focusedSummaryIndex,routeChanged});
   document.title=documentTitleForRoute(route);
   if(routeChanged)focusRouteHeading(app);
-  if(isSettingsRoute(route)){
-   window.scrollTo({top:scrollPositionAfterRender({routeChanged,scrollY,routeScrollY:routeScrollPositions.get(route)}),behavior:'instant'});
-  }else{
-   window.scrollTo({top:scrollPositionAfterRender({routeChanged,scrollY,routeScrollY:routeScrollPositions.get(route)}),behavior:'instant'});
-  }
+  serviceWorkerUpdateHandler?.onSafeStateChange();
+  window.scrollTo({top:scrollPositionAfterRender({routeChanged,scrollY,routeScrollY:routeScrollPositions.get(route)}),behavior:'instant'});
   lastCommittedRoute=route;
  };
  if(route==='add'&&addPageModule.loaded){
@@ -1967,43 +2031,91 @@ async function undoBatchTargets(): Promise<void> {
  }
 }
 
-export function createServiceWorkerUpdateHandler(reload:()=>void): {
+export function createServiceWorkerUpdateHandler(reload:()=>void,isSafeToReload:()=>boolean=()=>true): {
  requestActivation:(worker:Pick<ServiceWorker,'postMessage'>|null|undefined)=>void;
  onControllerChange:()=>void;
+ onUpdateActivated:()=>void;
+ onSafeStateChange:()=>void;
+ readonly activationPending:boolean;
+ readonly reloadPending:boolean;
 } {
- let expectingControllerChange=false;
- return {
-  requestActivation(worker){
+ let pendingWorker:Pick<ServiceWorker,'postMessage'>|null=null;
+ let activationRequested=false;
+ let reloadIsPending=false;
+ let reloadStarted=false;
+ const tryReload=():void=>{
+  if(reloadStarted){reloadIsPending=false;return;}
+  if(!reloadIsPending||!isSafeToReload())return;
+  reloadIsPending=false;
+  reloadStarted=true;
+  reload();
+ };
+ const handler={
+  requestActivation(worker:Pick<ServiceWorker,'postMessage'>|null|undefined){
    if(!worker)return;
-   expectingControllerChange=true;
+   if(!isSafeToReload()){
+    pendingWorker=worker;
+    return;
+   }
+   pendingWorker=null;
+   activationRequested=true;
    worker.postMessage({type:'SKIP_WAITING'});
   },
   onControllerChange(){
-   if(!expectingControllerChange)return;
-   expectingControllerChange=false;
-   reload();
+   if(!activationRequested)return;
+   activationRequested=false;
+   reloadIsPending=true;
+   tryReload();
   },
+  onUpdateActivated(){reloadIsPending=true;tryReload();},
+  onSafeStateChange(){
+   if(pendingWorker&&isSafeToReload()){
+    const worker=pendingWorker;
+    pendingWorker=null;
+    activationRequested=true;
+    worker.postMessage({type:'SKIP_WAITING'});
+   }
+   tryReload();
+  },
+  get activationPending(){return pendingWorker!==null||activationRequested;},
+  get reloadPending(){return reloadIsPending;},
  };
+ return handler;
 }
 
-const serviceWorkerUpdateHandler=createServiceWorkerUpdateHandler(()=>globalThis.location.reload());
+serviceWorkerUpdateHandler=createServiceWorkerUpdateHandler(()=>globalThis.location.reload(),serviceWorkerUpdateSafe);
 
 async function activateWaitingWorker(): Promise<void> {
  const registration=await navigator.serviceWorker?.getRegistration('/');
- serviceWorkerUpdateHandler.requestActivation(registration?.waiting);
+ serviceWorkerUpdateHandler?.requestActivation(registration?.waiting);
+ render();
 }
 
 async function registerServiceWorker(): Promise<void> {
  if(!('serviceWorker' in navigator))return;
+ const updateHandler=serviceWorkerUpdateHandler;
+ if(!updateHandler)return;
  try{
   const registration=await navigator.serviceWorker.register('/sw.js',{scope:'/'});
-  const announce=()=>snackbarQueue.push({key:'pwa-update',message:'A Somaris update is ready to install.',tone:'info',duration:8000,action:{label:'Install update',action:'pwa-update',icon:'refresh'}});
+  const announce=()=>{serviceWorkerUpdateAvailable=true;render();};
   if(registration.waiting&&navigator.serviceWorker.controller)announce();
   registration.addEventListener('updatefound',()=>{
    const worker=registration.installing;
    worker?.addEventListener('statechange',()=>{if(worker.state==='installed'&&navigator.serviceWorker.controller)announce();});
   });
-  navigator.serviceWorker.addEventListener('controllerchange',serviceWorkerUpdateHandler.onControllerChange);
+  navigator.serviceWorker.addEventListener('controllerchange',updateHandler.onControllerChange);
+  navigator.serviceWorker.addEventListener('message',event=>{
+   if(event.data?.type!=='SHELL_UPDATED')return;
+   serviceWorkerUpdateAvailable=false;
+   serviceWorkerUpdateHandler?.onUpdateActivated();
+   render();
+  });
+  const updateSafetyChanged=()=>{
+   serviceWorkerUpdateHandler?.onSafeStateChange();
+   if(serviceWorkerUpdateAvailable||serviceWorkerUpdateHandler?.activationPending||serviceWorkerUpdateHandler?.reloadPending)render();
+  };
+  app?.addEventListener('focusout',updateSafetyChanged);
+  app?.addEventListener('change',updateSafetyChanged);
  }catch{/* Offline or unsupported browser: the app continues without installation support. */}
 }
 
@@ -2781,13 +2893,12 @@ function settingsFailure(body:unknown,status:number):ApiError {
 async function settingsMutation(path:string,method:'PUT'|'POST',payload:Record<string,unknown>):Promise<void> {
  if(!serverSettingsEtag)await loadServerSettings(true);
  if(!serverSettingsEtag)throw new Error('Refresh the settings before saving changes.');
- const response=await fetch(path,{
+ const {response,body}=await trackedFetchResponse(path,{
   method,
   credentials:'same-origin',
   headers:{'Content-Type':'application/json','If-Match':serverSettingsEtag},
   body:JSON.stringify(payload),
  });
- const body:unknown=await response.json().catch(()=>({}));
  if(!response.ok){
   const error=settingsFailure(body,response.status);
   if(response.status===412)await loadServerSettings(true);
@@ -2901,8 +3012,7 @@ async function exportPortableConfig():Promise<void> {
  try{
   const versionControl=document.querySelector<HTMLSelectElement>('[data-config-export-version]');
   const version=versionControl?.value==='1'?1:2;
-  const response=await fetch(`/api/control/v1/config/export?version=${version}`,{cache:'no-store',credentials:'same-origin'});
-  const body:unknown=await response.json().catch(()=>({}));
+  const {response,body}=await trackedFetchResponse(`/api/control/v1/config/export?version=${version}`,{cache:'no-store',credentials:'same-origin'});
   if(!response.ok)throw settingsFailure(body,response.status);
   if(!isRecord(body)||!isRecord(body.data))throw new Error('The service returned invalid configuration.');
   const configuration:Record<string,unknown>={...body.data};
@@ -2943,19 +3053,17 @@ async function previewPortableConfig():Promise<void> {
  }
  const outcome=await portableConfigImport.preview(
   async()=>{
-   const response=await fetch('/api/control/v1/config/export',{cache:'no-store',credentials:'same-origin'});
-   const body:unknown=await response.json().catch(()=>({}));
+   const {response,body}=await trackedFetchResponse('/api/control/v1/config/export',{cache:'no-store',credentials:'same-origin'});
    if(!response.ok)throw settingsFailure(body,response.status);
    if(!isRecord(body)||!isRecord(body.data))throw new Error('The service returned invalid configuration.');
    return response.headers.get('ETag');
   },
   async(configuration,etag)=>{
-   const response=await fetch('/api/control/v1/config/preview',{
+   const {response,body}=await trackedFetchResponse('/api/control/v1/config/preview',{
     method:'POST',credentials:'same-origin',
     headers:{'Content-Type':'application/json','If-Match':etag},
     body:JSON.stringify(configuration),
    });
-   const body:unknown=await response.json().catch(()=>({}));
    if(!response.ok)throw settingsFailure(body,response.status);
    const uiChanges=[] as NonNullable<PortableConfigPreview['ui_changes']>;
    const currentUi={theme:portableThemeFromPreference(themePreference),display_mode:displayPreference};
@@ -2992,12 +3100,11 @@ async function applyPortableConfig():Promise<void> {
  portableConfigImporting=true;
  render();
  try{
-  const response=await fetch('/api/control/v1/config/import',{
+  const {response,body}=await trackedFetchResponse('/api/control/v1/config/import',{
    method:'POST',credentials:'same-origin',
    headers:{'Content-Type':'application/json','If-Match':currentApply.etag},
    body:JSON.stringify(currentApply.configuration),
   });
-  const body:unknown=await response.json().catch(()=>({}));
   if(!response.ok)throw settingsFailure(body,response.status);
   const uiPreferences=currentApply.configuration.ui;
   let uiPreferencesSaved=true;
@@ -3049,7 +3156,7 @@ async function restartService():Promise<void> {
   for(let attempt=0;attempt<8;attempt++){
    await new Promise(resolve=>setTimeout(resolve,750));
    try{
-    const response=await fetch('/api/v1/diagnostics',{cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(2000)});
+    const {response}=await trackedFetchResponse('/api/v1/diagnostics',{cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(2000)});
     if(!response.ok)continue;
     await refresh(true);
     snackbarQueue.push({message:'Somaris responded after the restart request.',tone:'success'});

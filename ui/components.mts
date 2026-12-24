@@ -1039,6 +1039,21 @@ export function renderTopbarActions({
   return `${status}${panelCount}${demoBadge}${serviceButton}${demoReset}${addAction}${themeControl}${refreshButton}`;
 }
 
+export function renderUpdateStatus({busy,activationPending,reloadPending}: {
+ busy:boolean;
+ activationPending:boolean;
+ reloadPending:boolean;
+}):string {
+ const message=reloadPending
+  ?'The new shell is installed. This tab will reload after its current work is safe.'
+  :activationPending
+   ?'Somaris will install the update and reload after the current work is safe.'
+   :busy
+    ?'An update is ready. You can keep working; installing waits for drafts and active operations to finish.'
+    :'An update is ready. Install it when you are ready; Somaris will protect active work.';
+ return `<section class="update-status" role="status" aria-label="Somaris update" data-update-status><div class="update-status__copy"><h2>Dashboard update ready</h2><p>${message}</p></div>${reloadPending?'':renderButton({label:busy?'Install when safe':'Install update',action:'pwa-update',variant:'secondary update-status__install',icon:'refresh'})}</section>`;
+}
+
 function renderNavigationItem({href,label,icon,active=false,className='navigation-item',labelClass=''}:NavigationItemOptions):string {
   const safeLabelClass=labelClass?` class="${escapeHtml(labelClass)}"`:'';
   return `<a class="${escapeHtml(className)}" href="${escapeHtml(href)}" aria-label="${escapeHtml(label)}"${active?' aria-current="page"':''}>${icon?iconMarkup(icon):''}<span${safeLabelClass}>${escapeHtml(label)}</span></a>`;
