@@ -1,0 +1,1094 @@
+use std::{
+    collections::{BTreeSet, HashMap},
+    io::{self, Read},
+    path::Path,
+    time::Duration,
+};
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use futures_util::StreamExt;
+use reqwest::{Client, StatusCode, Url, header};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::{
+    portable_config::{MAX_PORTABLE_CONFIG_BYTES, PortableConfig},
+    rooms::RoomDirectory,
+    settings::SettingsDocument,
+};
+
+pub const CONFIG_SYNC_STATE_VERSION: u32 = 1;
+pub const CONFIG_SYNC_TIMEOUT: Duration = Duration::from_secs(15);
+const CONFIG_SYNC_STATE_MAX_BYTES: usize = 2 * 1024 * 1024;
+const PORTABLE_SETTINGS: &[&str] = &[
+    "simulator_enabled",
+    "log_level",
+    "history_api_enabled",
+    "history_retention",
+    "queue_max_outstanding",
+    "queue_max_queued_per_device",
+    "adapter_concurrency",
+    "adapter_scan_window_ms",
+    "queue_wait_timeout_seconds",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawConfigSource {
+    url: Url,
+}
+
+impl RawConfigSource {
+    pub fn parse(input: &str) -> Result<Self, ConfigSyncError> {
+        let url = Url::parse(input).map_err(|_| ConfigSyncError::InvalidSource)?;
+        let (authority, raw_path) = input
+            .strip_prefix("https://")
+            .and_then(|value| value.split_once('/'))
+            .ok_or(ConfigSyncError::InvalidSource)?;
+        if !input.starts_with("https://")
+            || url.scheme() != "https"
+            || url.host_str() != Some("raw.githubusercontent.com")
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.port().is_some()
+            || authority.contains(':')
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err(ConfigSyncError::InvalidSource);
+        }
+        let segments = raw_path.split('/').collect::<Vec<_>>();
+        if segments.len() < 4
+            || segments
+                .iter()
+                .any(|segment| !is_safe_path_segment(segment))
+        {
+            return Err(ConfigSyncError::InvalidSource);
+        }
+        Ok(Self { url })
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.url.as_str()
+    }
+
+    fn url(&self) -> &Url {
+        &self.url
+    }
+}
+
+fn is_safe_path_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment != "."
+        && segment != ".."
+        && segment
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigSyncError {
+    InvalidSource,
+    Network,
+    Redirect,
+    HttpStatus,
+    ContentType,
+    TooLarge,
+    InvalidUtf8,
+    InvalidConfiguration,
+    InvalidScope,
+    InvalidState,
+    Storage,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawHttpResponse {
+    pub status: u16,
+    pub content_type: Option<String>,
+    pub body: Vec<u8>,
+}
+
+#[async_trait]
+pub trait ConfigHttpTransport: Send + Sync {
+    async fn get(&self, url: &Url) -> Result<RawHttpResponse, ConfigSyncError>;
+}
+
+pub struct ReqwestConfigTransport {
+    client: Client,
+}
+
+impl ReqwestConfigTransport {
+    pub fn new() -> Result<Self, ConfigSyncError> {
+        let client = Client::builder()
+            .timeout(CONFIG_SYNC_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .build()
+            .map_err(|_| ConfigSyncError::Network)?;
+        Ok(Self { client })
+    }
+}
+
+#[async_trait]
+impl ConfigHttpTransport for ReqwestConfigTransport {
+    async fn get(&self, url: &Url) -> Result<RawHttpResponse, ConfigSyncError> {
+        let response = self
+            .client
+            .get(url.clone())
+            .header(header::ACCEPT, "application/json")
+            .send()
+            .await
+            .map_err(|_| ConfigSyncError::Network)?;
+        let status = response.status();
+        if status.is_redirection() {
+            return Err(ConfigSyncError::Redirect);
+        }
+        let content_type = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        if !status.is_success() {
+            return Err(ConfigSyncError::HttpStatus);
+        }
+        if !is_json_content_type(content_type.as_deref()) {
+            return Err(ConfigSyncError::ContentType);
+        }
+        let mut body = Vec::new();
+        let mut stream = response.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|_| ConfigSyncError::Network)?;
+            if body.len().saturating_add(chunk.len()) > MAX_PORTABLE_CONFIG_BYTES {
+                return Err(ConfigSyncError::TooLarge);
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(RawHttpResponse {
+            status: status.as_u16(),
+            content_type,
+            body,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FetchedConfiguration {
+    pub config: PortableConfig,
+    pub source_schema_version: u32,
+    pub raw_sha256: String,
+    pub service_sha256: String,
+}
+
+pub async fn fetch_configuration<T: ConfigHttpTransport>(
+    source: &RawConfigSource,
+    transport: &T,
+) -> Result<FetchedConfiguration, ConfigSyncError> {
+    let response = transport.get(source.url()).await?;
+    if response.status >= 300 && response.status < 400 {
+        return Err(ConfigSyncError::Redirect);
+    }
+    if response.status != StatusCode::OK.as_u16() {
+        return Err(ConfigSyncError::HttpStatus);
+    }
+    if response.body.len() > MAX_PORTABLE_CONFIG_BYTES {
+        return Err(ConfigSyncError::TooLarge);
+    }
+    if !is_json_content_type(response.content_type.as_deref()) {
+        return Err(ConfigSyncError::ContentType);
+    }
+    std::str::from_utf8(&response.body).map_err(|_| ConfigSyncError::InvalidUtf8)?;
+    let config = PortableConfig::parse_bytes(&response.body)
+        .map_err(|_| ConfigSyncError::InvalidConfiguration)?;
+    let source_schema_version = config.source_version();
+    let raw_sha256 = hex::encode(Sha256::digest(&response.body));
+    let service_sha256 = service_digest(&config)?;
+    Ok(FetchedConfiguration {
+        config,
+        source_schema_version,
+        raw_sha256,
+        service_sha256,
+    })
+}
+
+fn is_json_content_type(value: Option<&str>) -> bool {
+    value
+        .and_then(|value| value.split(';').next())
+        .map(str::trim)
+        .is_some_and(|value| {
+            value.eq_ignore_ascii_case("application/json")
+                || value
+                    .to_ascii_lowercase()
+                    .strip_prefix("application/")
+                    .is_some_and(|subtype| subtype.ends_with("+json"))
+        })
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SyncWriteScope {
+    pub settings: BTreeSet<String>,
+    pub room_configuration: bool,
+}
+
+impl SyncWriteScope {
+    pub fn all_portable() -> Self {
+        Self {
+            settings: PORTABLE_SETTINGS
+                .iter()
+                .map(|key| (*key).to_owned())
+                .collect(),
+            room_configuration: true,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), ConfigSyncError> {
+        if self
+            .settings
+            .iter()
+            .any(|key| !PORTABLE_SETTINGS.contains(&key.as_str()))
+        {
+            return Err(ConfigSyncError::InvalidScope);
+        }
+        Ok(())
+    }
+}
+
+pub fn service_digest(config: &PortableConfig) -> Result<String, ConfigSyncError> {
+    let payload = service_payload(config, &SyncWriteScope::all_portable())?;
+    let bytes = serde_json::to_vec(&payload).map_err(|_| ConfigSyncError::InvalidConfiguration)?;
+    Ok(hex::encode(Sha256::digest(bytes)))
+}
+
+pub fn scoped_service_digest(
+    config: &PortableConfig,
+    scope: &SyncWriteScope,
+) -> Result<String, ConfigSyncError> {
+    let payload = scoped_service_payload(config, scope)?;
+    let bytes = serde_json::to_vec(&payload).map_err(|_| ConfigSyncError::InvalidConfiguration)?;
+    Ok(hex::encode(Sha256::digest(bytes)))
+}
+
+pub fn scoped_service_payload(
+    config: &PortableConfig,
+    scope: &SyncWriteScope,
+) -> Result<Value, ConfigSyncError> {
+    scope.validate()?;
+    service_payload(config, scope)
+}
+
+fn service_payload(
+    config: &PortableConfig,
+    scope: &SyncWriteScope,
+) -> Result<Value, ConfigSyncError> {
+    let unique_room_ids = config
+        .rooms
+        .iter()
+        .map(|room| room.id)
+        .collect::<BTreeSet<_>>();
+    if unique_room_ids.len() != config.rooms.len() {
+        return Err(ConfigSyncError::InvalidConfiguration);
+    }
+    let mut payload =
+        serde_json::to_value(config).map_err(|_| ConfigSyncError::InvalidConfiguration)?;
+    let object = payload
+        .as_object_mut()
+        .ok_or(ConfigSyncError::InvalidConfiguration)?;
+    object.remove("ui");
+    object.insert(
+        "source_schema_version".to_owned(),
+        json!(config.source_version()),
+    );
+    let settings = object
+        .get_mut("settings")
+        .and_then(Value::as_object_mut)
+        .ok_or(ConfigSyncError::InvalidConfiguration)?;
+    settings.retain(|key, _| scope.settings.contains(key));
+    let rooms = if scope.room_configuration {
+        let mut rooms = object
+            .remove("rooms")
+            .and_then(|rooms| rooms.as_array().cloned())
+            .ok_or(ConfigSyncError::InvalidConfiguration)?;
+        rooms.sort_by(|left, right| {
+            left.get("id")
+                .and_then(Value::as_str)
+                .cmp(&right.get("id").and_then(Value::as_str))
+        });
+        Value::Array(rooms)
+    } else {
+        Value::Array(Vec::new())
+    };
+    object.insert("rooms".to_owned(), rooms);
+    Ok(payload)
+}
+
+pub fn managed_projection(
+    config: &PortableConfig,
+    scope: &SyncWriteScope,
+) -> Result<Value, ConfigSyncError> {
+    projection_from_payload(scoped_service_payload(config, scope)?)
+}
+
+pub fn current_managed_projection(
+    document: &SettingsDocument,
+    environment: &HashMap<String, String>,
+    rooms: &RoomDirectory,
+    scope: &SyncWriteScope,
+) -> Result<Value, ConfigSyncError> {
+    let config = PortableConfig::from_saved(document, environment, rooms.list());
+    managed_projection(&config, scope)
+}
+
+fn projection_from_payload(mut payload: Value) -> Result<Value, ConfigSyncError> {
+    let object = payload
+        .as_object_mut()
+        .ok_or(ConfigSyncError::InvalidConfiguration)?;
+    let rooms = object
+        .remove("rooms")
+        .and_then(|rooms| rooms.as_array().cloned())
+        .ok_or(ConfigSyncError::InvalidConfiguration)?;
+    let mut room_map = Map::new();
+    for room in rooms {
+        let id = room
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or(ConfigSyncError::InvalidConfiguration)?;
+        room_map.insert(id.to_owned(), room);
+    }
+    let settings = object
+        .remove("settings")
+        .ok_or(ConfigSyncError::InvalidConfiguration)?;
+    Ok(json!({"settings":settings,"rooms":room_map}))
+}
+
+pub fn managed_projection_as_config(projection: &Value) -> Result<PortableConfig, ConfigSyncError> {
+    let object = projection
+        .as_object()
+        .ok_or(ConfigSyncError::InvalidConfiguration)?;
+    let settings = object
+        .get("settings")
+        .and_then(Value::as_object)
+        .ok_or(ConfigSyncError::InvalidConfiguration)?;
+    let room_map = object
+        .get("rooms")
+        .and_then(Value::as_object)
+        .ok_or(ConfigSyncError::InvalidConfiguration)?;
+    let mut rooms = room_map.values().cloned().collect::<Vec<_>>();
+    rooms.sort_by(|left, right| {
+        left.get("id")
+            .and_then(Value::as_str)
+            .cmp(&right.get("id").and_then(Value::as_str))
+    });
+    PortableConfig::parse(json!({
+        "format":"somaris-config",
+        "version":2,
+        "settings":settings,
+        "rooms":rooms
+    }))
+    .map_err(|_| ConfigSyncError::InvalidConfiguration)
+}
+
+pub fn merge_managed_projection(
+    base: &Value,
+    local: &Value,
+    incoming: &Value,
+) -> Result<Value, Vec<String>> {
+    let result = analyze_managed_projection(base, local, incoming);
+    if result.conflicts.is_empty() {
+        Ok(result.merged)
+    } else {
+        Err(result.conflicts)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ManagedProjectionMerge {
+    pub merged: Value,
+    pub local_changes: Vec<String>,
+    pub conflicts: Vec<String>,
+}
+
+pub fn analyze_managed_projection(
+    base: &Value,
+    local: &Value,
+    incoming: &Value,
+) -> ManagedProjectionMerge {
+    let (Some(base), Some(local), Some(incoming)) =
+        (base.as_object(), local.as_object(), incoming.as_object())
+    else {
+        return ManagedProjectionMerge {
+            merged: local
+                .as_object()
+                .cloned()
+                .map(Value::Object)
+                .unwrap_or(Value::Null),
+            local_changes: Vec::new(),
+            conflicts: vec!["projection".to_owned()],
+        };
+    };
+    let mut local_changes = Vec::new();
+    let mut conflicts = Vec::new();
+    let merged = merge_map(
+        base,
+        local,
+        incoming,
+        "",
+        &mut local_changes,
+        &mut conflicts,
+    );
+    local_changes.sort();
+    local_changes.dedup();
+    conflicts.sort();
+    conflicts.dedup();
+    ManagedProjectionMerge {
+        merged: Value::Object(merged),
+        local_changes,
+        conflicts,
+    }
+}
+
+fn merge_map(
+    base: &Map<String, Value>,
+    local: &Map<String, Value>,
+    incoming: &Map<String, Value>,
+    parent: &str,
+    local_changes: &mut Vec<String>,
+    conflicts: &mut Vec<String>,
+) -> Map<String, Value> {
+    let mut keys = BTreeSet::new();
+    keys.extend(base.keys().cloned());
+    keys.extend(local.keys().cloned());
+    keys.extend(incoming.keys().cloned());
+    let mut merged = Map::new();
+    for key in keys {
+        let path = if parent.is_empty() {
+            key.clone()
+        } else {
+            format!("{parent}.{key}")
+        };
+        if let Some(value) = merge_value(
+            base.get(&key),
+            local.get(&key),
+            incoming.get(&key),
+            &path,
+            local_changes,
+            conflicts,
+        ) {
+            merged.insert(key, value);
+        }
+    }
+    merged
+}
+
+fn merge_value(
+    base: Option<&Value>,
+    local: Option<&Value>,
+    incoming: Option<&Value>,
+    path: &str,
+    local_changes: &mut Vec<String>,
+    conflicts: &mut Vec<String>,
+) -> Option<Value> {
+    let Some(incoming) = incoming else {
+        if local != base {
+            collect_local_changes(base, local, path, local_changes);
+        }
+        return local.cloned();
+    };
+    if local == Some(incoming) {
+        return local.cloned();
+    }
+    if let (Some(base), Some(local)) = (base, local)
+        && let (Some(base), Some(local), Some(incoming)) =
+            (base.as_object(), local.as_object(), incoming.as_object())
+    {
+        return Some(Value::Object(merge_map(
+            base,
+            local,
+            incoming,
+            path,
+            local_changes,
+            conflicts,
+        )));
+    }
+    if local == base {
+        return Some(incoming.clone());
+    }
+    if base == Some(incoming) {
+        collect_local_changes(base, local, path, local_changes);
+        return local.cloned();
+    }
+    conflicts.push(path.to_owned());
+    local.cloned()
+}
+
+fn collect_local_changes(
+    base: Option<&Value>,
+    local: Option<&Value>,
+    path: &str,
+    changes: &mut Vec<String>,
+) {
+    if base == local {
+        return;
+    }
+    if let (Some(base), Some(local)) = (base, local)
+        && let (Some(base), Some(local)) = (base.as_object(), local.as_object())
+    {
+        let mut keys = BTreeSet::new();
+        keys.extend(base.keys().cloned());
+        keys.extend(local.keys().cloned());
+        for key in keys {
+            let nested_path = if path.is_empty() {
+                key.clone()
+            } else {
+                format!("{path}.{key}")
+            };
+            collect_local_changes(base.get(&key), local.get(&key), &nested_path, changes);
+        }
+    } else {
+        changes.push(path.to_owned());
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfigSyncApproval {
+    pub source_sha256: String,
+    pub service_sha256: String,
+    pub settings_revision: u64,
+    pub management_revision: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfigSyncPolicy {
+    pub enabled: bool,
+    pub source_url: Option<String>,
+    pub scope: SyncWriteScope,
+    pub approval: Option<ConfigSyncApproval>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfigSyncStatus {
+    #[default]
+    Disabled,
+    Checking,
+    UpToDate,
+    Applied,
+    LocalConflict,
+    Failed,
+    Paused,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfigSyncApplyIntent {
+    pub source_sha256: String,
+    pub service_sha256: String,
+    pub managed_projection: Value,
+    pub settings_revision: u64,
+    pub management_revision: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfigSyncState {
+    pub version: u32,
+    pub management_revision: u64,
+    pub policy: ConfigSyncPolicy,
+    pub status: ConfigSyncStatus,
+    pub baseline: Option<Value>,
+    pub last_source_sha256: Option<String>,
+    pub last_service_sha256: Option<String>,
+    pub last_checked_at: Option<DateTime<Utc>>,
+    pub last_successful_apply_at: Option<DateTime<Utc>>,
+    pub pending_intent: Option<ConfigSyncApplyIntent>,
+}
+
+impl Default for ConfigSyncState {
+    fn default() -> Self {
+        Self {
+            version: CONFIG_SYNC_STATE_VERSION,
+            management_revision: 0,
+            policy: ConfigSyncPolicy::default(),
+            status: ConfigSyncStatus::Disabled,
+            baseline: None,
+            last_source_sha256: None,
+            last_service_sha256: None,
+            last_checked_at: None,
+            last_successful_apply_at: None,
+            pending_intent: None,
+        }
+    }
+}
+
+impl ConfigSyncState {
+    pub fn validate(&self) -> Result<(), ConfigSyncError> {
+        if self.version != CONFIG_SYNC_STATE_VERSION {
+            return Err(ConfigSyncError::InvalidState);
+        }
+        self.policy.scope.validate()?;
+        if let Some(source) = &self.policy.source_url {
+            RawConfigSource::parse(source)?;
+        }
+        if let Some(baseline) = &self.baseline
+            && !is_managed_projection(baseline, &self.policy.scope)
+        {
+            return Err(ConfigSyncError::InvalidState);
+        }
+        if let Some(intent) = &self.pending_intent
+            && (!is_digest(&intent.source_sha256)
+                || !is_digest(&intent.service_sha256)
+                || !is_managed_projection(&intent.managed_projection, &self.policy.scope))
+        {
+            return Err(ConfigSyncError::InvalidState);
+        }
+        if let Some(approval) = &self.policy.approval
+            && (!is_digest(&approval.source_sha256) || !is_digest(&approval.service_sha256))
+        {
+            return Err(ConfigSyncError::InvalidState);
+        }
+        if self
+            .last_source_sha256
+            .as_deref()
+            .is_some_and(|digest| !is_digest(digest))
+            || self
+                .last_service_sha256
+                .as_deref()
+                .is_some_and(|digest| !is_digest(digest))
+        {
+            return Err(ConfigSyncError::InvalidState);
+        }
+        if self.pending_intent.as_ref().is_some_and(|intent| {
+            intent.management_revision != self.management_revision || !self.policy.enabled
+        }) {
+            return Err(ConfigSyncError::InvalidState);
+        }
+        if self.policy.enabled {
+            let Some(approval) = self.policy.approval.as_ref() else {
+                return Err(ConfigSyncError::InvalidState);
+            };
+            if self.policy.source_url.is_none()
+                || approval.management_revision != self.management_revision
+            {
+                return Err(ConfigSyncError::InvalidState);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn load(path: &Path) -> Result<Self, ConfigSyncError> {
+        let file = match crate::api::open_private_file(path, false) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(_) => return Err(ConfigSyncError::Storage),
+        };
+        let mut bytes = Vec::new();
+        file.take((CONFIG_SYNC_STATE_MAX_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|_| ConfigSyncError::Storage)?;
+        if bytes.len() > CONFIG_SYNC_STATE_MAX_BYTES {
+            return Err(ConfigSyncError::InvalidState);
+        }
+        let state: Self =
+            serde_json::from_slice(&bytes).map_err(|_| ConfigSyncError::InvalidState)?;
+        state.validate()?;
+        Ok(state)
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), ConfigSyncError> {
+        self.validate()?;
+        let bytes = serde_json::to_vec_pretty(self).map_err(|_| ConfigSyncError::Storage)?;
+        crate::api::atomic_write(path, &bytes).map_err(|_| ConfigSyncError::Storage)
+    }
+}
+
+fn is_digest(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn is_managed_projection(value: &Value, scope: &SyncWriteScope) -> bool {
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    let Some(settings) = object.get("settings").and_then(Value::as_object) else {
+        return false;
+    };
+    let Some(rooms) = object.get("rooms").and_then(Value::as_object) else {
+        return false;
+    };
+    object.len() == 2
+        && settings.keys().all(|key| scope.settings.contains(key))
+        && (scope.room_configuration || rooms.is_empty())
+        && rooms
+            .iter()
+            .all(|(key, room)| room.get("id").and_then(Value::as_str) == Some(key.as_str()))
+        && managed_projection_as_config(value).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, sync::Mutex};
+
+    use serde_json::json;
+
+    use super::*;
+
+    struct FixtureTransport {
+        response: Mutex<Option<RawHttpResponse>>,
+        requested_url: Mutex<Option<String>>,
+    }
+
+    impl FixtureTransport {
+        fn new(response: RawHttpResponse) -> Self {
+            Self {
+                response: Mutex::new(Some(response)),
+                requested_url: Mutex::new(None),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl ConfigHttpTransport for FixtureTransport {
+        async fn get(&self, url: &Url) -> Result<RawHttpResponse, ConfigSyncError> {
+            *self.requested_url.lock().unwrap() = Some(url.to_string());
+            self.response
+                .lock()
+                .unwrap()
+                .take()
+                .ok_or(ConfigSyncError::Network)
+        }
+    }
+
+    fn v2_config(rooms: Value, ui: Value) -> PortableConfig {
+        PortableConfig::parse(json!({
+            "format":"somaris-config",
+            "version":2,
+            "settings":{"log_level":"warn"},
+            "rooms":rooms,
+            "ui":ui
+        }))
+        .unwrap()
+    }
+
+    fn response(status: u16, content_type: Option<&str>, body: Vec<u8>) -> RawHttpResponse {
+        RawHttpResponse {
+            status,
+            content_type: content_type.map(str::to_owned),
+            body,
+        }
+    }
+
+    #[test]
+    fn source_validator_accepts_only_safe_raw_github_file_urls() {
+        let source = RawConfigSource::parse(
+            "https://raw.githubusercontent.com/example/config/main/somaris.json",
+        )
+        .unwrap();
+        assert_eq!(
+            source.as_str(),
+            "https://raw.githubusercontent.com/example/config/main/somaris.json"
+        );
+        for invalid in [
+            "http://raw.githubusercontent.com/example/config/main/file.json",
+            "https://github.com/example/config/raw/main/file.json",
+            "https://raw.githubusercontent.com.evil.test/example/config/main/file.json",
+            "https://user:password@raw.githubusercontent.com/example/config/main/file.json",
+            "https://raw.githubusercontent.com:443/example/config/main/file.json",
+            "https://raw.githubusercontent.com/example/config/main/file.json?x=1",
+            "https://raw.githubusercontent.com/example/config/main/file.json#fragment",
+            "https://raw.githubusercontent.com/example/config/main%2Fsecret/file.json",
+            "https://raw.githubusercontent.com/example/config/main/../secret.json",
+            "https://raw.githubusercontent.com/example/config/main",
+        ] {
+            assert!(RawConfigSource::parse(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[tokio::test]
+    async fn fetch_uses_injected_transport_and_reports_source_and_service_digests() {
+        let body = br#"{"format":"somaris-config","version":1,"settings":{"log_level":"warn"},"rooms":[]}"#.to_vec();
+        let fixture =
+            FixtureTransport::new(response(200, Some("application/json; charset=utf-8"), body));
+        let source = RawConfigSource::parse(
+            "https://raw.githubusercontent.com/example/config/main/somaris.json",
+        )
+        .unwrap();
+
+        let fetched = fetch_configuration(&source, &fixture).await.unwrap();
+        assert_eq!(fetched.source_schema_version, 1);
+        assert_eq!(fetched.raw_sha256.len(), 64);
+        assert_eq!(fetched.service_sha256.len(), 64);
+        assert_eq!(
+            fixture.requested_url.lock().unwrap().as_deref(),
+            Some(source.as_str())
+        );
+    }
+
+    #[tokio::test]
+    async fn fetch_fails_closed_for_redirect_html_and_oversized_fixture_responses() {
+        let source = RawConfigSource::parse(
+            "https://raw.githubusercontent.com/example/config/main/somaris.json",
+        )
+        .unwrap();
+        let fixture = FixtureTransport::new(response(302, Some("application/json"), Vec::new()));
+        assert_eq!(
+            fetch_configuration(&source, &fixture).await.unwrap_err(),
+            ConfigSyncError::Redirect
+        );
+        let fixture = FixtureTransport::new(response(200, Some("text/html"), Vec::new()));
+        assert_eq!(
+            fetch_configuration(&source, &fixture).await.unwrap_err(),
+            ConfigSyncError::ContentType
+        );
+        let fixture = FixtureTransport::new(response(
+            200,
+            Some("application/json"),
+            vec![b' '; MAX_PORTABLE_CONFIG_BYTES + 1],
+        ));
+        assert_eq!(
+            fetch_configuration(&source, &fixture).await.unwrap_err(),
+            ConfigSyncError::TooLarge
+        );
+    }
+
+    #[test]
+    fn service_digest_is_stable_across_room_order_and_ignores_browser_preferences() {
+        let first = v2_config(
+            json!([
+                {"id":"00000000-0000-4000-8000-000000000002","name":"Study"},
+                {"id":"00000000-0000-4000-8000-000000000001","name":"Office"}
+            ]),
+            json!({"theme":"dark"}),
+        );
+        let second = v2_config(
+            json!([
+                {"id":"00000000-0000-4000-8000-000000000001","name":"Office"},
+                {"id":"00000000-0000-4000-8000-000000000002","name":"Study"}
+            ]),
+            json!({"theme":"light","display_mode":"panel"}),
+        );
+        assert_eq!(
+            service_digest(&first).unwrap(),
+            service_digest(&second).unwrap()
+        );
+    }
+
+    #[test]
+    fn service_digest_rejects_duplicate_room_ids() {
+        let config = v2_config(
+            json!([
+                {"id":"00000000-0000-4000-8000-000000000001","name":"Office"},
+                {"id":"00000000-0000-4000-8000-000000000001","name":"Study"}
+            ]),
+            Value::Null,
+        );
+
+        assert_eq!(
+            service_digest(&config).unwrap_err(),
+            ConfigSyncError::InvalidConfiguration
+        );
+    }
+
+    #[test]
+    fn scope_defaults_to_no_writes_and_merge_preserves_local_only_values() {
+        let config = v2_config(
+            json!([{"id":"00000000-0000-4000-8000-000000000001","name":"Office"}]),
+            Value::Null,
+        );
+        let empty = scoped_service_payload(&config, &SyncWriteScope::default()).unwrap();
+        assert_eq!(empty["settings"], json!({}));
+        assert_eq!(empty["rooms"], json!([]));
+
+        let scope = SyncWriteScope {
+            settings: BTreeSet::from(["log_level".to_owned()]),
+            room_configuration: true,
+        };
+        let base = json!({
+            "settings":{"log_level":"info"},
+            "rooms":{"room-one":{"id":"room-one","name":"Office"}}
+        });
+        let local = json!({
+            "settings":{"log_level":"info","queue_max_outstanding":47},
+            "rooms":{"room-one":{"id":"room-one","name":"Office"},"room-two":{"id":"room-two","name":"Guest"}}
+        });
+        let incoming = json!({
+            "settings":{"log_level":"warn"},
+            "rooms":{"room-one":{"id":"room-one","name":"Office"}}
+        });
+        let merged = merge_managed_projection(&base, &local, &incoming).unwrap();
+        assert_eq!(merged["settings"]["log_level"], "warn");
+        assert_eq!(merged["settings"]["queue_max_outstanding"], 47);
+        assert!(merged["rooms"].get("room-two").is_some());
+        assert!(scope.validate().is_ok());
+    }
+
+    #[test]
+    fn overlapping_local_drift_is_reported_as_field_paths() {
+        let base = json!({"settings":{"log_level":"info"},"rooms":{}});
+        let local = json!({"settings":{"log_level":"error"},"rooms":{}});
+        let incoming = json!({"settings":{"log_level":"warn"},"rooms":{}});
+        assert_eq!(
+            merge_managed_projection(&base, &local, &incoming).unwrap_err(),
+            vec!["settings.log_level"]
+        );
+    }
+
+    #[test]
+    fn unchanged_source_still_reports_local_changes_against_the_last_baseline() {
+        let base = json!({"settings":{"log_level":"info"},"rooms":{}});
+        let local = json!({"settings":{"log_level":"error"},"rooms":{}});
+        let incoming = base.clone();
+        let result = analyze_managed_projection(&base, &local, &incoming);
+        assert_eq!(result.local_changes, vec!["settings.log_level"]);
+        assert!(result.conflicts.is_empty());
+        assert_eq!(result.merged, local);
+    }
+
+    #[test]
+    fn write_scope_rejects_unknown_setting_keys() {
+        let scope = SyncWriteScope {
+            settings: BTreeSet::from(["allowed_origins".to_owned()]),
+            room_configuration: false,
+        };
+        assert_eq!(scope.validate(), Err(ConfigSyncError::InvalidScope));
+    }
+
+    #[test]
+    fn durable_sync_state_is_versioned_and_fails_closed_when_corrupt() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config-sync.json");
+        let missing = ConfigSyncState::load(&path).unwrap();
+        assert!(!missing.policy.enabled);
+        missing.save(&path).unwrap();
+        assert_eq!(ConfigSyncState::load(&path).unwrap(), missing);
+
+        fs::write(
+            &path,
+            br#"{"version":2,"management_revision":0,"policy":{"enabled":false,"source_url":null,"scope":{"settings":[],"room_configuration":false},"approval":null},"status":"disabled","baseline":null,"last_source_sha256":null,"last_service_sha256":null,"last_checked_at":null,"last_successful_apply_at":null,"pending_intent":null}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            ConfigSyncState::load(&path).unwrap_err(),
+            ConfigSyncError::InvalidState
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn durable_sync_state_load_does_not_follow_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("target.json");
+        let link = directory.path().join("config-sync.json");
+        fs::write(
+            &target,
+            serde_json::to_vec(&ConfigSyncState::default()).unwrap(),
+        )
+        .unwrap();
+        symlink(&target, &link).unwrap();
+
+        assert!(ConfigSyncState::load(&link).is_err());
+    }
+
+    #[test]
+    fn durable_state_source_must_be_a_valid_public_raw_url_before_enable() {
+        let state = ConfigSyncState {
+            policy: ConfigSyncPolicy {
+                enabled: true,
+                source_url: Some("https://github.com/example/config".to_owned()),
+                scope: SyncWriteScope::default(),
+                approval: Some(ConfigSyncApproval {
+                    source_sha256: "a".repeat(64),
+                    service_sha256: "b".repeat(64),
+                    settings_revision: 1,
+                    management_revision: 1,
+                }),
+            },
+            ..ConfigSyncState::default()
+        };
+        assert_eq!(
+            state.validate().unwrap_err(),
+            ConfigSyncError::InvalidSource
+        );
+    }
+
+    #[test]
+    fn durable_state_rejects_projection_values_outside_its_write_scope() {
+        let state = ConfigSyncState {
+            policy: ConfigSyncPolicy {
+                scope: SyncWriteScope {
+                    settings: BTreeSet::from(["log_level".to_owned()]),
+                    room_configuration: false,
+                },
+                ..ConfigSyncPolicy::default()
+            },
+            baseline: Some(json!({
+                "settings":{"log_level":"info","queue_max_outstanding":32},
+                "rooms":{}
+            })),
+            ..ConfigSyncState::default()
+        };
+
+        assert_eq!(state.validate(), Err(ConfigSyncError::InvalidState));
+    }
+
+    #[test]
+    fn durable_state_rejects_room_projection_id_mismatches() {
+        let state = ConfigSyncState {
+            policy: ConfigSyncPolicy {
+                scope: SyncWriteScope {
+                    settings: BTreeSet::new(),
+                    room_configuration: true,
+                },
+                ..ConfigSyncPolicy::default()
+            },
+            baseline: Some(json!({
+                "settings":{},
+                "rooms":{"00000000-0000-4000-8000-000000000001":{
+                    "id":"00000000-0000-4000-8000-000000000002",
+                    "name":"Office"
+                }}
+            })),
+            ..ConfigSyncState::default()
+        };
+
+        assert_eq!(state.validate(), Err(ConfigSyncError::InvalidState));
+    }
+
+    #[test]
+    fn durable_state_rejects_malformed_digests_and_stale_pending_intents() {
+        let malformed = ConfigSyncState {
+            last_service_sha256: Some("not-a-sha256".to_owned()),
+            ..ConfigSyncState::default()
+        };
+        assert_eq!(malformed.validate(), Err(ConfigSyncError::InvalidState));
+
+        let stale_intent = ConfigSyncState {
+            management_revision: 2,
+            policy: ConfigSyncPolicy {
+                enabled: true,
+                source_url: Some(
+                    "https://raw.githubusercontent.com/example/config/main/somaris.json".to_owned(),
+                ),
+                scope: SyncWriteScope::default(),
+                approval: Some(ConfigSyncApproval {
+                    source_sha256: "a".repeat(64),
+                    service_sha256: "b".repeat(64),
+                    settings_revision: 1,
+                    management_revision: 2,
+                }),
+            },
+            pending_intent: Some(ConfigSyncApplyIntent {
+                source_sha256: "a".repeat(64),
+                service_sha256: "b".repeat(64),
+                managed_projection: json!({"settings":{},"rooms":{}}),
+                settings_revision: 1,
+                management_revision: 1,
+            }),
+            ..ConfigSyncState::default()
+        };
+        assert_eq!(stale_intent.validate(), Err(ConfigSyncError::InvalidState));
+    }
+}

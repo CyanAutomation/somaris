@@ -2,6 +2,7 @@ pub mod api;
 pub mod auth;
 pub mod ble;
 pub mod client;
+pub mod config_sync;
 pub mod controller;
 pub mod device_info;
 pub mod integration;
