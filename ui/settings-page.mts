@@ -14,6 +14,8 @@ import {
 } from './components.mjs';
 import {escapeHtml} from './escape.mjs';
 import {renderFreshness} from './primitives.mjs';
+import {renderConfigSyncSection} from './config-sync-component.mjs';
+import type {ConfigSyncManagementSnapshot} from './config-sync-settings.mjs';
 import type {AdminAuthStatus, Diagnostics, PortableConfigPreview, SettingsSnapshot, SetupChecks, Simulator} from './types.mjs';
 
 export type SettingsView='device'|'service'|'health'|'backup'|'account'|'maintenance'|'developer';
@@ -52,6 +54,7 @@ export function renderSettingsPage({
   portableConfigImporting = false,
   portableConfigState='idle',
   portableConfigResult=null,
+  configSyncSnapshot=null,
   view='device',
   serviceDraft=null,
   serviceHasChanges=false,
@@ -88,6 +91,7 @@ export function renderSettingsPage({
   portableConfigImporting?:boolean;
   portableConfigState?:'idle'|'selected'|'preparing'|'preview'|'applying'|'applied'|'failed'|'session-expired';
   portableConfigResult?:string|null;
+  configSyncSnapshot?:ConfigSyncManagementSnapshot|null;
   view?:SettingsView;
   serviceDraft?:Record<string,string>|null;
   serviceHasChanges?:boolean;
@@ -118,7 +122,7 @@ export function renderSettingsPage({
    device:{title:'This device',description:'Choose a theme and display layout for this screen.',content:renderThemePreferenceControl(themePreference,displayPreference,false)},
    service:{title:'Service',description:'Review effective settings. Deployment-managed values are read-only here.',content:renderServiceSettings({settings:serverSettings,demoMode,adminAuth,serverSettingsError,draft:serviceDraft,hasChanges:serviceHasChanges,invalid:serviceFormInvalid,saveStatus:serviceSaveStatus,saving:serviceSaving,advancedExpanded})},
    health:{title:'System health',description:'Review recent service responses and host setup checks. Passing checks do not prove that a blind control path is reachable.',content:renderSystemHealth({demoMode,diagnostics,setupChecks,diagnosticsCheckedAt:serviceStatusCheckedAt,diagnosticsCheckError,setupChecksCheckedAt,setupChecksError,summary:health})},
-   backup:{title:'Backup & restore',description:'Export or preview portable settings and room names. Physical assignments are not included.',content:renderBackup({demoMode,adminAuth,adminAuthError,portableConfigPreview,portableConfigPreviewReady,portableConfigFileName,portableConfigSourceUrl,portableConfigSourceMode,portableConfigError,portableConfigPreviewPending,portableConfigCanApply,portableConfigImporting,portableConfigState,portableConfigResult})},
+   backup:{title:'Backup & restore',description:'Export or preview portable settings and room names. Physical assignments are not included.',content:renderBackup({demoMode,adminAuth,adminAuthError,portableConfigPreview,portableConfigPreviewReady,portableConfigFileName,portableConfigSourceUrl,portableConfigSourceMode,portableConfigError,portableConfigPreviewPending,portableConfigCanApply,portableConfigImporting,portableConfigState,portableConfigResult,configSyncSnapshot})},
    account:{title:'Account',description:'Set or update access to service settings.',content:renderAccount({demoMode,adminAuth,adminAuthError})},
    maintenance:{title:'Maintenance',description:'Restore settings managed in Somaris or request a supervised restart.',content:renderMaintenance({demoMode,adminAuth,serverSettings})},
    developer:{title:'Developer',description:'Use simulator controls when this service has simulated blinds enabled.',content:renderDeveloper({demoMode,simulators,serverSettings})},
@@ -334,16 +338,17 @@ function renderNetworkAccessNote():string {
  return '<section class="settings-network-note"><h3>Network access</h3><p>The bind address is deployment configuration. This status cannot verify routing, firewall rules, or client reachability. Administrator sign-in protects service settings; it does not authenticate requests to the physical blind-control API, and CORS does not authenticate every client.</p><a href="https://github.com/CyanAutomation/somaris#api" target="_blank" rel="noreferrer">Read the trusted-network guidance</a></section>';
 }
 
-function renderBackup({demoMode,adminAuth,adminAuthError,portableConfigPreview,portableConfigPreviewReady,portableConfigFileName,portableConfigSourceUrl,portableConfigSourceMode,portableConfigError,portableConfigPreviewPending,portableConfigCanApply,portableConfigImporting,portableConfigState,portableConfigResult}: {
+function renderBackup({demoMode,adminAuth,adminAuthError,portableConfigPreview,portableConfigPreviewReady,portableConfigFileName,portableConfigSourceUrl,portableConfigSourceMode,portableConfigError,portableConfigPreviewPending,portableConfigCanApply,portableConfigImporting,portableConfigState,portableConfigResult,configSyncSnapshot}: {
  demoMode:boolean;adminAuth:AdminAuthStatus|null;adminAuthError:string|null;portableConfigPreview:PortableConfigPreview|null;portableConfigFileName:string|null;portableConfigSourceUrl:string;portableConfigSourceMode:'file'|'url';
  portableConfigPreviewReady:boolean;
  portableConfigError:string|null;portableConfigPreviewPending:boolean;portableConfigCanApply:boolean;portableConfigImporting:boolean;
  portableConfigState:'idle'|'selected'|'preparing'|'preview'|'applying'|'applied'|'failed'|'session-expired';portableConfigResult:string|null;
+ configSyncSnapshot:ConfigSyncManagementSnapshot|null;
 }):string {
  if(demoMode)return '<section class="panel"><p class="notice">Portable configuration is unavailable in the hosted demo. The demo does not write service settings or portable configuration.</p></section>';
  const blocked=!adminAuth?.authenticated;
  const access=blocked?`<p class="notice">Administrator sign-in is required to export or import configuration. <a href="#settings/account">Open Account</a>. After signing in, preview the selected file again.</p>${adminAuthError?`<p class="message warn" role="alert">${escapeHtml(adminAuthError)}</p>`:''}`:'';
- return `<section class="panel settings-backup">${access}${renderPortableConfigImport({fileName:portableConfigFileName,sourceUrl:portableConfigSourceUrl,sourceMode:portableConfigSourceMode,preview:portableConfigPreview,error:portableConfigError,previewPending:portableConfigPreviewPending,previewReady:portableConfigPreviewReady,canApply:portableConfigCanApply,applying:portableConfigImporting,state:portableConfigState,resultMessage:portableConfigResult,blocked})}</section>`;
+ return `<div class="settings-backup-view">${access}<section class="panel settings-backup">${renderPortableConfigImport({fileName:portableConfigFileName,sourceUrl:portableConfigSourceUrl,sourceMode:portableConfigSourceMode,preview:portableConfigPreview,error:portableConfigError,previewPending:portableConfigPreviewPending,previewReady:portableConfigPreviewReady,canApply:portableConfigCanApply,applying:portableConfigImporting,state:portableConfigState,resultMessage:portableConfigResult,blocked})}</section>${configSyncSnapshot?renderConfigSyncSection({snapshot:configSyncSnapshot,demoMode,authenticated:adminAuth?.authenticated===true,authError:adminAuthError}):''}</div>`;
 }
 
 function renderAccount({demoMode,adminAuth,adminAuthError}: {demoMode:boolean;adminAuth:AdminAuthStatus|null;adminAuthError:string|null}):string {

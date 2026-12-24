@@ -163,6 +163,65 @@ test('settings sections deep-link, update navigation state, and support browser 
  }finally{await page.close();}
 });
 
+test('configuration sync requires an explicit scope, shows the server preview, and enables with its digests',async()=>{
+ const calls:Array<{method:string;path:string;body:unknown;etag:string|null}> = [];
+ const syncStatus={enabled:false,source_url:null,scope:{settings:[],room_configuration:false},status:'disabled',management_revision:0,
+  last_source_sha256:null,last_service_sha256:null,last_checked_at:null,last_successful_apply_at:null,next_check_at:null,last_error_code:null};
+ const syncPreview={source_url:'https://raw.githubusercontent.com/example/config/main/somaris.json',source_schema_version:2,
+  source_sha256:'a'.repeat(64),service_sha256:'b'.repeat(64),settings_revision:4,configuration_sha256:'c'.repeat(64),management_revision:0,
+  scope:{settings:['log_level'],room_configuration:false},setting_changes:[{key:'log_level',current:'info',imported:'warn',requires_restart:false}],
+  rooms_added:[],rooms_renamed:[],rooms_presentation_changed:[],skipped_environment_settings:[],excluded_source_settings:[],pending_restart:[],local_changes:[],conflicts:[],ignored_browser_preferences:true};
+ const api=async(route:Route):Promise<boolean>=>{
+  const request=route.request();
+  const url=new URL(request.url());
+  if(url.pathname.startsWith('/api/control/v1/config-sync')){
+   const body=request.method()==='GET'?null:request.postDataJSON();
+   calls.push({method:request.method(),path:url.pathname,body,etag:request.headers()['if-match']||null});
+   if(request.method()==='GET')await route.fulfill({json:{data:syncStatus},headers:{ETag:'"config-sync-0"'}});
+   else if(request.method()==='PUT')await route.fulfill({json:{data:{...syncStatus,...body,enabled:true,status:'checking',management_revision:1}},headers:{ETag:'"config-sync-1"'}});
+   else await route.fulfill({json:{data:syncPreview}});
+   return true;
+  }
+  return fixtureApi(route);
+ };
+ const page=await openSettings(1280,900,'Desktop Chrome','backup',api);
+ try{
+  const source=page.getByLabel('Public raw GitHub file URL');
+  await source.waitFor();
+  assert.deepEqual(await page.locator('[data-config-sync-setting]:checked, [data-config-sync-rooms]:checked').count(),0);
+  assert.equal(await page.locator('[data-config-sync-preview-submit]').isDisabled(),true);
+  await source.fill(syncPreview.source_url);
+  await page.locator('[data-config-sync-setting][value="log_level"]').check();
+  await page.getByRole('button',{name:'Preview source'}).click();
+  await page.getByRole('heading',{name:'Server preview'}).waitFor();
+  assert.match(await page.locator('.config-sync-preview').innerText(),/Raw source SHA-256/);
+  assert.match(await page.locator('.config-sync-preview').innerText(),/Log level: info → warn/);
+  await page.getByRole('button',{name:'Enable automatic sync'}).click();
+  await page.getByText('Automatic configuration sync enabled.').waitFor();
+  const previewCall=calls.find(call=>call.path.endsWith('/preview'));
+  const enableCall=calls.find(call=>call.method==='PUT');
+  assert.deepEqual(previewCall?.body,{source_url:syncPreview.source_url,scope:{settings:['log_level'],room_configuration:false}});
+  assert.deepEqual(enableCall?.body,{enabled:true,source_url:syncPreview.source_url,scope:syncPreview.scope,source_sha256:syncPreview.source_sha256,
+   service_sha256:syncPreview.service_sha256,settings_revision:syncPreview.settings_revision,configuration_sha256:syncPreview.configuration_sha256});
+  assert.equal(enableCall?.etag,'"config-sync-0"');
+ }finally{await page.close();}
+});
+
+test('configuration sync does not request status in hosted demo mode',async()=>{
+ const configSyncRequests:string[]=[];
+ const api=async(route:Route):Promise<boolean>=>{
+  const url=new URL(route.request().url());
+  if(url.pathname.startsWith('/api/control/v1/config-sync'))configSyncRequests.push(`${route.request().method()} ${url.pathname}`);
+  return false;
+ };
+ const page=await openSettings(1280,900,'Desktop Chrome','backup',api);
+ try{
+  await page.getByText('Portable configuration is unavailable in the hosted demo.').waitFor();
+  assert.equal(await page.locator('[data-config-sync-preview]').count(),0);
+  assert.deepEqual(configSyncRequests,[]);
+ }finally{await page.close();}
+});
+
 test('system health reports synthetic adapter problems and network caveats without claiming everything works',async()=>{
  const page=await openSettings();
  try{

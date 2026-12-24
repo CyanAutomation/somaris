@@ -458,6 +458,30 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .portable-config-result{margin:0;padding:12px;border-left:4px solid var(--color-good);border-radius:8px;background:var(--token-good-bg)}
 .portable-config-tools__actions{align-items:end}
 .portable-config-tools .button{min-height:48px}
+.settings-backup-view{display:grid;gap:16px}
+.config-sync{display:grid;gap:14px}
+.config-sync>h3,.config-sync-preview h4,.config-sync-preview h5{margin:0}
+.config-sync>p,.config-sync-status p,.config-sync-preview p{margin:0;overflow-wrap:anywhere}
+.config-sync .field{margin:0}
+.config-sync-scope{margin:0;padding:12px;border:1px solid var(--color-border);border-radius:12px}
+.config-sync-scope legend{padding:0 5px;font-weight:700}
+.config-sync-scope>p{margin:0 0 10px}
+.config-sync-scope-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.config-sync-scope-item{display:flex;align-items:flex-start;gap:10px;min-height:62px;padding:10px;border:1px solid var(--color-border);border-radius:10px;background:var(--color-surface);cursor:pointer}
+.config-sync-scope-item input{width:20px;height:20px;margin:2px 0 0;accent-color:var(--color-accent);flex:none}
+.config-sync-scope-item span{display:grid;gap:4px;min-width:0}
+.config-sync-scope-item small{color:var(--color-muted);line-height:1.4}
+.config-sync-scope-item:has(input:focus-visible){outline:3px solid var(--token-focus);outline-offset:2px}
+.config-sync-status,.config-sync-preview{display:grid;gap:8px;padding:14px;border:1px solid var(--color-border);border-radius:var(--radius-card);background:var(--color-raised)}
+.config-sync-status__state{font-size:16px}
+.config-sync-status code,.config-sync-preview code{overflow-wrap:anywhere;word-break:break-word}
+.config-sync-preview{margin-top:2px}
+.config-sync-preview ul{display:grid;gap:7px;margin:0;padding-inline-start:20px}
+.config-sync-preview__list{display:grid;gap:6px;padding-top:10px;border-top:1px solid var(--color-border)}
+.config-sync-preview__list--warn{color:var(--color-warn)}
+.config-sync-actions{display:flex;flex-wrap:wrap;gap:8px}
+.config-sync-actions .button,.config-sync form>.button{min-height:48px}
+@media(max-width:600px){.config-sync-scope-grid{grid-template-columns:minmax(0,1fr)}.config-sync-actions .button{flex:1 1 auto}}
 @media(max-width:860px){
  .settings-layout{grid-template-columns:minmax(0,1fr);gap:15px}
  .settings-section-nav{margin:0 -12px;padding:0 12px;overflow-x:auto;overscroll-behavior-inline:contain}
