@@ -66,6 +66,11 @@ async fn dashboard_and_assets_are_served_with_correct_content_types() {
             "readRememberedConfigUrl",
         ),
         (
+            "/ui/config-sync-component.mjs",
+            "text/javascript",
+            "renderConfigSyncSection",
+        ),
+        (
             "/ui/settings-page.mjs",
             "text/javascript",
             "renderSettingsPage",
@@ -145,6 +150,7 @@ async fn service_worker_is_allowed_to_control_the_root_scope_and_skips_api_respo
     assert!(worker.contains("'/ui/pagination.mjs'"));
     assert!(worker.contains("'/ui/portable-config-import.mjs'"));
     assert!(worker.contains("'/ui/remembered-config-url.mjs'"));
+    assert!(worker.contains("'/ui/config-sync-component.mjs'"));
     assert!(worker.contains("'/ui/settings-page.mjs'"));
     assert!(worker.contains("'/ui/rooms-page.mjs'"));
 }
