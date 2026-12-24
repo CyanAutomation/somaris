@@ -127,6 +127,7 @@ test('static app changes advance the offline shell cache version',()=>{
  assert.match(worker,/\/ui\/portable-config-import\.mjs/);
  assert.match(worker,/\/ui\/remembered-config-url\.mjs/);
  assert.match(worker,/\/ui\/config-sync-component\.mjs/);
+ assert.match(worker,/\/ui\/config-sync-settings\.mjs/);
  assert.match(worker,/\/ui\/lan-enrollment\.mjs/);
 });
 
@@ -166,6 +167,7 @@ test('service worker stages one complete shell before deleting old caches and te
  assert.ok(shellCaches.get('somaris-shell-v19')?.has('/ui/app.mjs'));
  assert.ok(shellCaches.get('somaris-shell-v19')?.has('/ui/style.css'));
  assert.ok(shellCaches.get('somaris-shell-v19')?.has('/ui/config-sync-component.mjs'));
+ assert.ok(shellCaches.get('somaris-shell-v19')?.has('/ui/config-sync-settings.mjs'));
  assert.deepEqual(deleted,[],'the active shell stays cached until the complete new cache is installed');
 
  let activation:Promise<unknown>|undefined;
