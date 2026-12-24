@@ -1,4 +1,4 @@
-const CACHE_NAME = 'somaris-shell-v17';
+const CACHE_NAME = 'somaris-shell-v18';
 // precache-manifest for the versioned, same-origin static app shell.
 const PRECACHE = [
   '/',

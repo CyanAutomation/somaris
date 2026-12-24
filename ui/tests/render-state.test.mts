@@ -23,8 +23,8 @@ test('quiet telemetry refresh defers rendering for edits and active gestures, no
  assert.equal(shouldDeferRefreshRender({focusedTag:'SUMMARY'}),false);
 });
 
-test('same-route settings updates keep scroll while entering settings starts at the heading',()=>{
- assert.equal(scrollPositionAfterRender({settingsRoute:true,routeChanged:false,scrollY:620}),620);
- assert.equal(scrollPositionAfterRender({settingsRoute:true,routeChanged:true,scrollY:620}),0);
- assert.equal(scrollPositionAfterRender({settingsRoute:false,routeChanged:true,scrollY:620}),620);
+test('same-route updates keep scroll while route changes restore the saved position',()=>{
+ assert.equal(scrollPositionAfterRender({routeChanged:false,scrollY:620}),620);
+ assert.equal(scrollPositionAfterRender({routeChanged:true,scrollY:620}),0);
+ assert.equal(scrollPositionAfterRender({routeChanged:true,scrollY:620,routeScrollY:310}),310);
 });

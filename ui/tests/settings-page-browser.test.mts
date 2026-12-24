@@ -141,6 +141,8 @@ test('settings sections deep-link, update navigation state, and support browser 
    await page.waitForURL(`**/#settings/${view}`);
    await page.locator('[data-settings-heading]',{hasText:title}).waitFor();
    assert.equal(await page.locator('[data-settings-heading]').innerText(),title);
+   assert.equal(await page.title(),`${title} · Settings · Somaris`);
+   assert.equal(await page.evaluate(()=>document.activeElement?.id),'settings-view-heading');
    assert.equal(await page.locator(`.settings-section-nav a[href="#settings/${view}"]`).getAttribute('aria-current'),'page');
    assert.equal(await page.locator('.settings-view').count(),1);
   }

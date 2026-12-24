@@ -124,7 +124,7 @@ export function renderSettingsPage({
    developer:{title:'Developer',description:'Use simulator controls when this service has simulated blinds enabled.',content:renderDeveloper({demoMode,simulators,serverSettings})},
   };
   const selected=views[view]??views.device;
-  return `${renderPageHeader({title:'Settings',description:'Device appearance and Somaris service controls.',backMarkup:renderBackButton()})}<div class="settings-layout">${sectionNavigation}<section class="settings-view" aria-labelledby="settings-view-heading"><h2 id="settings-view-heading" tabindex="-1" data-settings-heading>${escapeHtml(selected.title)}</h2><p class="settings-view__intro">${escapeHtml(selected.description)}</p>${selected.content}</section></div>`;
+  return `${renderPageHeader({title:'Settings',description:'Device appearance and Somaris service controls.',backMarkup:renderBackButton()})}<div class="settings-layout">${sectionNavigation}<section class="settings-view" aria-labelledby="settings-view-heading"><h2 id="settings-view-heading" tabindex="-1" data-settings-heading data-route-heading>${escapeHtml(selected.title)}</h2><p class="settings-view__intro">${escapeHtml(selected.description)}</p>${selected.content}</section></div>`;
 }
 
 function renderServiceSettings({settings,demoMode,adminAuth,serverSettingsError,draft,hasChanges,invalid,saveStatus,saving,advancedExpanded}: {
