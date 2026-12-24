@@ -180,6 +180,8 @@ interface ActivitySectionOptions {
   listMarkup: string;
   heading?: string;
   viewAllHref?: string;
+  filter?: 'all'|'movement'|'setup'|'simulator';
+  filteredCount?: number;
 }
 
 interface TopbarActionsOptions {
@@ -557,37 +559,107 @@ export function renderInlineNotice({message,role='status',dataAttribute}: {
 }
 
 export function renderPortableConfigPreview(preview:PortableConfigPreview):string {
-  const settingChanges=preview.setting_changes.map(change=>{
-    const label=change.key.replaceAll('_',' ');
-    const current=change.current===null?'Built-in default':JSON.stringify(change.current)??String(change.current);
-    const imported=JSON.stringify(change.imported)??String(change.imported);
-    return `<li><strong>${escapeHtml(label)}</strong><span>${escapeHtml(current)} → ${escapeHtml(imported)}</span>${change.requires_restart?'<span class="message warn">Restart required</span>':''}</li>`;
-  }).join('');
-  const roomChanges=[
-    ...preview.rooms_added.map(room=>{
-      const details=room.presentation?Object.entries(room.presentation).map(([key,value])=>`${key.replaceAll('_',' ')}: ${portablePreviewValue(value)}`).join(', '):'';
-      return `Added room · ${room.name}${details?` · ${details}`:''}`;
-    }),
-    ...preview.rooms_renamed.map(room=>`Renamed room · ${room.current_name} → ${room.imported_name}`),
-    ...(preview.rooms_presentation_changed||[]).map(room=>{
-      const details=room.changes.map(change=>`${change.key.replaceAll('_',' ')}: ${portablePreviewValue(change.current)} → ${portablePreviewValue(change.imported)}`).join(', ');
-      return `Updated room appearance · ${room.name}${details?` · ${details}`:''}`;
-    }),
-  ];
-  const uiChanges=(preview.ui_changes||[]).map(change=>`<li><strong>${escapeHtml(change.key.replaceAll('_',' '))}</strong><span>${escapeHtml(change.current)} → ${escapeHtml(change.imported)}</span><span>Saved on this device</span></li>`).join('');
-  const changesMarkup=settingChanges||roomChanges.length||uiChanges
-    ? `<ul class="portable-config-preview__changes">${settingChanges}${roomChanges.map(change=>`<li>${escapeHtml(change)}</li>`).join('')}${uiChanges}</ul>`
-    : renderInlineNotice({message:'No changes detected. Apply is disabled until the file contains a service, room, or appearance change.',dataAttribute:'data-config-no-changes'});
-  const skipped=preview.skipped_environment_settings.length
-    ? `<p class="notice">${preview.skipped_environment_settings.map(key=>`${escapeHtml(key.replaceAll('_',' '))} is managed by this service's environment and will be left unchanged.`).join(' ')}</p>`:'';
-  const restart=preview.pending_restart.length
-    ? `<p class="message warn">Restart required to apply: ${escapeHtml(preview.pending_restart.join(', '))}.</p>`:'';
-  const schema=preview.source_schema_version?`<p class="subtle">Schema version ${preview.source_schema_version}${preview.configuration_sha256?` · SHA-256 ${escapeHtml(preview.configuration_sha256)}`:''}</p>`:'';
-  return `<section class="portable-config-preview" aria-label="Configuration import preview"><h3>Changes to apply</h3>${schema}<p class="subtle">Import merges settings and rooms. Omitted values stay as they are.</p>${changesMarkup}${skipped}${restart}</section>`;
+  const serviceItems=renderPortableServiceItems(preview.setting_changes);
+  const roomItems=renderPortableRoomItems(preview.rooms_added,preview.rooms_renamed);
+  const presentationItems=renderPortablePresentationItems(preview.rooms_presentation_changed||[],preview.ui_changes||[]);
+  const hasChanges=!!(serviceItems||roomItems||presentationItems);
+  const changesMarkup=renderPortableChangeGroups(serviceItems,roomItems,presentationItems,hasChanges);
+  return `<section class="portable-config-preview" aria-label="Configuration import preview"><h3>Changes to apply</h3>${renderPortablePreviewMetadata(preview)}<p class="subtle">Import merges settings and rooms. Omitted values stay as they are.</p>${changesMarkup}${renderSkippedEnvironmentSettings(preview.skipped_environment_settings)}${renderPendingRestart(preview.pending_restart)}</section>`;
 }
 
-function portablePreviewValue(value:unknown):string {
+function renderPortableServiceItems(changes:PortableConfigPreview['setting_changes']):string {
+ return changes.map(change=>`<li><strong>${escapeHtml(portableSettingLabel(change.key))}</strong><span>${escapeHtml(portableSettingValue(change.key,change.current,true))} → ${escapeHtml(portableSettingValue(change.key,change.imported,false))}</span>${change.requires_restart?'<span class="message warn">Restart required</span>':''}</li>`).join('');
+}
+
+function renderPortableRoomItems(added:PortableConfigPreview['rooms_added'],renamed:PortableConfigPreview['rooms_renamed']):string {
+ const addedItems=added.map(room=>{
+  const details=room.presentation?Object.entries(room.presentation).map(([key,value])=>`${portablePresentationLabel(key)}: ${portablePreviewValue(value,key)}`).join(', '):'';
+  return `<li><strong>Added room</strong><span>${escapeHtml(room.name)}${details?` · ${escapeHtml(details)}`:''}</span></li>`;
+ });
+ const renamedItems=renamed.map(room=>`<li><strong>Renamed room</strong><span>${escapeHtml(room.current_name)} → ${escapeHtml(room.imported_name)}</span></li>`);
+ return [...addedItems,...renamedItems].join('');
+}
+
+function renderPortablePresentationItems(rooms:NonNullable<PortableConfigPreview['rooms_presentation_changed']>,changes:NonNullable<PortableConfigPreview['ui_changes']>):string {
+ const roomItems=rooms.map(room=>{
+  const details=room.changes.map(change=>`${portablePresentationLabel(change.key)}: ${portablePreviewValue(change.current,change.key)} → ${portablePreviewValue(change.imported,change.key)}`).join(', ');
+  return `<li><strong>${escapeHtml(room.name)} appearance</strong><span>${escapeHtml(details)}</span></li>`;
+ });
+ const uiItems=changes.map(change=>`<li><strong>${escapeHtml(portablePresentationLabel(change.key))}</strong><span>${escapeHtml(portableUiValue(change.key,change.current))} → ${escapeHtml(portableUiValue(change.key,change.imported))}</span><span>Saved on this device</span></li>`);
+ return [...roomItems,...uiItems].join('');
+}
+
+function renderPortableChangeGroups(serviceItems:string,roomItems:string,presentationItems:string,hasChanges:boolean):string {
+ if(!hasChanges)return renderInlineNotice({message:'No changes detected. Apply is disabled until the file contains a service, room, or appearance change.',dataAttribute:'data-config-no-changes'});
+ return `${serviceItems?renderPortablePreviewGroup('service','Service settings',serviceItems):''}${roomItems?renderPortablePreviewGroup('rooms','Rooms',roomItems):''}${presentationItems?renderPortablePreviewGroup('presentation','Presentation',presentationItems):''}`;
+}
+
+function renderPortablePreviewMetadata(preview:PortableConfigPreview):string {
+ const hasMetadata=preview.source_schema_version!==undefined||!!preview.configuration_sha256;
+ if(!hasMetadata)return '';
+ const version=preview.source_schema_version!==undefined?`Schema version ${preview.source_schema_version}`:'';
+ const hash=preview.configuration_sha256?`${version?' · ':''}SHA-256 ${escapeHtml(preview.configuration_sha256)}`:'';
+ return `<details class="portable-config-preview__metadata" data-preview-metadata><summary>File details</summary><p class="subtle">${version}${hash}</p></details>`;
+}
+
+function renderSkippedEnvironmentSettings(keys:readonly string[]):string {
+ if(!keys.length)return '';
+ const messages=keys.map(key=>`${escapeHtml(portableSettingLabel(key))} is managed by this service's environment and will be left unchanged.`).join(' ');
+ return `<p class="notice">${messages}</p>`;
+}
+
+function renderPendingRestart(keys:readonly string[]):string {
+ if(!keys.length)return '';
+ return `<p class="message warn">Restart required to apply: ${escapeHtml(keys.map(portableSettingLabel).join(', '))}.</p>`;
+}
+
+function renderPortablePreviewGroup(id:string,label:string,items:string):string {
+ return `<section class="portable-config-preview__group" data-preview-group="${id}" aria-labelledby="preview-group-${id}"><h4 id="preview-group-${id}">${escapeHtml(label)}</h4><ul class="portable-config-preview__changes">${items}</ul></section>`;
+}
+
+function portableSettingLabel(key:string):string {
+ const labels:Record<string,string>={simulator_enabled:'Simulated blinds',log_level:'Log level',history_api_enabled:'Keep blind history',history_retention:'History retention',queue_max_outstanding:'Maximum outstanding commands',queue_max_queued_per_device:'Maximum queued commands per blind',adapter_concurrency:'Simultaneous Bluetooth operations',adapter_scan_window_ms:'Bluetooth scan window',queue_wait_timeout_seconds:'Queue wait timeout'};
+ return labels[key]||key.replaceAll('_',' ').replace(/^./,letter=>letter.toUpperCase());
+}
+
+function portableSettingValue(key:string,value:unknown,current:boolean):string {
+ if(value===null)return current?'Built-in default':'null';
+ return portableValueByType(key,value);
+}
+
+function portableValueByType(key:string,value:unknown):string {
+ if(typeof value==='boolean')return value?'On':'Off';
+ if(typeof value==='number'){
+  const units:Record<string,string>={history_retention:'samples',queue_max_outstanding:'commands',queue_max_queued_per_device:'commands',adapter_concurrency:'operations',adapter_scan_window_ms:'ms',queue_wait_timeout_seconds:'seconds'};
+  const unit=units[key];
+  return `${new Intl.NumberFormat('en-US').format(value)}${unit?` ${portableUnit(unit,value)}`:''}`;
+ }
+ if(typeof value==='string')return value;
+ if(Array.isArray(value))return value.join(', ');
+ return JSON.stringify(value)??String(value);
+}
+
+function portableUnit(unit:string,value:number):string {
+ if(value!==1)return unit;
+ return ({samples:'sample',commands:'command',operations:'operation',seconds:'second'} as Record<string,string>)[unit]||unit;
+}
+
+function portablePresentationLabel(key:string):string {
+ const labels:Record<string,string>={color:'Room color',icon:'Room icon',display_order:'Display order',theme:'Theme',display_mode:'Display layout'};
+ return labels[key]||key.replaceAll('_',' ').replace(/^./,letter=>letter.toUpperCase());
+}
+
+function portableUiValue(key:string,value:string):string {
+ const labels:Record<string,Record<string,string>>={
+  theme:{auto:'Automatic',dark:'Dark',light:'Light',high_contrast:'High contrast'},
+  display_mode:{auto:'Automatic',desktop:'Desktop',mobile:'Mobile',panel:'Wall panel'},
+ };
+ return labels[key]?.[value]||value.replaceAll('_',' ').replace(/^./,letter=>letter.toUpperCase());
+}
+
+function portablePreviewValue(value:unknown,key=''):string {
   if(value===null)return 'not set';
+  if(key==='color'||key==='icon')return typeof value==='string'?value.replaceAll('_',' ').replace(/^./,letter=>letter.toUpperCase()):String(value);
   return typeof value==='string'?value:JSON.stringify(value)??String(value);
 }
 
@@ -680,14 +752,32 @@ export function renderServiceHealthSummary({summary,fields,notUsedMarkup=''}:{su
   return `<section class="service-health"><h2 class="service-health__summary">${escapeHtml(summary)}</h2><div class="service-health__details">${renderInfoGrid(fields)}</div>${unused}</section>`;
 }
 
-export function renderActivitySection({count,expanded,listMarkup,heading='Last 30 changes',viewAllHref}:ActivitySectionOptions):string {
+export function renderActivitySection({count,expanded,listMarkup,heading='Last 30 changes',viewAllHref,filter,filteredCount=count}:ActivitySectionOptions):string {
   const collapsed=!expanded;
-  const countMarkup=count>0?`<span class="count">${count} ${count===1?'change':'changes'}</span>`:'';
+  const countMarkup=renderActivityCount(count,filter,filteredCount);
   const safeViewAllHref=viewAllHref?.startsWith('#')?viewAllHref:'';
   const viewAll=safeViewAllHref?`<a class="text-button activity-view-all" href="${escapeHtml(safeViewAllHref)}">View all activity</a>`:'';
-  const label=collapsed?'Show':'Hide';
-  const toggle=renderButton({label,accessibleLabel:`${collapsed?'Show':'Hide'} recent activity`,action:'activity-toggle',icon:'chevron',variant:`utility-button activity-toggle${collapsed?' is-collapsed':''}`}).replace('<button ',`<button aria-expanded="${!collapsed}" aria-controls="activity-list" `);
-  return `<section class="activity-section" id="activity"><div class="section-heading"><h2>${escapeHtml(heading)}</h2><div class="activity-actions">${countMarkup}${viewAll}${toggle}</div></div><div id="activity-list"${collapsed?' hidden':''}>${listMarkup}</div></section>`;
+  const toggle=renderActivityToggle(collapsed,Boolean(filter));
+  const filters=filter?renderActivityFilters(filter,count,filteredCount):'';
+  return `<section class="activity-section" id="activity"><div class="section-heading"><h2>${escapeHtml(heading)}</h2><div class="activity-actions">${countMarkup}${viewAll}${toggle}</div></div>${filters}<div id="activity-list"${collapsed?' hidden':''}>${listMarkup}</div></section>`;
+}
+
+function renderActivityCount(count:number,filter:ActivitySectionOptions['filter'],filteredCount:number):string {
+ if(count===0)return '';
+ const label=filter&&filter!=='all'?`${filteredCount} of ${count} changes`:`${count} ${count===1?'change':'changes'}`;
+ return `<span class="count">${label}</span>`;
+}
+
+function renderActivityToggle(collapsed:boolean,filtered:boolean):string {
+ if(filtered)return '';
+ const label=collapsed?'Show':'Hide';
+ return renderButton({label,accessibleLabel:`${label} recent activity`,action:'activity-toggle',icon:'chevron',variant:`utility-button activity-toggle${collapsed?' is-collapsed':''}`}).replace('<button ',`<button aria-expanded="${!collapsed}" aria-controls="activity-list" `);
+}
+
+function renderActivityFilters(filter:NonNullable<ActivitySectionOptions['filter']>,count:number,filteredCount:number):string {
+ const options=[['all','All activity'],['movement','Movement'],['setup','Setup &amp; rooms'],['simulator','Simulator changes']] as const;
+ const buttons=options.map(([value,title])=>`<button class="button secondary activity-filter" type="button" data-action="activity-filter:${value}" aria-pressed="${filter===value}">${title}</button>`).join('');
+ return `<div class="activity-filters" role="group" aria-label="Filter activity">${buttons}</div><p class="activity-filter-summary" role="status">Showing ${filteredCount} of ${count} retained changes.</p>`;
 }
 
 export function renderDemoBanner(): string {

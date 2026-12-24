@@ -228,6 +228,8 @@ test('deferred Settings polling flushes the current draft after focus leaves its
  try{
   await page.goto('http://somaris.test/#settings/service');
   await page.locator('[data-settings-heading]').waitFor();
+  await page.locator('#setting-history_api_enabled').check();
+  await page.waitForFunction(()=>!document.querySelector<HTMLInputElement>('#setting-history_retention')?.disabled);
   const retention=page.locator('#setting-history_retention');
   await retention.fill('60000');
   await page.evaluate(()=>{
@@ -357,7 +359,7 @@ test('Save and Discard replace service fields with the confirmed server snapshot
  let settingsVersion=1;
  const snapshot=()=>({
   ...settings,
-  values:{...settings.values,history_retention:{...settings.values.history_retention,value:savedRetention}},
+  values:{...settings.values,history_api_enabled:{...settings.values.history_api_enabled,value:true},history_retention:{...settings.values.history_retention,value:savedRetention}},
  });
  const api=async(route:Route):Promise<boolean>=>{
   const request=route.request();

@@ -21,13 +21,13 @@ function setting<T>(value:T,source:'env'|'file'|'default'='default',locked=false
   return {value,default:value,source,locked,requires_restart,constraints};
 }
 
-function settings(simulatorEnabled=true,pending_restart:string[]=[]):SettingsSnapshot {
+function settings(simulatorEnabled=true,pending_restart:string[]=[],historyEnabled=false):SettingsSnapshot {
   return {
     values:{
       simulator_enabled:setting(simulatorEnabled,'env',true,true,['true','false']),
       allowed_origins:setting<string[]>([],'env',true,true,['comma-separated HTTP or HTTPS origins']),
       log_level:setting('info','default',false,true,['error','warn','info','debug']),
-      history_api_enabled:setting(false,'default',false,false,['true','false']),
+      history_api_enabled:setting(historyEnabled,'default',false,false,['true','false']),
       history_retention:setting(50000,'default',false,false,['100..500000 samples']),
       queue_max_outstanding:setting(1000,'env',true,true,['1..1000 commands']),
       queue_max_queued_per_device:setting(32,'env',true,true,['1..queue_max_outstanding commands']),
@@ -121,9 +121,15 @@ test('service settings show readable limits once and explain inactive history re
   assert.match(history.querySelector('.setting-help')?.textContent||'',/100 to 500,000 samples/i);
   assert.match(history.querySelector('.setting-help')?.textContent||'',/inactive while blind history is off/i);
   assert.match(history.querySelector('input')?.getAttribute('aria-describedby')||'',/setting-help-history_retention/);
+  assert.equal(history.querySelector<HTMLInputElement>('input')?.disabled,true);
+  assert.equal(history.querySelector('.field-number-unit__suffix')?.textContent,'samples');
   const managed=service.querySelector('[data-setting="queue_max_outstanding"]')!;
   assert.match(managed.querySelector('.setting-help')?.textContent||'',/1 to 1,000 commands/i);
   assert.match(managed.textContent||'',/Managed by deployment/);
+  assert.equal(managed.querySelector('.setting-value')?.textContent,'1,000 commands');
+  const active=parseMarkup(renderSettingsPage({...settingsBase,view:'service',serverSettings:settings(true,[],true)}));
+  assert.equal(active.querySelector<HTMLInputElement>('#setting-history_retention')?.disabled,false);
+  assert.equal(active.querySelector('[data-setting="history_retention"] .field-number-unit__suffix')?.textContent,'samples');
   const level=service.querySelector('[data-setting="log_level"] select')!;
   assert.match(level.getAttribute('aria-labelledby')||'',/setting-label-log_level/);
   assert.match(level.getAttribute('aria-describedby')||'',/setting-help-log_level/);

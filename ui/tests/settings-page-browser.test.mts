@@ -182,6 +182,8 @@ test('service drafts survive section navigation and refresh while managed fields
   assert.equal(await page.locator('[data-settings-advanced]').evaluate(node=>(node as HTMLDetailsElement).open),false);
   assert.equal(await page.locator('[data-setting="simulator_enabled"] input[type=checkbox]').count(),0);
   assert.match(await page.locator('[data-setting="simulator_enabled"]').innerText(),/Managed by deployment/);
+  await page.locator('#setting-history_api_enabled').check();
+  await page.waitForFunction(()=>!document.querySelector<HTMLInputElement>('#setting-history_retention')?.disabled);
   const retention=page.locator('#setting-history_retention');
   await retention.fill('60000');
   await page.keyboard.press('Tab');
@@ -195,6 +197,65 @@ test('service drafts survive section navigation and refresh while managed fields
   await page.reload();
   await page.locator('[data-settings-heading]').waitFor();
   assert.equal(await page.locator('#setting-history_retention').inputValue(),'60000');
+ }finally{await page.close();}
+});
+
+test('history retention becomes inactive when history is off and keeps its value through save',async()=>{
+ let saved:Record<string,unknown>|null=null;
+ const page=await openSettings(1280,900,'Desktop Chrome','service',async route=>{
+  const request=route.request();
+  if(request.method()==='PUT'&&new URL(request.url()).pathname==='/api/control/v1/settings'){
+   saved=request.postDataJSON() as Record<string,unknown>;
+   const next={...settings,values:{...settings.values,history_retention:{...settings.values.history_retention,value:61000},history_api_enabled:{...settings.values.history_api_enabled,value:false}}};
+   await route.fulfill({json:{data:{settings:next}},headers:{ETag:'"settings-fixture-v2"'}});return true;
+  }
+  return fixtureApi(route);
+ });
+ try{
+  const retention=page.locator('#setting-history_retention');
+  const history=page.locator('#setting-history_api_enabled');
+  assert.equal(await retention.isDisabled(),true);
+  assert.equal(await retention.inputValue(),'50000');
+  await history.check();
+  await page.waitForFunction(()=>!document.querySelector<HTMLInputElement>('#setting-history_retention')?.disabled);
+  await retention.fill('61000');
+  await history.uncheck();
+  await page.waitForFunction(()=>document.querySelector<HTMLInputElement>('#setting-history_retention')?.disabled);
+  assert.equal(await retention.inputValue(),'61000');
+  await page.getByRole('button',{name:'Save changes'}).click();
+  await page.getByText('Changes saved.').waitFor();
+  assert.deepEqual(saved,{history_retention:61000});
+  await history.check();
+  await page.waitForFunction(()=>!document.querySelector<HTMLInputElement>('#setting-history_retention')?.disabled);
+  assert.equal(await retention.inputValue(),'61000');
+ }finally{await page.close();}
+});
+
+test('portable import preview groups service, room and presentation changes with collapsible file details',async()=>{
+ const page=await openSettings(1280,900,'Desktop Chrome','backup',async route=>{
+  const request=route.request();
+  if(request.method()==='GET'&&new URL(request.url()).pathname==='/api/control/v1/config/export'){
+   await route.fulfill({json:{data:{format:'somaris-config',version:2,settings:{},rooms:[]}},headers:{ETag:'"config-fixture-v1"'}});return true;
+  }
+  if(request.method()==='POST'&&new URL(request.url()).pathname==='/api/control/v1/config/preview'){
+   await route.fulfill({json:{data:{source_schema_version:2,configuration_sha256:'abcd1234',setting_changes:[{key:'history_retention',current:50000,imported:60000,requires_restart:true}],rooms_added:[{id:'room-new',name:'Guest room',presentation:{color:'blue',icon:'home'}}],rooms_renamed:[{id:'room-old',current_name:'Den',imported_name:'Office'}],rooms_presentation_changed:[{id:'room-existing',name:'Bedroom',changes:[{key:'color',current:'slate',imported:'rose'}]}],skipped_environment_settings:['queue_max_outstanding'],pending_restart:['history_retention'],ui_changes:[{key:'theme',current:'Light',imported:'Dark'}]}},headers:{ETag:'"preview-fixture-v1"'}});return true;
+  }
+  return fixtureApi(route);
+ });
+ try{
+  await page.locator('[data-config-import-file]').setInputFiles({name:'portable-settings.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({format:'somaris-config',version:2,settings:{history_retention:60000},rooms:[],ui:{theme:'dark'}}))});
+  await page.getByRole('button',{name:'Preview import'}).click();
+  await page.getByText(/Preview ready for portable-settings.json/).waitFor();
+  assert.match(await page.locator('[data-preview-group="service"]').innerText(),/History retention.*50,000 samples.*60,000 samples/s);
+  assert.match(await page.locator('[data-preview-group="rooms"]').innerText(),/Guest room.*Den.*Office/s);
+  assert.match(await page.locator('[data-preview-group="presentation"]').innerText(),/Bedroom appearance/);
+  assert.match(await page.locator('[data-preview-group="presentation"]').innerText(),/Theme.*Automatic.*Dark/s);
+  assert.equal(await page.locator('[data-preview-metadata]').evaluate(node=>(node as HTMLDetailsElement).open),false);
+  await page.locator('[data-preview-metadata] summary').click();
+  assert.match(await page.locator('[data-preview-metadata]').innerText(),/Schema version 2.*SHA-256 abcd1234/s);
+  assert.match(await page.locator('.portable-config-preview').innerText(),/Restart required/);
+  const directory=process.env.SOMARIS_POLISH_SCREENSHOT_DIR;
+  if(directory){await mkdir(directory,{recursive:true});await page.screenshot({path:join(directory,'portable-preview-desktop.png'),fullPage:true});}
  }finally{await page.close();}
 });
 
