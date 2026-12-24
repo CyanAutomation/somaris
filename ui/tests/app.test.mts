@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import {parseHTML} from 'linkedom';
-import {activityMessage, availability, batchEligibleCount, buildCommandRequestBody, closedPercentFromOpenPercent, commandAwareMovementStatus, commandMessage, displayPreferenceFrom, escapeHtml, gattReadinessLabel, gattTransportEvidenceLabel, handleCommandPollFailure, isThemePreference, motionFeedbackLabel, nextDisplayPreference, observationFor, openPercentFromClosedPercent, pageRouteFromHash, positionCommandMessage, refreshCommandTelemetry, refreshService, relativeAt, renderDashboardRoomHeading, resetDemo, resolveDisplayMode, serviceWorkerUpdateIsSafe, shouldPauseRefresh, updateFieldError, validateDisplayName, validateNewRoomName} from '../app.mjs';
+import {activityMessage, availability, batchEligibleCount, buildCommandRequestBody, closedPercentFromOpenPercent, commandAwareMovementStatus, commandMessage, displayPreferenceFrom, escapeHtml, gattReadinessLabel, gattTransportEvidenceLabel, handleCommandPollFailure, isThemePreference, motionFeedbackLabel, nextDisplayPreference, observationFor, openPercentFromClosedPercent, pageRouteFromHash, positionCommandMessage, refreshCommandTelemetry, refreshService, relativeAt, renderDashboardRoomHeading, requestRead, resetDemo, resolveDisplayMode, serviceWorkerUpdateIsSafe, shouldPauseRefresh, updateFieldError, validateDisplayName, validateNewRoomName} from '../app.mjs';
 import type {ActivityEntry, ApiError, ApiRequest, BatchState, CommandRecord, DashboardState, ManagedDevice, Notification, RefreshTarget} from '../types.mjs';
 
 type CommandTarget = RefreshTarget & {
@@ -189,6 +189,15 @@ test('availability and relative timestamps use plain language',()=>{
  assert.equal(relativeAt('2026-11-16T11:57:00.000Z',Date.parse('2026-11-16T12:00:00.000Z')),'Last heard from 3 min ago');
  assert.equal(relativeAt('2026-11-15T12:00:00.000Z',Date.parse('2026-11-16T12:00:00.000Z')),'Last heard from 1 day ago');
  assert.equal(relativeAt(null,Date.parse('2026-11-16T12:00:00.000Z')),'No observation recorded');
+});
+
+test('read requests abort when their bounded deadline expires',async()=>{
+ const request:ApiRequest=(_path,options)=>new Promise((_resolve,reject)=>{
+  const signal=options?.signal;
+  if(!signal)throw new Error('Expected a request deadline signal.');
+  signal.addEventListener('abort',()=>reject(signal.reason),{once:true});
+ });
+ await assert.rejects(requestRead(request,'/api/test/hung',15),{name:'TimeoutError'});
 });
 
 test('refresh pauses while a drag, focused input, or confirmation is active',()=>{
@@ -570,6 +579,7 @@ test('managed device cards preserve targets, status details, and panel safety st
   demoMode:false,managed:[],rooms:[],observations:[],diagnostics:null,activity:[],commands:{},batch:null,
   serviceError:null,confirmingRemovalId:null,pendingRemovalFocusId:null,removingEnrollmentId:null,
   busy:new Set(),reconciliationRequired:new Set(),tokens:{},simulators:null,
+  lastSuccessfulRefreshAt:null,refreshSections:{managed:{lastSuccessAt:null,error:null},observations:{lastSuccessAt:null,error:null},diagnostics:{lastSuccessAt:null,error:null},simulators:{lastSuccessAt:null,error:null},activity:{lastSuccessAt:null,error:null},rooms:{lastSuccessAt:null,error:null}},
   notify:()=>{},dismissNotification:()=>{},
  };
  const device: ManagedDevice = {
@@ -705,6 +715,7 @@ test('percent-open controls convert to the unchanged percent-closed command cont
 test('command poll failure refreshes position before movement controls unlock', async()=>{
  const id='blind-1';
  const token=Symbol('command');
+ const dismissed:string[]=[];
  const state: CommandTarget={
   commands:{[id]:{status:'connecting',accepted_at:'2026-11-05T22:40:00.000Z'}},
   busy:new Set([id]),
@@ -713,6 +724,7 @@ test('command poll failure refreshes position before movement controls unlock', 
   observations:[{id:'old-observation'}],
   notifications:[],
   notify(item: Notification){this.notifications?.push(item);},
+  dismissNotification(key:string){dismissed.push(key);},
   serviceError:'Could not refresh diagnostics.',
   reconciliationRequired:new Set(),
  };
@@ -748,7 +760,9 @@ test('command poll failure refreshes position before movement controls unlock', 
  assert.match(state.notifications.at(-1).message,/Could not check command status/);
  assert.match(state.notifications.at(-1).message,/latest reported position/);
  assert.equal(state.notifications.at(-1).tone,'warning');
- assert.equal(state.serviceError,'Could not refresh diagnostics.');
+ assert.equal(state.serviceError,null);
+ assert.deepEqual(dismissed,['service-refresh']);
+ assert.ok(state.notifications.some(item=>item.key==='service-restored'));
 });
 
 test('failed managed-position refresh keeps movement locked until a later fresh refresh', async()=>{
@@ -777,7 +791,7 @@ test('failed managed-position refresh keeps movement locked until a later fresh 
  assert.equal(state.reconciliationRequired.has(id),true);
  assert.equal(state.managed[0].position.current_closed_percent,100);
  assert.equal(state.observations[0].id,'new-observation');
- assert.equal(state.serviceError,'Unrelated service error.');
+ assert.equal(state.serviceError,'Could not refresh Somaris: Managed-device request failed.');
  assert.match(state.notifications.at(-1).message,/movement controls remain locked/);
 
  const fullRefresh: ApiRequest=async path=>{
@@ -902,6 +916,38 @@ test('service refresh loads recent activity and activity descriptions stay reada
  assert.equal(activityMessage({kind:'enrollment_removed', subject:'Study blind'}), 'Removed Study blind');
 });
 
+test('partial reads preserve the last authoritative room catalog while applying successful sections',async()=>{
+ const {refreshService}=await import('../app.mjs');
+ const previousRoom={id:'room-old',name:'Old room',blind_count:2};
+ const nextDevices=[
+  {enrollment:{id:'blind-1',room:'New room',room_id:'room-new'},availability:'ready'},
+  {enrollment:{id:'blind-2',room:'New room',room_id:'room-new'},availability:'ready'},
+ ];
+ const target:RefreshTarget&{
+  lastSuccessfulRefreshAt?:string|null;
+  refreshSections?:Record<string,{lastSuccessAt:string|null;error:string|null}>;
+ }={managed:[{enrollment:{id:'blind-old'}}],rooms:[previousRoom],observations:[],activity:[],serviceError:null,lastSuccessfulRefreshAt:null};
+ const request:ApiRequest=async path=>{
+  if(path==='/api/control/v1/devices')return nextDevices;
+  if(path==='/api/v1/devices')return [];
+  if(path==='/api/v1/diagnostics')return {scanner:{adapter_available:true}};
+  if(path==='/api/dev/simulators')return [];
+  if(path==='/api/control/v1/audit-log')throw new Error('Audit read failed');
+  if(path==='/api/control/v1/rooms')throw new Error('Room read failed');
+  throw new Error(`Unexpected request: ${path}`);
+ };
+
+ await refreshService(target,request);
+
+ assert.equal(target.managed?.[0]?.enrollment.id,'blind-1');
+ assert.deepEqual(target.rooms,[previousRoom]);
+ assert.equal(target.serviceError,null);
+ assert.match(target.refreshSections?.activity.error||'',/Audit read failed/);
+ assert.match(target.refreshSections?.rooms.error||'',/Room read failed/);
+ assert.equal(target.refreshSections?.rooms.lastSuccessAt,null);
+ assert.equal(target.lastSuccessfulRefreshAt,null);
+});
+
 test('service refresh errors notify once per outage and announce recovery', async () => {
  const {refreshService} = await import('../app.mjs');
  const notices: Notification[] = [];
@@ -920,6 +966,31 @@ test('service refresh errors notify once per outage and announce recovery', asyn
  assert.equal(notices.length,2);
  assert.equal(notices[1].tone,'success');
  assert.match(notices[1].message,/connection to Somaris is back/i);
+});
+
+test('service refresh replaces the failure notification when the error changes',async()=>{
+ const {refreshService}=await import('../app.mjs');
+ const notices:Notification[]=[];
+ const dismissed:string[]=[];
+ const state:RefreshTarget={notify:item=>notices.push(item),dismissNotification:key=>dismissed.push(key)};
+ let message='First managed-device failure';
+ const request:ApiRequest=async path=>{
+  if(path==='/api/control/v1/devices')throw new Error(message);
+  if(path==='/api/v1/diagnostics')return {scanner:{adapter_available:true}};
+  return [];
+ };
+
+ await refreshService(state,request);
+ message='Second managed-device failure';
+ await refreshService(state,request);
+
+ assert.equal(state.serviceError,'Could not refresh Somaris: Second managed-device failure');
+ assert.deepEqual(dismissed,['service-refresh']);
+ assert.deepEqual(notices.map(item=>item.message),[
+  'Could not refresh Somaris: First managed-device failure',
+  'Could not refresh Somaris: Second managed-device failure',
+ ]);
+ assert.deepEqual(notices.map(item=>item.key),['service-refresh','service-refresh']);
 });
 
 test('enrollment errors notify in context and successful enrollment reports completion', async () => {
