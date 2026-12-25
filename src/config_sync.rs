@@ -513,9 +513,10 @@ pub fn managed_projection_as_config(projection: &Value) -> Result<PortableConfig
             .and_then(Value::as_str)
             .cmp(&right.get("id").and_then(Value::as_str))
     });
+    // A managed projection can contain room icons introduced after schema v2.
     PortableConfig::parse(json!({
         "format":"somaris-config",
-        "version":2,
+        "version":3,
         "settings":settings,
         "rooms":rooms
     }))
@@ -1334,6 +1335,43 @@ mod tests {
         assert_eq!(projection.as_object().unwrap().len(), 2);
         assert!(projection.get("source_schema_version").is_none());
         assert!(managed_projection_as_config(&projection).is_ok());
+    }
+
+    #[test]
+    fn managed_projection_round_trips_expanded_v3_room_icons() {
+        let source = PortableConfig::parse(json!({
+            "format":"somaris-config",
+            "version":3,
+            "settings":{"log_level":"info"},
+            "rooms":[
+                {
+                    "id":"72cda742-9097-4481-b638-7b89beea9ea9",
+                    "name":"Hallway",
+                    "presentation":{"display_order":0,"color":"blue","icon":"entryway"}
+                },
+                {
+                    "id":"31d0083d-e817-4df2-ab57-29e6418d5cb1",
+                    "name":"Master Bedroom",
+                    "presentation":{"display_order":1,"color":"amber","icon":"bedroom"}
+                }
+            ],
+            "ui":{"theme":"auto","display_mode":"auto"}
+        }))
+        .unwrap();
+        let projection = managed_projection(&source, &SyncWriteScope::all_portable()).unwrap();
+
+        let restored = managed_projection_as_config(&projection)
+            .expect("schema v3 room icons should survive the managed projection round-trip");
+
+        assert_eq!(restored.source_version(), 3);
+        assert!(restored.rooms.iter().any(|room| {
+            room.name == "Hallway"
+                && room.presentation.icon == Some(crate::rooms::RoomIcon::Entryway)
+        }));
+        assert!(restored.rooms.iter().any(|room| {
+            room.name == "Master Bedroom"
+                && room.presentation.icon == Some(crate::rooms::RoomIcon::Bedroom)
+        }));
     }
 
     #[test]
