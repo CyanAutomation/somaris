@@ -24,7 +24,7 @@ use crate::{
         ConfigSyncFetchFailure, ConfigSyncState, ConfigSyncStatus, FetchedConfiguration,
         RawConfigSource, ReqwestConfigTransport, SyncWriteScope, analyze_managed_projection,
         fetch_configuration_detailed, managed_projection, managed_projection_as_config,
-        preserve_omitted_projection_values,
+        managed_projection_values_equal, preserve_omitted_projection_values,
     },
     portable_config::PortableConfig,
     rooms::Room,
@@ -1173,7 +1173,7 @@ async fn reconcile_pending_intent(state: &AppState) -> bool {
     };
     let now = Utc::now();
     let mut candidate = sync_state.clone();
-    if current == intent.managed_projection {
+    if managed_projection_values_equal(&current, &intent.managed_projection) {
         candidate.baseline = Some(intent.baseline_projection);
         candidate.last_source_sha256 = Some(intent.source_sha256);
         candidate.last_service_sha256 = Some(intent.service_sha256);
@@ -1184,7 +1184,11 @@ async fn reconcile_pending_intent(state: &AppState) -> bool {
         candidate.pending_intent = None;
         candidate.last_error_code = None;
         candidate.retry_attempt = 0;
-    } else if sync_state.baseline.as_ref() == Some(&current) {
+    } else if sync_state
+        .baseline
+        .as_ref()
+        .is_some_and(|baseline| managed_projection_values_equal(baseline, &current))
+    {
         candidate.status = ConfigSyncStatus::Failed;
         candidate.last_checked_at = Some(now);
         candidate.next_check_at = Some(now + chrono::Duration::seconds(30));

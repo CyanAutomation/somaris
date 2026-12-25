@@ -14,7 +14,9 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    portable_config::{MAX_PORTABLE_CONFIG_BYTES, PortableConfig},
+    portable_config::{
+        MAX_PORTABLE_CONFIG_BYTES, PORTABLE_CONFIG_SUPPORTED_IMPORT_VERSIONS, PortableConfig,
+    },
     rooms::RoomDirectory,
     settings::SettingsDocument,
 };
@@ -22,6 +24,7 @@ use crate::{
 pub const CONFIG_SYNC_STATE_VERSION: u32 = 1;
 pub const CONFIG_SYNC_TIMEOUT: Duration = Duration::from_secs(15);
 const CONFIG_SYNC_STATE_MAX_BYTES: usize = 2 * 1024 * 1024;
+const SOURCE_SCHEMA_VERSION_FIELD: &str = "source_schema_version";
 const PORTABLE_SETTINGS: &[&str] = &[
     "simulator_enabled",
     "log_level",
@@ -367,8 +370,8 @@ pub fn scoped_service_digest(
 }
 
 /// Returns the scoped canonical source payload used to calculate service digests.
-/// Its shape includes `source_schema_version`; use [`managed_projection`] for
-/// the smaller persisted baseline shape (`settings` and `rooms` only).
+/// Its shape includes `source_schema_version`; [`managed_projection`] keeps the
+/// same metadata alongside the smaller persisted settings-and-rooms shape.
 pub fn scoped_service_payload(
     config: &PortableConfig,
     scope: &SyncWriteScope,
@@ -396,7 +399,7 @@ fn service_payload(
         .ok_or(ConfigSyncError::InvalidConfiguration)?;
     object.remove("ui");
     object.insert(
-        "source_schema_version".to_owned(),
+        SOURCE_SCHEMA_VERSION_FIELD.to_owned(),
         json!(config.source_version()),
     );
     let settings = object
@@ -477,6 +480,9 @@ fn projection_from_payload(mut payload: Value) -> Result<Value, ConfigSyncError>
     let object = payload
         .as_object_mut()
         .ok_or(ConfigSyncError::InvalidConfiguration)?;
+    let source_schema_version = object
+        .remove(SOURCE_SCHEMA_VERSION_FIELD)
+        .ok_or(ConfigSyncError::InvalidConfiguration)?;
     let rooms = object
         .remove("rooms")
         .and_then(|rooms| rooms.as_array().cloned())
@@ -492,13 +498,28 @@ fn projection_from_payload(mut payload: Value) -> Result<Value, ConfigSyncError>
     let settings = object
         .remove("settings")
         .ok_or(ConfigSyncError::InvalidConfiguration)?;
-    Ok(json!({"settings":settings,"rooms":room_map}))
+    Ok(json!({
+        "source_schema_version":source_schema_version,
+        "settings":settings,
+        "rooms":room_map
+    }))
 }
 
 pub fn managed_projection_as_config(projection: &Value) -> Result<PortableConfig, ConfigSyncError> {
     let object = projection
         .as_object()
         .ok_or(ConfigSyncError::InvalidConfiguration)?;
+    if object.len() < 2
+        || object.len() > 3
+        || object
+            .keys()
+            .any(|key| {
+                key != "settings" && key != "rooms" && key != SOURCE_SCHEMA_VERSION_FIELD
+            })
+    {
+        return Err(ConfigSyncError::InvalidConfiguration);
+    }
+    let source_schema_version = projection_source_schema_version(object)?;
     let settings = object
         .get("settings")
         .and_then(Value::as_object)
@@ -513,7 +534,9 @@ pub fn managed_projection_as_config(projection: &Value) -> Result<PortableConfig
             .and_then(Value::as_str)
             .cmp(&right.get("id").and_then(Value::as_str))
     });
-    // A managed projection can contain room icons introduced after schema v2.
+    // Parse the merged shape with the latest schema because it can preserve
+    // local values newer than the upstream source. Restore the source version
+    // separately so service digests retain their original schema identity.
     PortableConfig::parse(json!({
         "format":"somaris-config",
         "version":3,
@@ -521,6 +544,43 @@ pub fn managed_projection_as_config(projection: &Value) -> Result<PortableConfig
         "rooms":rooms
     }))
     .map_err(|_| ConfigSyncError::InvalidConfiguration)
+    .and_then(|config| {
+        config
+            .with_source_version(source_schema_version)
+            .map_err(|_| ConfigSyncError::InvalidConfiguration)
+    })
+}
+
+fn projection_source_schema_version(
+    projection: &Map<String, Value>,
+) -> Result<u32, ConfigSyncError> {
+    // Projections written before source-version metadata was added used v2
+    // when rehydrated. Keep that behavior for existing persisted sync state.
+    let version = match projection.get(SOURCE_SCHEMA_VERSION_FIELD) {
+        Some(value) => value
+            .as_u64()
+            .and_then(|version| u32::try_from(version).ok())
+            .ok_or(ConfigSyncError::InvalidConfiguration)?,
+        None => 2,
+    };
+    if PORTABLE_CONFIG_SUPPORTED_IMPORT_VERSIONS.contains(&version) {
+        Ok(version)
+    } else {
+        Err(ConfigSyncError::InvalidConfiguration)
+    }
+}
+
+/// Compares managed settings and rooms while ignoring source-schema metadata.
+pub fn managed_projection_values_equal(left: &Value, right: &Value) -> bool {
+    fn content(value: &Value) -> Option<Map<String, Value>> {
+        let mut object = value.as_object()?.clone();
+        object.remove(SOURCE_SCHEMA_VERSION_FIELD);
+        Some(object)
+    }
+    match (content(left), content(right)) {
+        (Some(left), Some(right)) => left == right,
+        _ => false,
+    }
 }
 
 pub fn merge_managed_projection(
@@ -561,16 +621,35 @@ pub fn analyze_managed_projection(
             conflicts: vec!["projection".to_owned()],
         };
     };
+    let source_schema_version = incoming
+        .get(SOURCE_SCHEMA_VERSION_FIELD)
+        .or_else(|| base.get(SOURCE_SCHEMA_VERSION_FIELD))
+        .or_else(|| local.get(SOURCE_SCHEMA_VERSION_FIELD))
+        .cloned();
+    let projection_content = |projection: &Map<String, Value>| {
+        let mut content = projection.clone();
+        content.remove(SOURCE_SCHEMA_VERSION_FIELD);
+        content
+    };
+    let base_content = projection_content(base);
+    let local_content = projection_content(local);
+    let incoming_content = projection_content(incoming);
     let mut local_changes = Vec::new();
     let mut conflicts = Vec::new();
-    let merged = merge_map(
-        base,
-        local,
-        incoming,
+    let mut merged = merge_map(
+        &base_content,
+        &local_content,
+        &incoming_content,
         "",
         &mut local_changes,
         &mut conflicts,
     );
+    if let Some(source_schema_version) = source_schema_version {
+        merged.insert(
+            SOURCE_SCHEMA_VERSION_FIELD.to_owned(),
+            source_schema_version,
+        );
+    }
     local_changes.sort();
     local_changes.dedup();
     conflicts.sort();
@@ -886,7 +965,12 @@ fn is_managed_projection(value: &Value, scope: &SyncWriteScope) -> bool {
     let Some(rooms) = object.get("rooms").and_then(Value::as_object) else {
         return false;
     };
-    object.len() == 2
+    (object.len() == 2 || object.len() == 3)
+        && object
+            .keys()
+            .all(|key| {
+                key == "settings" || key == "rooms" || key == SOURCE_SCHEMA_VERSION_FIELD
+            })
         && settings.keys().all(|key| scope.settings.contains(key))
         && (scope.room_configuration || rooms.is_empty())
         && rooms
@@ -1332,9 +1416,46 @@ mod tests {
         let projection = managed_projection(&config, &SyncWriteScope::all_portable()).unwrap();
 
         assert_eq!(payload["source_schema_version"], config.source_version());
-        assert_eq!(projection.as_object().unwrap().len(), 2);
-        assert!(projection.get("source_schema_version").is_none());
+        assert_eq!(projection.as_object().unwrap().len(), 3);
+        assert_eq!(projection["source_schema_version"], config.source_version());
         assert!(managed_projection_as_config(&projection).is_ok());
+
+        let legacy_projection = json!({"settings":{"log_level":"warn"},"rooms":{}});
+        assert_eq!(
+            managed_projection_as_config(&legacy_projection)
+                .unwrap()
+                .source_version(),
+            2
+        );
+    }
+
+    #[test]
+    fn projection_merge_ignores_source_version_metadata() {
+        let base = json!({
+            "source_schema_version":3,
+            "settings":{"log_level":"info"},
+            "rooms":{}
+        });
+        let incoming = json!({
+            "source_schema_version":2,
+            "settings":{"log_level":"warn"},
+            "rooms":{}
+        });
+
+        let result = analyze_managed_projection(&base, &base, &incoming);
+
+        assert!(result.local_changes.is_empty());
+        assert!(result.conflicts.is_empty());
+        assert_eq!(result.merged["source_schema_version"], 2);
+        assert_eq!(result.merged["settings"]["log_level"], "warn");
+        assert!(managed_projection_values_equal(
+            &base,
+            &json!({
+                "source_schema_version":2,
+                "settings":{"log_level":"info"},
+                "rooms":{}
+            })
+        ));
     }
 
     #[test]
@@ -1372,6 +1493,36 @@ mod tests {
             room.name == "Master Bedroom"
                 && room.presentation.icon == Some(crate::rooms::RoomIcon::Bedroom)
         }));
+    }
+
+    #[test]
+    fn managed_projection_round_trip_preserves_legacy_source_digests() {
+        let sources = [
+            PortableConfig::parse(json!({
+                "format":"somaris-config",
+                "version":1,
+                "settings":{"log_level":"warn"},
+                "rooms":[{"id":"72cda742-9097-4481-b638-7b89beea9ea9","name":"Office"}]
+            }))
+            .unwrap(),
+            v2_config(
+                json!([{
+                    "id":"31d0083d-e817-4df2-ab57-29e6418d5cb1",
+                    "name":"Master Bedroom",
+                    "presentation":{"display_order":1,"color":"green","icon":"rooms"}
+                }]),
+                json!({"theme":"dark"}),
+            ),
+        ];
+
+        for source in sources {
+            let expected_digest = service_digest(&source).unwrap();
+            let projection = managed_projection(&source, &SyncWriteScope::all_portable()).unwrap();
+            let restored = managed_projection_as_config(&projection).unwrap();
+
+            assert_eq!(restored.source_version(), source.source_version());
+            assert_eq!(service_digest(&restored).unwrap(), expected_digest);
+        }
     }
 
     #[test]
