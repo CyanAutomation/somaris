@@ -65,6 +65,8 @@ async function retainClientShells(pins, previous, windows) {
     await writePin(pins, key, shell);
     retained.add(shell);
   }
+  // Activation is serialized per registration. Keep the active marker and
+  // pins for the root-page clients captured above; remove other stale pins.
   for (const request of await pins.keys()) {
     if (request.url !== ACTIVE_KEY && !liveKeys.has(request.url)) await pins.delete(request);
   }
