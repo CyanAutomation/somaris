@@ -54,6 +54,23 @@ test('room page reuses accessible rename forms and remove confirmations', () => 
   assert.ok(confirming.querySelector('[data-action^="room-remove-cancel:"]'));
 });
 
+test('room appearance editor reuses the icon picker and keeps the current selection',()=>{
+ const page=parseMarkup(renderRoomsPage({
+  rooms:[{id:'room-bedroom',name:'Bedroom',blind_count:1,presentation:{display_order:4,icon:'bedroom',color:'green'}}],
+  editingRoomName:null,
+  editingRoomPresentationId:'room-bedroom',
+  confirmingRoomRemoval:null,
+ }));
+ const form=page.querySelector<HTMLFormElement>('[data-room-presentation="room-bedroom"]');
+ assert.ok(form);
+ assert.equal(form.querySelector('legend')?.textContent,'Room icon');
+ assert.equal(form.querySelector<HTMLInputElement>('input[name="icon"][value="bedroom"]')?.hasAttribute('checked'),true);
+ assert.equal(form.querySelector<HTMLInputElement>('input[name="display_order"]')?.value,'4');
+ assert.equal(form.querySelector<HTMLSelectElement>('select[name="color"]')?.value,'green');
+ assert.equal(form.querySelector('[data-action="room-appearance-cancel:room-bedroom"]')?.textContent,'Cancel');
+ assert.equal(form.querySelector('[type="submit"]')?.textContent,'Save appearance');
+});
+
 test('room management creates an empty room without assigning a blind',()=>{
  const page=parseMarkup(renderRoomsPage({
   rooms:[{id:'room-study',name:'Study',blind_count:1},{id:'room-living',name:'Living Room',blind_count:2}],

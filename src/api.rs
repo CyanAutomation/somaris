@@ -2222,6 +2222,10 @@ pub fn router(state: AppState) -> Router {
             patch(rename_room).delete(remove_room).options(preflight),
         )
         .route(
+            "/api/control/v1/rooms/{name}/presentation",
+            put(update_room_presentation).options(preflight),
+        )
+        .route(
             "/api/control/v1/config/export",
             get(export_portable_config).options(preflight),
         )
@@ -3950,6 +3954,17 @@ struct CreateRoomRequest {
 #[serde(deny_unknown_fields)]
 struct RenameRoomRequest {
     name: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateRoomPresentationRequest {
+    #[serde(default, deserialize_with = "deserialize_present_option")]
+    display_order: Option<Option<u16>>,
+    #[serde(default, deserialize_with = "deserialize_present_option")]
+    color: Option<Option<crate::rooms::RoomColor>>,
+    #[serde(default, deserialize_with = "deserialize_present_option")]
+    icon: Option<Option<crate::rooms::RoomIcon>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -5690,6 +5705,65 @@ async fn rename_room(
         .into_response()
 }
 
+async fn update_room_presentation(
+    RequestState(state): RequestState,
+    RoutePath(identifier): RoutePath<String>,
+    payload: Result<Json<UpdateRoomPresentationRequest>, JsonRejection>,
+) -> Response {
+    let request = match parse_json(payload) {
+        Ok(value) => value,
+        Err(response) => return *response,
+    };
+    let _configuration_guard = state.configuration_write_lock.lock().await;
+    let mut inner = state.inner.lock().await;
+    let Some(current) = room_by_identifier(&inner.rooms, &identifier).cloned() else {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "room_not_found",
+            "Room was not found.",
+        );
+    };
+    let presentation = RoomPresentation {
+        display_order: request
+            .display_order
+            .unwrap_or(current.presentation.display_order),
+        color: request.color.unwrap_or(current.presentation.color),
+        icon: request.icon.unwrap_or(current.presentation.icon),
+    };
+    if presentation == current.presentation {
+        return (
+            StatusCode::OK,
+            Json(envelope(room_summary(&current, &inner.enrollments), None)),
+        )
+            .into_response();
+    }
+    let updated = match inner.rooms.set_presentation(current.id, presentation) {
+        Ok(room) => room,
+        Err(RoomError::NotFound) => {
+            return error_response(
+                StatusCode::NOT_FOUND,
+                "room_not_found",
+                "Room was not found.",
+            );
+        }
+        Err(_) => unreachable!("updating room presentation cannot validate a room name"),
+    };
+    state.configuration_revision.fetch_add(1, Ordering::AcqRel);
+    state.config_sync.notify_configuration_changed();
+    if state.persist(&inner).await.is_err() {
+        return error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "persistence_outcome_unknown",
+            "Room appearance may have been saved; refresh the room list.",
+        );
+    }
+    (
+        StatusCode::OK,
+        Json(envelope(room_summary(&updated, &inner.enrollments), None)),
+    )
+        .into_response()
+}
+
 async fn remove_room(
     RequestState(state): RequestState,
     RoutePath(identifier): RoutePath<String>,
@@ -7220,12 +7294,20 @@ async fn export_portable_config(
     let etag = settings_etag(&config);
     match query.version.unwrap_or(PORTABLE_CONFIG_VERSION) {
         1 => portable_config_json(config.as_v1_export(), etag),
+        2 => match config.as_v2_export() {
+            Ok(compatibility_config) => portable_config_json(compatibility_config, etag),
+            Err(message) => error_response(
+                StatusCode::CONFLICT,
+                "config_export_version_incompatible",
+                &message,
+            ),
+        },
         PORTABLE_CONFIG_VERSION => portable_config_json(config, etag),
         version => error_response(
             StatusCode::BAD_REQUEST,
             "unsupported_config_export_version",
             &format!(
-                "Cannot export schema version {version}; this service exports versions 1 and {PORTABLE_CONFIG_VERSION}."
+                "Cannot export schema version {version}; this service exports versions 1, 2, and {PORTABLE_CONFIG_VERSION}."
             ),
         ),
     }
@@ -7253,7 +7335,11 @@ async fn portable_config_capabilities(
         PortableConfigCapabilities {
             export_version: PORTABLE_CONFIG_VERSION,
             supported_import_versions: PORTABLE_CONFIG_SUPPORTED_IMPORT_VERSIONS,
-            features: vec!["browser_ui_preferences", "room_presentation"],
+            features: vec![
+                "browser_ui_preferences",
+                "room_presentation",
+                "expanded_room_icons",
+            ],
         },
         None,
     ))
@@ -11095,7 +11181,7 @@ mod security_hardening_tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(export["data"]["version"], 2);
+        assert_eq!(export["data"]["version"], 3);
         assert!(export["data"]["settings"].get("allowed_origins").is_none());
         assert!(
             export["data"]["settings"]
@@ -11118,6 +11204,17 @@ mod security_hardening_tests {
         assert_eq!(legacy_export["data"]["version"], 1);
         assert!(legacy_export["data"].get("ui").is_none());
 
+        let (status, _, version_two_export) = call_json(
+            &app,
+            axum::http::Method::GET,
+            "/api/control/v1/config/export?version=2",
+            &headers,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(version_two_export["data"]["version"], 2);
+
         let (status, _, capabilities) = call_json(
             &app,
             axum::http::Method::GET,
@@ -11127,14 +11224,18 @@ mod security_hardening_tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(capabilities["data"]["export_version"], 2);
+        assert_eq!(capabilities["data"]["export_version"], 3);
         assert_eq!(
             capabilities["data"]["supported_import_versions"],
-            serde_json::json!([1, 2])
+            serde_json::json!([1, 2, 3])
         );
         assert_eq!(
             capabilities["data"]["features"],
-            serde_json::json!(["browser_ui_preferences", "room_presentation"])
+            serde_json::json!([
+                "browser_ui_preferences",
+                "room_presentation",
+                "expanded_room_icons"
+            ])
         );
 
         let added_room_id = RoomId::new();
@@ -11290,7 +11391,7 @@ mod security_hardening_tests {
             axum::http::Method::POST,
             "/api/control/v1/config/preview",
             &preview_headers,
-            Some(serde_json::json!({"format":"somaris-config","version":3})),
+            Some(serde_json::json!({"format":"somaris-config","version":4})),
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -11299,7 +11400,7 @@ mod security_hardening_tests {
             unsupported["error"]["message"]
                 .as_str()
                 .unwrap()
-                .contains("versions 1 and 2")
+                .contains("versions 1, 2, and 3")
         );
 
         let (status, current_export_headers, _) = call_json(

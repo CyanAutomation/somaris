@@ -537,3 +537,16 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
  .topbar-theme-control select{border-color:ButtonText}
  .settings-section-nav__link[aria-current="page"]{border-color:Highlight;outline:1px solid Highlight}
 }
+.room-icon-picker{min-width:0;margin:0;padding:0;border:0}
+.room-icon-picker legend{margin-bottom:8px;font-size:13px;font-weight:700}
+.room-icon-picker__options{display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:7px}
+.room-icon-picker__option{display:flex;align-items:center;gap:8px;min-height:44px;padding:7px 9px;border:1px solid var(--color-border);border-radius:10px;background:var(--color-surface);cursor:pointer}
+.room-icon-picker__option:has(input:checked){border-color:var(--color-accent);background:var(--color-raised)}
+.room-icon-picker__option input{flex:none;margin:0;accent-color:var(--color-accent)}
+.room-icon-picker__symbol{display:grid;place-items:center;width:20px;height:20px;flex:none;color:var(--color-text)}
+.room-icon-picker__symbol .ui-icon{width:18px;height:18px}
+.room-icon-picker__empty{color:var(--color-muted);font-size:18px;line-height:1}
+.room-icon-picker__label{min-width:0;font-size:12px;font-weight:600;line-height:1.25}
+.room-appearance-editor{gap:14px}
+.room-appearance-editor .field{max-width:260px}
+.room-appearance-editor .room-management-card__editor-actions{margin-top:0}

@@ -3,11 +3,14 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{rooms::Room, settings::SettingsDocument};
+use crate::{
+    rooms::{Room, RoomColor, RoomIcon, RoomPresentation},
+    settings::SettingsDocument,
+};
 
 pub const PORTABLE_CONFIG_FORMAT: &str = "somaris-config";
-pub const PORTABLE_CONFIG_VERSION: u32 = 2;
-pub const PORTABLE_CONFIG_SUPPORTED_IMPORT_VERSIONS: &[u32] = &[1, 2];
+pub const PORTABLE_CONFIG_VERSION: u32 = 3;
+pub const PORTABLE_CONFIG_SUPPORTED_IMPORT_VERSIONS: &[u32] = &[1, 2, 3];
 pub const MAX_PORTABLE_CONFIG_BYTES: usize = 1024 * 1024;
 pub const MAX_PORTABLE_CONFIG_ROOMS: usize = 1_000;
 
@@ -102,9 +105,97 @@ struct PortableConfigV2 {
     #[serde(default)]
     settings: PortableSettings,
     #[serde(default, deserialize_with = "deserialize_bounded_rooms")]
+    rooms: Vec<PortableRoomV2>,
+    #[serde(default)]
+    ui: Option<PortableUiPreferences>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PortableConfigV3 {
+    format: String,
+    version: u32,
+    #[serde(default)]
+    settings: PortableSettings,
+    #[serde(default, deserialize_with = "deserialize_bounded_rooms")]
     rooms: Vec<Room>,
     #[serde(default)]
     ui: Option<PortableUiPreferences>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PortableRoomIconV2 {
+    Home,
+    Rooms,
+    Activity,
+    Service,
+    Display,
+}
+
+impl From<PortableRoomIconV2> for RoomIcon {
+    fn from(value: PortableRoomIconV2) -> Self {
+        match value {
+            PortableRoomIconV2::Home => Self::Home,
+            PortableRoomIconV2::Rooms => Self::Rooms,
+            PortableRoomIconV2::Activity => Self::Activity,
+            PortableRoomIconV2::Service => Self::Service,
+            PortableRoomIconV2::Display => Self::Display,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct PortableRoomPresentationV2 {
+    display_order: Option<u16>,
+    color: Option<RoomColor>,
+    icon: Option<PortableRoomIconV2>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PortableRoomV2 {
+    id: crate::rooms::RoomId,
+    name: String,
+    #[serde(default)]
+    presentation: PortableRoomPresentationV2,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PortableConfigV2Export {
+    pub format: String,
+    pub version: u32,
+    pub settings: PortableSettings,
+    pub rooms: Vec<PortableRoomV2Export>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ui: Option<PortableUiPreferences>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PortableRoomV2Export {
+    pub id: crate::rooms::RoomId,
+    pub name: String,
+    #[serde(skip_serializing_if = "portable_room_presentation_v2_export_is_empty")]
+    pub presentation: PortableRoomPresentationV2Export,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct PortableRoomPresentationV2Export {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_order: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<RoomColor>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<PortableRoomIconV2>,
+}
+
+fn portable_room_presentation_v2_export_is_empty(
+    presentation: &PortableRoomPresentationV2Export,
+) -> bool {
+    presentation.display_order.is_none()
+        && presentation.color.is_none()
+        && presentation.icon.is_none()
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -206,13 +297,43 @@ impl PortableConfig {
                     format: PORTABLE_CONFIG_FORMAT.to_owned(),
                     version: PORTABLE_CONFIG_VERSION,
                     settings: parsed.settings,
-                    rooms: parsed.rooms,
+                    rooms: parsed
+                        .rooms
+                        .into_iter()
+                        .map(|room| Room {
+                            id: room.id,
+                            name: room.name,
+                            presentation: RoomPresentation {
+                                display_order: room.presentation.display_order,
+                                color: room.presentation.color,
+                                icon: room.presentation.icon.map(Into::into),
+                            },
+                        })
+                        .collect(),
                     ui: parsed.ui,
                     source_version: 2,
                 })
             }
+            3 => {
+                let parsed: PortableConfigV3 = serde_json::from_slice(bytes).map_err(|_| {
+                    "The version 3 configuration contains unsupported or invalid fields.".to_owned()
+                })?;
+                if parsed.format != PORTABLE_CONFIG_FORMAT || parsed.version != 3 {
+                    return Err(
+                        "This is not a valid version 3 Somaris configuration file.".to_owned()
+                    );
+                }
+                Ok(Self {
+                    format: PORTABLE_CONFIG_FORMAT.to_owned(),
+                    version: PORTABLE_CONFIG_VERSION,
+                    settings: parsed.settings,
+                    rooms: parsed.rooms,
+                    ui: parsed.ui,
+                    source_version: 3,
+                })
+            }
             version => Err(format!(
-                "Unsupported Somaris configuration schema version {version}; this service supports versions 1 and 2."
+                "Unsupported Somaris configuration schema version {version}; this service supports versions 1, 2, and 3."
             )),
         }
     }
@@ -271,6 +392,41 @@ impl PortableConfig {
                 })
                 .collect(),
         }
+    }
+
+    pub fn as_v2_export(&self) -> Result<PortableConfigV2Export, String> {
+        let mut rooms = Vec::with_capacity(self.rooms.len());
+        for room in &self.rooms {
+            let icon = match room.presentation.icon {
+                Some(RoomIcon::Home) => Some(PortableRoomIconV2::Home),
+                Some(RoomIcon::Rooms) => Some(PortableRoomIconV2::Rooms),
+                Some(RoomIcon::Activity) => Some(PortableRoomIconV2::Activity),
+                Some(RoomIcon::Service) => Some(PortableRoomIconV2::Service),
+                Some(RoomIcon::Display) => Some(PortableRoomIconV2::Display),
+                Some(icon) => {
+                    return Err(format!(
+                        "Schema version 2 cannot represent the room icon {icon:?}; export schema version 3 instead."
+                    ));
+                }
+                None => None,
+            };
+            rooms.push(PortableRoomV2Export {
+                id: room.id,
+                name: room.name.clone(),
+                presentation: PortableRoomPresentationV2Export {
+                    display_order: room.presentation.display_order,
+                    color: room.presentation.color,
+                    icon,
+                },
+            });
+        }
+        Ok(PortableConfigV2Export {
+            format: PORTABLE_CONFIG_FORMAT.to_owned(),
+            version: 2,
+            settings: self.settings.clone(),
+            rooms,
+            ui: self.ui.clone(),
+        })
     }
 
     pub fn apply_saved_settings(
@@ -336,7 +492,7 @@ mod tests {
         .unwrap();
         let config = PortableConfig::from_saved(&document, &HashMap::new(), Vec::new());
         let value = serde_json::to_value(config).unwrap();
-        assert_eq!(value["version"], 2);
+        assert_eq!(value["version"], 3);
         assert_eq!(value["settings"]["simulator_enabled"], false);
         assert_eq!(value["settings"]["log_level"], "debug");
         assert!(value["settings"].get("allowed_origins").is_none());
@@ -418,7 +574,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(v1.source_version(), 1);
-        assert_eq!(v1.version, 2);
+        assert_eq!(v1.version, 3);
         assert!(v1.ui.is_none());
         assert_eq!(v1.rooms[0].name, "Office");
 
@@ -430,6 +586,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(v2.source_version(), 2);
+        assert_eq!(v2.version, 3);
         assert_eq!(
             v2.ui.as_ref().unwrap().theme,
             Some(crate::portable_config::PortableTheme::HighContrast)
@@ -443,6 +600,9 @@ mod tests {
         assert_eq!(v2.rooms[0].presentation.icon, Some(RoomIcon::Home));
         let v1_export = serde_json::to_value(v2.as_v1_export()).unwrap();
         assert!(v1_export["rooms"][0].get("presentation").is_none());
+        let v2_export = serde_json::to_value(v2.as_v2_export().unwrap()).unwrap();
+        assert_eq!(v2_export["version"], 2);
+        assert_eq!(v2_export["rooms"][0]["presentation"]["icon"], "home");
         assert!(PortableConfig::parse(json!({
             "format":"somaris-config","version":1,
             "rooms":[{"id":"c7c1972a-9eb8-4bd5-b0bd-21feac1d8255","name":"Office","presentation":{"color":"blue"}}]
@@ -461,6 +621,8 @@ mod tests {
         .unwrap();
         let v2_example: Value =
             serde_json::from_str(include_str!("../examples/portable-config-v2.json")).unwrap();
+        let v3_example: Value =
+            serde_json::from_str(include_str!("../examples/portable-config-v3.json")).unwrap();
         let invalid_room_metadata: Value = serde_json::from_str(include_str!(
             "../tests/fixtures/portable-config/v2-invalid-room-field.json"
         ))
@@ -477,26 +639,77 @@ mod tests {
         assert_eq!(populated_v2.source_version(), 2);
         assert_eq!(populated_v2.rooms.len(), 2);
         assert_eq!(populated_v2.rooms[0].presentation.display_order, Some(0));
+        let populated_v3 = PortableConfig::parse(v3_example).unwrap();
+        assert_eq!(populated_v3.source_version(), 3);
+        assert_eq!(populated_v3.rooms.len(), 6);
+        assert_eq!(
+            populated_v3.rooms[0].presentation.icon,
+            Some(RoomIcon::Bedroom)
+        );
         assert!(PortableConfig::parse(invalid_room_metadata).is_err());
+    }
+
+    #[test]
+    fn v3_accepts_room_icons_while_v2_keeps_its_original_enum() {
+        let icons = [
+            "bedroom",
+            "living_room",
+            "kitchen",
+            "bathroom",
+            "office",
+            "entryway",
+        ];
+        let rooms = icons
+            .iter()
+            .enumerate()
+            .map(|(index, icon)| {
+                json!({
+                    "id":format!("c7c1972a-9eb8-4bd5-b0bd-21feac1d82{index:02x}"),
+                    "name":format!("Example {index}"),
+                    "presentation":{"icon":icon}
+                })
+            })
+            .collect::<Vec<_>>();
+        let v3 = PortableConfig::parse(json!({
+            "format":"somaris-config",
+            "version":3,
+            "rooms":rooms
+        }))
+        .unwrap();
+        assert_eq!(v3.source_version(), 3);
+        assert_eq!(v3.version, 3);
+        assert_eq!(v3.rooms.len(), icons.len());
+
+        let v2_with_new_icon = PortableConfig::parse(json!({
+            "format":"somaris-config",
+            "version":2,
+            "rooms":[{
+                "id":"c7c1972a-9eb8-4bd5-b0bd-21feac1d8255",
+                "name":"Bedroom",
+                "presentation":{"icon":"bedroom"}
+            }]
+        }));
+        assert!(v2_with_new_icon.is_err());
+        assert!(v3.as_v2_export().is_err());
     }
 
     #[test]
     fn unsupported_schema_versions_name_the_supported_versions() {
         let error = PortableConfig::parse(json!({
             "format":"somaris-config",
-            "version":3,
+            "version":4,
             "settings":{"future_setting":true}
         }))
         .unwrap_err();
-        assert!(error.contains("schema version 3"));
-        assert!(error.contains("versions 1 and 2"));
+        assert!(error.contains("schema version 4"));
+        assert!(error.contains("versions 1, 2, and 3"));
     }
 
     #[test]
     fn portable_config_rejects_oversized_json_before_schema_deserialization() {
         let value = json!({
             "format":"somaris-config",
-            "version":2,
+            "version":3,
             "settings":{"log_level":"x".repeat(1024 * 1024 + 1)}
         });
 

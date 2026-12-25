@@ -93,6 +93,8 @@ import type {
   RefreshSectionName,
   RefreshSections,
   RoomSummary,
+  RoomPresentation,
+  RoomIconName,
   SettingsSnapshot,
   SetupChecks,
   Simulator,
@@ -280,6 +282,7 @@ type ActivityFilter='all'|'movement'|'setup'|'simulator';
 let activityFilter:ActivityFilter='all';
 let confirmingBatchAction: BatchScopePreview|null = null;
 let editingRoomName: string | null = null;
+let editingRoomPresentationId:string|null=null;
 let confirmingRoomRemoval: string | null = null;
 let creatingRoom=false;
 let selectedMobileBlindId:string|null=null;
@@ -1672,6 +1675,7 @@ function render(forceReplace=false): void {
    rooms,
    devices:state.managed.map(device=>({id:device.enrollment.id,label:device.enrollment.label||'Blind',room:device.enrollment.room,room_id:device.enrollment.room_id})),
    editingRoomName,
+   editingRoomPresentationId,
    confirmingRoomRemoval,
    creatingRoom,
    selectedRoomName:selectedMobileRoomName,
@@ -1700,6 +1704,7 @@ function render(forceReplace=false): void {
        rooms,
        devices:state.managed.map(device=>({id:device.enrollment.id,label:device.enrollment.label||'Blind',room:device.enrollment.room,room_id:device.enrollment.room_id})),
        editingRoomName,
+       editingRoomPresentationId,
        confirmingRoomRemoval,
        creatingRoom,
        selectedRoomName:selectedMobileRoomName,
@@ -1938,7 +1943,7 @@ async function executeRoomMutation(
  request:ApiRequest,
  refreshData:()=>Promise<unknown>,
  path:string,
- method:'POST'|'PATCH'|'DELETE',
+ method:'POST'|'PATCH'|'PUT'|'DELETE',
  body:Record<string,unknown>|undefined,
  successMessage:string,
 ):Promise<boolean>{
@@ -1972,6 +1977,25 @@ export async function renameRoom(target:RefreshTarget,request:ApiRequest,refresh
  const validation=validateRoomName(newName);
  if(validation){notifyTarget(target,{message:validation,tone:'error'});return false;}
  return executeRoomMutation(target,request,refreshData,`/api/control/v1/rooms/${encodeURIComponent(room)}`,'PATCH',{name:newName.trim()},`Renamed ${currentName} to ${newName.trim()}.`);
+}
+
+export async function updateRoomPresentation(
+ target:RefreshTarget,
+ request:ApiRequest,
+ refreshData:()=>Promise<unknown>,
+ room:string,
+ presentation:{display_order:number|null;icon:RoomIconName|null;color:NonNullable<RoomPresentation['color']>|null},
+ displayName=room,
+):Promise<boolean>{
+ return executeRoomMutation(
+  target,
+  request,
+  refreshData,
+  `/api/control/v1/rooms/${encodeURIComponent(room)}/presentation`,
+  'PUT',
+  presentation,
+  `Saved appearance for ${displayName}.`,
+ );
 }
 
 export async function removeRoom(target:RefreshTarget,request:ApiRequest,refreshData:()=>Promise<unknown>,room:string,displayName=room):Promise<boolean>{
@@ -2586,6 +2610,7 @@ function handleRoomRemovalClick(room:string,confirm:boolean):void{
  if(!confirm){
   confirmingRoomRemoval=room;
   editingRoomName=null;
+  editingRoomPresentationId=null;
   render();
   return;
  }
@@ -2663,6 +2688,7 @@ const clickActionHandlers: Record<string, ClickActionHandler> = {
  'remove-cancel':(_argument,_id,deviceId)=>handleRemovalClick('remove-cancel',deviceId),
  'room-rename':(_argument,_id,room)=>{
   editingRoomName=room;
+  editingRoomPresentationId=null;
   confirmingRoomRemoval=null;
   creatingRoom=false;
   render();
@@ -2671,6 +2697,7 @@ const clickActionHandlers: Record<string, ClickActionHandler> = {
  },
  'room-create':()=>{
   editingRoomName=null;
+  editingRoomPresentationId=null;
   confirmingRoomRemoval=null;
   creatingRoom=true;
   render();
@@ -2679,6 +2706,16 @@ const clickActionHandlers: Record<string, ClickActionHandler> = {
  },
  'room-create-cancel':()=>{creatingRoom=false;render();return true;},
  'room-edit-cancel':()=>{editingRoomName=null;render();return true;},
+ 'room-appearance':(_argument,_id,room)=>{
+  editingRoomName=null;
+  editingRoomPresentationId=room;
+  confirmingRoomRemoval=null;
+  creatingRoom=false;
+  render();
+  app?.querySelector<HTMLInputElement>('[data-room-presentation] input[type="radio"]:checked')?.focus();
+  return true;
+ },
+ 'room-appearance-cancel':()=>{editingRoomPresentationId=null;render();return true;},
  'room-remove':(_argument,_id,room)=>{handleRoomRemovalClick(room,false);return true;},
  'room-remove-confirm':(_argument,_id,room)=>{handleRoomRemovalClick(room,true);return true;},
  'room-remove-cancel':()=>{confirmingRoomRemoval=null;render();return true;},
@@ -2868,6 +2905,60 @@ async function submitRoomRenameForm(form:HTMLFormElement):Promise<void>{
  const renamed=await renameRoom(state,api,()=>refreshService(state,api),roomId,name,currentName);
  if(renamed)editingRoomName=null;
  render();
+}
+
+function roomPresentationFromForm(form:HTMLFormElement):{
+ display_order:number|null;
+ icon:RoomIconName|null;
+ color:NonNullable<RoomPresentation['color']>|null;
+}|null{
+ const values=new FormData(form);
+ const displayOrder=readRoomDisplayOrder(values.get('display_order'));
+ if(displayOrder===undefined){
+  notifyTarget(state,{message:'Display order must be a whole number from 0 to 65535.',tone:'error'});
+  return null;
+ }
+ return {
+  display_order:displayOrder,
+  icon:String(values.get('icon')||'') as RoomIconName||null,
+  color:String(values.get('color')||'') as NonNullable<RoomPresentation['color']>||null,
+ };
+}
+
+function readRoomDisplayOrder(value:FormDataEntryValue|null):number|null|undefined{
+ const text=String(value||'').trim();
+ if(!text)return null;
+ const number=Number(text);
+ return Number.isInteger(number)&&number>=0&&number<=65535?number:undefined;
+}
+
+async function submitRoomPresentationForm(form:HTMLFormElement):Promise<void>{
+ const encodedRoom=form.dataset.roomPresentation;
+ if(!encodedRoom)return;
+ const presentation=roomPresentationFromForm(form);
+ if(!presentation)return;
+ const button=form.querySelector<HTMLButtonElement>('button[type="submit"]');
+ if(button)button.disabled=true;
+ const roomId=decodeURIComponent(encodedRoom);
+ const roomName=state.rooms.find(room=>room.id===roomId)?.name||roomId;
+ const updated=await updateRoomPresentation(
+  state,
+  api,
+  ()=>refreshService(state,api),
+  roomId,
+  presentation,
+  roomName,
+ );
+ if(updated)editingRoomPresentationId=null;
+ render();
+}
+
+function handleRoomPresentationFormSubmit(event:SubmitEvent):void{
+ const form=event.target instanceof HTMLFormElement?event.target:null;
+ if(!form?.matches('[data-room-presentation]'))return;
+ event.preventDefault();
+ event.stopImmediatePropagation();
+ void submitRoomPresentationForm(form);
 }
 
 async function handleFormSubmit(event: SubmitEvent): Promise<void> {
@@ -3144,15 +3235,32 @@ function applyStoredDisplayMode():boolean {
  return previous!==document.documentElement.dataset.displayMode;
 }
 
+type PortableExportVersion=1|2|3;
+
+function selectedPortableExportVersion():PortableExportVersion {
+ const value=document.querySelector<HTMLSelectElement>('[data-config-export-version]')?.value;
+ if(value==='1')return 1;
+ if(value==='2')return 2;
+ return 3;
+}
+
+function portableExportSuccessMessage(version:PortableExportVersion):string {
+ const messages:Record<PortableExportVersion,string>={
+  1:'Portable configuration exported for older Somaris versions. Room and browser appearance preferences were omitted.',
+  2:'Portable configuration exported for older Somaris versions. The export includes only room icons supported by schema v2.',
+  3:'Portable configuration exported.',
+ };
+ return messages[version];
+}
+
 async function exportPortableConfig():Promise<void> {
  try{
-  const versionControl=document.querySelector<HTMLSelectElement>('[data-config-export-version]');
-  const version=versionControl?.value==='1'?1:2;
+  const version=selectedPortableExportVersion();
   const {response,body}=await trackedFetchResponse(`/api/control/v1/config/export?version=${version}`,{cache:'no-store',credentials:'same-origin'});
   if(!response.ok)throw settingsFailure(body,response.status);
   if(!isRecord(body)||!isRecord(body.data))throw new Error('The service returned invalid configuration.');
   const configuration:Record<string,unknown>={...body.data};
-  if(version===2)configuration.ui={theme:portableThemeFromPreference(themePreference),display_mode:displayPreference};
+  if(version!==1)configuration.ui={theme:portableThemeFromPreference(themePreference),display_mode:displayPreference};
   const blob=new Blob([JSON.stringify(configuration,null,2)],{type:'application/json'});
   const url=URL.createObjectURL(blob);
   const anchor=document.createElement('a');
@@ -3160,7 +3268,7 @@ async function exportPortableConfig():Promise<void> {
   anchor.download=`somaris-config-${new Date().toISOString().slice(0,10)}.json`;
   anchor.click();
   URL.revokeObjectURL(url);
-  snackbarQueue.push({message:version===1?'Portable configuration exported for older Somaris versions. Room and browser appearance preferences were omitted.':'Portable configuration exported.',tone:'success'});
+  snackbarQueue.push({message:portableExportSuccessMessage(version),tone:'success'});
  }catch(error){snackbarQueue.push({message:`Configuration export failed: ${errorMessage(error)}`,tone:'error'});}
 }
 
@@ -3578,6 +3686,7 @@ if(app){
   trigger?.setAttribute('aria-expanded',String(popover.matches(':popover-open')));
  },true);
  app.addEventListener('submit',handleConfigSyncFormSubmit);
+ app.addEventListener('submit',handleRoomPresentationFormSubmit);
  app.addEventListener('submit',(event: SubmitEvent)=>void handleFormSubmit(event));
  const initializeDashboard=async()=>{
   restoreLastBatch();
