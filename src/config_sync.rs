@@ -513,9 +513,7 @@ pub fn managed_projection_as_config(projection: &Value) -> Result<PortableConfig
         || object.len() > 3
         || object
             .keys()
-            .any(|key| {
-                key != "settings" && key != "rooms" && key != SOURCE_SCHEMA_VERSION_FIELD
-            })
+            .any(|key| key != "settings" && key != "rooms" && key != SOURCE_SCHEMA_VERSION_FIELD)
     {
         return Err(ConfigSyncError::InvalidConfiguration);
     }
@@ -968,9 +966,7 @@ fn is_managed_projection(value: &Value, scope: &SyncWriteScope) -> bool {
     (object.len() == 2 || object.len() == 3)
         && object
             .keys()
-            .all(|key| {
-                key == "settings" || key == "rooms" || key == SOURCE_SCHEMA_VERSION_FIELD
-            })
+            .all(|key| key == "settings" || key == "rooms" || key == SOURCE_SCHEMA_VERSION_FIELD)
         && settings.keys().all(|key| scope.settings.contains(key))
         && (scope.room_configuration || rooms.is_empty())
         && rooms
