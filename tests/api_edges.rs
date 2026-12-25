@@ -735,6 +735,7 @@ async fn openapi_yaml_matches_the_json_api_contract() {
     let json_contract = json_contract.unwrap();
     assert_eq!(yaml["info"]["title"], "Somaris API");
     assert_eq!(yaml["paths"], json_contract["paths"]);
+    assert_eq!(yaml, json_contract);
 }
 
 #[tokio::test]

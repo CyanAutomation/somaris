@@ -1771,6 +1771,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn server_preview_accepts_text_plain_portable_v2_example() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = AppState::from_data_path_with_environment(
+            directory.path().join("state.json"),
+            HashMap::new(),
+        )
+        .await
+        .unwrap();
+        let transport = Arc::new(FixtureTransport::new(RawHttpResponse {
+            status: 200,
+            content_type: Some("text/plain; charset=utf-8".to_owned()),
+            retry_after: None,
+            body: include_bytes!("../../examples/portable-config-v2.json").to_vec(),
+        }));
+        state.config_sync.set_transport(transport.clone());
+        let (state, session) = authenticated_state(state).await;
+        let app = super::super::router(state);
+        let source_url =
+            "https://raw.githubusercontent.com/example/somaris-config/commit/config.json";
+        let body = json!({
+            "source_url": source_url,
+            "scope": {"settings": ["log_level"], "room_configuration": false}
+        })
+        .to_string();
+
+        let (status, _, preview) = request(
+            &app,
+            "POST",
+            "/api/control/v1/config-sync/preview",
+            Some(&session),
+            None,
+            Some(body),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(preview["data"]["source_schema_version"], 2);
+        assert_eq!(preview["data"]["source_url"], source_url);
+        assert_eq!(transport.calls(), 1);
+    }
+
+    #[tokio::test]
     async fn preview_is_server_digest_bound_and_enable_rejects_source_drift() {
         let directory = tempfile::tempdir().unwrap();
         let data_path = directory.path().join("state.json");
