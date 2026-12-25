@@ -575,7 +575,8 @@ test('appearance stays keyboard usable at 200 percent zoom and in forced colors'
  try{
   const theme=page.locator('.settings-view [data-theme-preference]');
   await theme.focus();
-  await theme.press('ArrowDown');
+  // Native select arrow keys can open a platform menu without committing.
+  await theme.press('d');
   await page.waitForFunction(()=>document.documentElement.dataset.theme==='dark');
   assert.equal(await theme.evaluate(element=>document.activeElement===element),true);
   await theme.selectOption('high-contrast');

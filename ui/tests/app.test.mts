@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {readFileSync,readdirSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import {parseHTML} from 'linkedom';
 import {activityMessage, availability, batchEligibleCount, buildCommandRequestBody, closedPercentFromOpenPercent, commandAwareMovementStatus, commandMessage, displayPreferenceFrom, escapeHtml, gattReadinessLabel, gattTransportEvidenceLabel, handleCommandPollFailure, isThemePreference, motionFeedbackLabel, nextDisplayPreference, observationFor, openPercentFromClosedPercent, pageRouteFromHash, positionCommandMessage, refreshCommandTelemetry, refreshService, relativeAt, renderDashboardRoomHeading, requestRead, resetDemo, resolveDisplayMode, serviceWorkerUpdateIsSafe, shouldPauseRefresh, updateFieldError, validateDisplayName, validateNewRoomName} from '../app.mjs';
@@ -116,7 +116,7 @@ test('service worker safety blocks unsaved input and each active operation',()=>
 
 test('static app changes advance the offline shell cache version',()=>{
  const worker=readFileSync(new URL('../sw.js',import.meta.url),'utf8');
- assert.match(worker,/const CACHE_NAME = 'somaris-shell-v19'/);
+ assert.match(worker,/const CACHE_NAME = 'somaris-shell-v20'/);
  assert.match(worker,/cache\.addAll\(PRECACHE\)/);
  assert.match(worker,/url\.pathname\.startsWith\('\/api\/'\)\) return/);
  assert.doesNotMatch(worker,/const update = fetch\(request\)/);
@@ -131,59 +131,75 @@ test('static app changes advance the offline shell cache version',()=>{
  assert.match(worker,/\/ui\/lan-enrollment\.mjs/);
 });
 
-test('service worker stages one complete shell before deleting old caches and tells every tab',async()=>{
- type WorkerEvent=(event:{waitUntil?:(promise:Promise<unknown>)=>void;request?:{method:string;url:string};respondWith?:(promise:Promise<unknown>)=>void})=>void;
+test('the offline shell lists each shipped dashboard asset exactly once',()=>{
+ const worker=readFileSync(new URL('../sw.js',import.meta.url),'utf8');
+ const manifest=worker.slice(worker.indexOf('const PRECACHE'),worker.indexOf('const STATIC_PATHS'));
+ const paths=[...manifest.matchAll(/'([^']+)'/g)].map(match=>match[1]);
+ const assets=readdirSync(new URL('../',import.meta.url))
+  .filter(file=>/\.(mjs|css|svg|png)$/.test(file)).map(file=>'/ui/'+file);
+ assert.equal(new Set(paths).size,paths.length,'precache paths must be unique');
+ assert.deepEqual([...paths].sort(),['/','/manifest.webmanifest',...assets].sort());
+});
+
+test('service worker retains pinned shells, isolates navigation and bypasses API requests',async()=>{
+ type WorkerEvent=(event:{waitUntil?:(promise:Promise<unknown>)=>void;request?:{method:string;url:string;mode?:string};clientId?:string;resultingClientId?:string;respondWith?:(promise:Promise<unknown>)=>void})=>void;
  const handlers=new Map<string,WorkerEvent>();
- const shellCaches=new Map<string,Set<string>>([['somaris-shell-v17',new Set(['/ui/app.mjs'])],['other-cache',new Set(['/keep'])]]);
- const deleted:string[]=[];
+ const origin='https://somaris.test';
+ const stores=new Map<string,Map<string,Response>>([
+  ['somaris-shell-v19',new Map([[origin+'/ui/app.mjs',new Response('old app')]])],
+  ['other-cache',new Map()],
+ ]);
  const messages:unknown[]=[];
- let cachedName='';
- let networkReads=0;
+ const clients=[{id:'old-tab',url:origin+'/#settings',postMessage:(message:unknown)=>messages.push(message)}];
+ const keyOf=(value:string|{url:string})=>new URL(typeof value==='string'?value:value.url,origin).origin+new URL(typeof value==='string'?value:value.url,origin).pathname;
  const cacheApi={
+  async has(name:string){return stores.has(name);},
   async open(name:string){
-   cachedName=name;
-   if(!shellCaches.has(name))shellCaches.set(name,new Set());
-   const paths=shellCaches.get(name)!;
+   if(!stores.has(name))stores.set(name,new Map());
+   const entries=stores.get(name)!;
    return {
-    async addAll(items:string[]){for(const path of items)paths.add(path);},
-    async match(request:{url:string}){const path=new URL(request.url).pathname;return paths.has(path)?`cached:${name}:${path}`:undefined;},
+    async addAll(paths:string[]){for(const path of paths)entries.set(keyOf(path),new Response('new:'+path));},
+    async match(key:string|{url:string}){return entries.get(keyOf(key))?.clone();},
+    async put(key:string,response:Response){entries.set(keyOf(key),response);},
+    async keys(){return [...entries.keys()].map(url=>({url}));},
+    async delete(key:string|{url:string}){return entries.delete(keyOf(key));},
    };
   },
-  async keys(){return [...shellCaches.keys()];},
-  async delete(name:string){deleted.push(name);return shellCaches.delete(name);},
+  async keys(){return [...stores.keys()];},
+  async delete(name:string){return stores.delete(name);},
  };
  const self={
-  location:{origin:'https://somaris.test'},
-  clients:{claim:async()=>{},matchAll:async()=>[{postMessage:(message:unknown)=>messages.push(message)}]},
+  location:{origin},
+  clients:{claim:async()=>{},matchAll:async()=>clients},
   addEventListener:(type:string,listener:WorkerEvent)=>handlers.set(type,listener),
   skipWaiting:async()=>{},
  };
- runInNewContext(readFileSync(new URL('../sw.js',import.meta.url),'utf8'),{self,caches:cacheApi,fetch:async()=>{networkReads++;return 'network';},URL});
- let install:Promise<unknown>|undefined;
- handlers.get('install')?.({waitUntil:promise=>{install=promise;}});
- assert.ok(install);
- await install;
- assert.equal(cachedName,'somaris-shell-v19');
- assert.ok(shellCaches.get('somaris-shell-v19')?.has('/ui/app.mjs'));
- assert.ok(shellCaches.get('somaris-shell-v19')?.has('/ui/style.css'));
- assert.ok(shellCaches.get('somaris-shell-v19')?.has('/ui/config-sync-component.mjs'));
- assert.ok(shellCaches.get('somaris-shell-v19')?.has('/ui/config-sync-settings.mjs'));
- assert.deepEqual(deleted,[],'the active shell stays cached until the complete new cache is installed');
-
- let activation:Promise<unknown>|undefined;
- handlers.get('activate')?.({waitUntil:promise=>{activation=promise;}});
- assert.ok(activation);
- await activation;
- assert.deepEqual(deleted,['somaris-shell-v17']);
- assert.deepEqual(JSON.parse(JSON.stringify(messages)),[{type:'SHELL_UPDATED',cacheName:'somaris-shell-v19'}]);
-
- let cachedResponse:Promise<unknown>|undefined;
- handlers.get('fetch')?.({request:{method:'GET',url:'https://somaris.test/ui/app.mjs'},respondWith:promise=>{cachedResponse=promise;}});
- assert.equal(await cachedResponse,'cached:somaris-shell-v19:/ui/app.mjs');
- let apiWasIntercepted=false;
- handlers.get('fetch')?.({request:{method:'GET',url:'https://somaris.test/api/v1/devices'},respondWith:()=>{apiWasIntercepted=true;}});
- assert.equal(apiWasIntercepted,false);
- assert.equal(networkReads,0);
+ runInNewContext(readFileSync(new URL('../sw.js',import.meta.url),'utf8'),{self,caches:cacheApi,URL,Response});
+ const lifecycle=async(type:string)=>{
+  let work:Promise<unknown>|undefined;
+  handlers.get(type)?.({waitUntil:promise=>{work=promise;}});
+  assert.ok(work);
+  await work;
+ };
+ await lifecycle('install');
+ assert.ok(stores.has('somaris-shell-v19'));
+ await lifecycle('activate');
+ assert.ok(stores.has('somaris-shell-v19'),'a live client still needs the old shell');
+ assert.ok(stores.has('other-cache'));
+ assert.deepEqual(JSON.parse(JSON.stringify(messages)),[{type:'SHELL_UPDATED',cacheName:'somaris-shell-v20'}]);
+ const request=async(path:string,clientId:string,mode='cors',resultingClientId='')=>{
+  let response:Promise<unknown>|undefined;
+  handlers.get('fetch')?.({request:{method:'GET',url:origin+path,mode},clientId,resultingClientId,respondWith:promise=>{response=promise;}});
+  return await response as Response|undefined;
+ };
+ assert.equal(await (await request('/ui/app.mjs','old-tab'))?.text(),'old app');
+ assert.equal((await request('/ui/missing.mjs','old-tab'))?.status,503,'a missing old asset must not use the network');
+ assert.equal(await (await request('/','old-tab','navigate','new-tab'))?.text(),'new:/');
+ assert.equal(await (await request('/ui/app.mjs','new-tab'))?.text(),'new:/ui/app.mjs');
+ assert.equal(await request('/api/v1/devices','old-tab'),undefined);
+ let intercepted=false;
+ handlers.get('fetch')?.({request:{method:'POST',url:origin+'/api/test-write'},respondWith:()=>{intercepted=true;}});
+ assert.equal(intercepted,false);
 });
 
 test('availability and relative timestamps use plain language',()=>{
