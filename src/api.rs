@@ -2143,6 +2143,11 @@ pub fn router(state: AppState) -> Router {
             "/ui/remembered-config-url.mjs",
             get(ui_remembered_config_url),
         )
+        .route(
+            "/ui/config-sync-component.mjs",
+            get(ui_config_sync_component),
+        )
+        .route("/ui/config-sync-settings.mjs", get(ui_config_sync_settings))
         .route("/ui/settings-page.mjs", get(ui_settings_page))
         .route("/ui/rooms-page.mjs", get(ui_rooms_page))
         .route("/ui/clock.mjs", get(ui_clock))
@@ -2464,6 +2469,20 @@ async fn ui_remembered_config_url() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
         include_str!("../ui/remembered-config-url.mjs"),
+    )
+}
+
+async fn ui_config_sync_component() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        include_str!("../ui/config-sync-component.mjs"),
+    )
+}
+
+async fn ui_config_sync_settings() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        include_str!("../ui/config-sync-settings.mjs"),
     )
 }
 

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'somaris-shell-v18';
+const CACHE_NAME = 'somaris-shell-v19';
 // precache-manifest for the versioned, same-origin static app shell.
 const PRECACHE = [
   '/',
@@ -21,6 +21,8 @@ const PRECACHE = [
   '/ui/pagination.mjs',
   '/ui/portable-config-import.mjs',
   '/ui/remembered-config-url.mjs',
+  '/ui/config-sync-component.mjs',
+  '/ui/config-sync-settings.mjs',
   '/ui/settings-page.mjs',
   '/ui/rooms-page.mjs',
   '/ui/components.mjs',

@@ -11,6 +11,7 @@ import { blindActionReason, blindCommandAllowed, blindControlReasonId, createBli
 import { captureOpenDisclosures, restoreOpenDisclosures, scrollPositionAfterRender, shouldDeferRefreshRender } from './render-state.mjs';
 import { reconcileMarkup } from './dom-reconcile.mjs';
 import { buildBatchScopePreview, sameBatchScope } from './batch-scope.mjs';
+import { ConfigSyncManagementSession } from './config-sync-settings.mjs';
 export { shouldDeferRefreshRender };
 export { escapeHtml };
 const displayModes = new Set(DISPLAY_MODE_OPTIONS.map(([value]) => value));
@@ -1224,6 +1225,22 @@ let portableConfigImporting = false;
 let portableConfigSourceUrl = readRememberedConfigUrl();
 let portableConfigSourceMode = portableConfigSourceUrl ? 'url' : 'file';
 const portableConfigPreviewNoticeKey = 'portable-config-preview-ready';
+const configSyncManagement = new ConfigSyncManagementSession();
+let configSyncStatusLoaded = false;
+let configSyncStatusLoad = null;
+let configSyncPollTimer = null;
+const configSyncTransport = {
+    readStatus: () => configSyncRequest('/api/control/v1/config-sync'),
+    preview: request => configSyncRequest('/api/control/v1/config-sync/preview', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request),
+    }),
+    updatePolicy: (request, etag) => configSyncRequest('/api/control/v1/config-sync', {
+        method: 'PUT', headers: { 'Content-Type': 'application/json', 'If-Match': etag }, body: JSON.stringify(request),
+    }),
+    checkNow: etag => configSyncRequest('/api/control/v1/config-sync/check', {
+        method: 'POST', headers: { 'If-Match': etag },
+    }),
+};
 function portableConfigRenderProps() {
     const snapshot = portableConfigImport.snapshot;
     return {
@@ -1240,6 +1257,7 @@ function portableConfigRenderProps() {
         portableConfigImporting,
     };
 }
+function configSyncRenderProps() { return { configSyncSnapshot: configSyncManagement.snapshot }; }
 function serviceSettingsUpdate(draft, settings) {
     const update = {};
     if (!draft || !settings)
@@ -1496,7 +1514,9 @@ function loadServerSettings(force = false) {
             adminAuth = null;
             adminAuthError = state.demoMode ? null : `Administrator access could not be checked: ${errorMessage(authResult.reason)}`;
         }
-        if (previousAuthenticated !== undefined && previousAuthenticated !== (adminAuth?.authenticated === true) && portableConfigImport.snapshot.previewReady) {
+        const currentAuthenticated = adminAuth?.authenticated === true;
+        configSyncAuthenticationChanged(previousAuthenticated, currentAuthenticated);
+        if (previousAuthenticated !== undefined && previousAuthenticated !== currentAuthenticated && portableConfigImport.snapshot.previewReady) {
             portableConfigImport.invalidatePreview('Administrator session changed. Sign in if needed, then preview this file again.');
         }
         rememberSetupChecksResult(checksResult);
@@ -1512,6 +1532,10 @@ function rememberSetupChecksResult(result) {
     }
     else
         setupChecksError = errorMessage(result.reason);
+}
+function configSyncAuthenticationChanged(previousAuthenticated, currentAuthenticated) {
+    if (previousAuthenticated !== undefined && previousAuthenticated !== currentAuthenticated)
+        configSyncStatusLoaded = false;
 }
 function restoreRenderFocus(app, focus) {
     restoreAppFocus(app, focus.action);
@@ -1590,12 +1614,25 @@ function updateStatusMarkup() {
         return '';
     return renderUpdateStatus({ busy: !serviceWorkerUpdateSafe(), activationPending: !!serviceWorkerUpdateHandler?.activationPending, reloadPending: !!serviceWorkerUpdateHandler?.reloadPending });
 }
+function maintainConfigSyncPolling(route) {
+    if (route === 'settings/backup' && adminAuth?.authenticated === true && !state.demoMode) {
+        if (!configSyncStatusLoaded)
+            void loadConfigSyncStatus();
+        else
+            scheduleConfigSyncStatusPoll();
+    }
+    else if (configSyncPollTimer !== null) {
+        clearTimeout(configSyncPollTimer);
+        configSyncPollTimer = null;
+    }
+}
 function render(forceReplace = false) {
     if (!app)
         return;
     pendingQuietRender = false;
     const route = page();
     document.documentElement.dataset.mobileScreen = document.documentElement.dataset.displayMode === 'mobile' && route === 'home' ? 'focus' : 'scroll';
+    maintainConfigSyncPolling(route);
     if (isSettingsRoute(route) && !serverSettings && !serverSettingsError)
         loadServerSettings();
     else if (route === 'settings/health' && lastCommittedRoute !== route)
@@ -1675,6 +1712,7 @@ function render(forceReplace = false) {
             advancedExpanded: serviceSettingsAdvancedExpanded,
             ...healthFreshnessRenderProps(),
             ...portableConfigRenderProps(),
+            ...configSyncRenderProps(),
         }));
         return;
     }
@@ -1743,6 +1781,7 @@ function render(forceReplace = false) {
                     advancedExpanded: serviceSettingsAdvancedExpanded,
                     ...healthFreshnessRenderProps(),
                     ...portableConfigRenderProps(),
+                    ...configSyncRenderProps(),
                 }));
         void content.then(commit).catch(() => commit('<div class="notice" role="alert">This page could not be loaded. Try opening it again.</div>'));
         return;
@@ -2787,6 +2826,9 @@ const clickActionHandlers = {
     'config-export': () => { void exportPortableConfig(); return true; },
     'config-preview': () => { void previewPortableConfig(); return true; },
     'config-import': () => { void applyPortableConfig(); return true; },
+    'config-sync-enable': () => { void enableConfigSync(); return true; },
+    'config-sync-pause': () => { void pauseConfigSync(); return true; },
+    'config-sync-check': () => { void checkConfigSyncNow(); return true; },
     remove: (_argument, _id, deviceId) => handleRemovalClick('remove', deviceId),
     'remove-confirm': (_argument, _id, deviceId) => handleRemovalClick('remove-confirm', deviceId),
     'remove-cancel': (_argument, _id, deviceId) => handleRemovalClick('remove-cancel', deviceId),
@@ -3107,6 +3149,111 @@ function settingsFailure(body, status) {
     if (typeof value.code === 'string')
         error.code = value.code;
     return error;
+}
+async function configSyncRequest(path, options = {}) {
+    const { response, body } = await trackedFetchResponse(path, { cache: 'no-store', credentials: 'same-origin', ...options });
+    if (!response.ok)
+        throw settingsFailure(body, response.status);
+    if (!isRecord(body) || !isRecord(body.data))
+        throw new Error('The configuration sync service returned invalid data.');
+    return { data: body.data, etag: response.headers.get('ETag') };
+}
+function readConfigSyncDraft(form) {
+    const source = form.querySelector('[data-config-sync-source]')?.value || '';
+    const settings = [...form.querySelectorAll('[data-config-sync-setting]:checked')].map(input => input.value);
+    const roomConfiguration = form.querySelector('[data-config-sync-rooms]')?.checked === true;
+    configSyncManagement.setDraft(source, { settings, room_configuration: roomConfiguration });
+}
+function handleConfigSyncFormSubmit(event) {
+    const form = event.target instanceof HTMLFormElement ? event.target : null;
+    if (!form?.matches('[data-config-sync-preview]'))
+        return;
+    event.preventDefault();
+    readConfigSyncDraft(form);
+    void previewConfigSync();
+}
+function handleConfigSyncInputChange(target) {
+    const configSyncInput = closestHtmlElement(target, '[data-config-sync-source], [data-config-sync-setting], [data-config-sync-rooms]');
+    const configSyncForm = configSyncInput?.closest('[data-config-sync-preview]');
+    if (!configSyncForm)
+        return false;
+    readConfigSyncDraft(configSyncForm);
+    render();
+    return true;
+}
+async function loadConfigSyncStatus(force = false) {
+    if (state.demoMode || adminAuth?.authenticated !== true)
+        return;
+    if (configSyncStatusLoad)
+        return configSyncStatusLoad;
+    if (configSyncStatusLoaded && !force)
+        return;
+    let load;
+    load = configSyncManagement.refreshStatus(configSyncTransport).then(() => undefined).finally(() => {
+        if (configSyncStatusLoad === load)
+            configSyncStatusLoad = null;
+        configSyncStatusLoaded = true;
+        if (page() === 'settings/backup')
+            render();
+    });
+    configSyncStatusLoad = load;
+    return load;
+}
+function scheduleConfigSyncStatusPoll() {
+    if (configSyncPollTimer !== null) {
+        clearTimeout(configSyncPollTimer);
+        configSyncPollTimer = null;
+    }
+    if (page() !== 'settings/backup' || state.demoMode || adminAuth?.authenticated !== true)
+        return;
+    configSyncPollTimer = window.setTimeout(() => {
+        configSyncPollTimer = null;
+        void loadConfigSyncStatus(true);
+    }, 15_000);
+}
+async function previewConfigSync() {
+    if (state.demoMode || adminAuth?.authenticated !== true)
+        return;
+    const pending = configSyncManagement.preview(configSyncTransport);
+    render();
+    const result = await pending;
+    render();
+    if (result === 'ready')
+        snackbarQueue.push({ message: 'Server configuration preview ready. Review every change before enabling sync.', tone: 'success' });
+}
+async function enableConfigSync() {
+    if (state.demoMode || adminAuth?.authenticated !== true)
+        return;
+    const pending = configSyncManagement.enable(configSyncTransport);
+    render();
+    const enabled = await pending;
+    render();
+    if (enabled) {
+        snackbarQueue.push({ message: 'Automatic configuration sync enabled.', tone: 'success' });
+        scheduleConfigSyncStatusPoll();
+    }
+}
+async function pauseConfigSync() {
+    if (state.demoMode || adminAuth?.authenticated !== true)
+        return;
+    const pending = configSyncManagement.pause(configSyncTransport);
+    render();
+    const paused = await pending;
+    render();
+    if (paused)
+        snackbarQueue.push({ message: 'Automatic configuration sync paused.', tone: 'success' });
+}
+async function checkConfigSyncNow() {
+    if (state.demoMode || adminAuth?.authenticated !== true)
+        return;
+    const pending = configSyncManagement.checkNow(configSyncTransport);
+    render();
+    const queued = await pending;
+    render();
+    if (queued) {
+        snackbarQueue.push({ message: 'Configuration sync check queued.', tone: 'info' });
+        scheduleConfigSyncStatusPoll();
+    }
 }
 async function settingsMutation(path, method, payload) {
     if (!serverSettingsEtag)
@@ -3811,6 +3958,7 @@ if (app) {
             target => handleChangedAppearance(target, applyDisplayMode),
             handleChangedRoomChoice,
             handleChangedPosition,
+            handleConfigSyncInputChange,
         ];
         actionRoot.addEventListener('change', (event) => {
             for (const handle of changeHandlers)
@@ -3824,6 +3972,7 @@ if (app) {
             const trigger = actionRoot.querySelector(`[aria-controls="${CSS.escape(popover.id)}"]`);
             trigger?.setAttribute('aria-expanded', String(popover.matches(':popover-open')));
         }, true);
+        app.addEventListener('submit', handleConfigSyncFormSubmit);
         app.addEventListener('submit', (event) => void handleFormSubmit(event));
         const initializeDashboard = async () => {
             restoreLastBatch();

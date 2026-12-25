@@ -91,17 +91,59 @@ export interface PortableConfiguration {
   };
 }
 
-export interface PortableConfigPreview {
-  source_schema_version?:number;
-  configuration_sha256?:string;
+export interface ConfigurationChangeSet {
   setting_changes: Array<{key:string;current:unknown;imported:unknown;requires_restart:boolean}>;
   rooms_added: Array<{id:string;name:string;presentation?:RoomPresentation}>;
   rooms_renamed: Array<{id:string;current_name:string;imported_name:string}>;
-  rooms_presentation_changed?:Array<{id:string;name:string;changes:Array<{key:string;current:unknown;imported:unknown}>}>;
   skipped_environment_settings: string[];
+}
+
+export interface PortableConfigPreview extends ConfigurationChangeSet {
+  source_schema_version?:number;
+  configuration_sha256?:string;
+  rooms_presentation_changed?:Array<{id:string;name:string;changes:Array<{key:string;current:unknown;imported:unknown}>}>;
   pending_restart: string[];
   ui_preferences?:PortableConfiguration['ui'];
   ui_changes?:Array<{key:string;current:string;imported:string}>;
+}
+
+export type ConfigSyncSettingKey='simulator_enabled'|'log_level'|'history_api_enabled'|'history_retention'
+ |'queue_max_outstanding'|'queue_max_queued_per_device'|'adapter_concurrency'|'adapter_scan_window_ms'|'queue_wait_timeout_seconds';
+
+export interface ConfigSyncWriteScope {
+ settings:ConfigSyncSettingKey[];
+ room_configuration:boolean;
+}
+
+export interface ConfigSyncStatus {
+ enabled:boolean;
+ source_url:string|null;
+ scope:ConfigSyncWriteScope;
+ status:'disabled'|'checking'|'up_to_date'|'applied'|'local_conflict'|'failed'|'paused';
+ management_revision:number;
+ last_source_sha256:string|null;
+ last_service_sha256:string|null;
+ last_checked_at:string|null;
+ last_successful_apply_at:string|null;
+ next_check_at:string|null;
+ last_error_code:string|null;
+}
+
+export interface ConfigSyncPreview extends ConfigurationChangeSet {
+ source_url:string;
+ source_schema_version:1|2;
+ source_sha256:string;
+ service_sha256:string;
+ settings_revision:number;
+ configuration_sha256:string;
+ management_revision:number;
+ scope:ConfigSyncWriteScope;
+ rooms_presentation_changed:Array<{id:string;name:string;changes:Array<{key:string;current:unknown;imported:unknown}>}>;
+ excluded_source_settings:string[];
+ pending_restart:string[];
+ local_changes:string[];
+ conflicts:string[];
+ ignored_browser_preferences:boolean;
 }
 
 export interface Observation {
