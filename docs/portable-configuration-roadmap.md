@@ -2,9 +2,9 @@
 
 ## Goal and data boundary
 
-Let an administrator review and apply a portable Somaris configuration from a local JSON file or a public GitHub raw URL. Validate the entire document before writing service state, keep imports predictable across releases, and never let configuration import issue blind commands.
+Let an administrator review and apply a portable Somaris configuration from a local JSON file or public GitHub raw URL. A separate opt-in service policy can poll a public raw URL for scoped updates. Validate the entire document before writing service state, keep imports predictable across releases, and never let configuration import or sync issue blind commands.
 
-Room names are non-sensitive and are included in exports. The format also includes stable room UUIDs, allowlisted service preferences, room presentation fields, and optional browser appearance preferences. It excludes credentials, administrator data, origins, device addresses, enrollments, blind assignments, history, and arbitrary device operations. Environment-managed settings are omitted from export and left unchanged during import.
+Room names and stable room UUIDs are included in portable files and can reveal a home's layout; treat real values as potentially sensitive. The format also includes allowlisted service preferences, room presentation fields, and optional browser appearance preferences. It excludes credentials, administrator data, origins, device addresses, enrollments, blind assignments, history, and arbitrary device operations. Environment-managed settings are omitted from export and left unchanged during import.
 
 ## Implemented behavior
 
@@ -16,8 +16,10 @@ Room names are non-sensitive and are included in exports. The format also includ
 - Service settings and room presentation are persisted by Somaris. Browser theme and display mode are applied by the importing browser after the service transaction; the UI reports when those browser-local preferences could not be saved.
 - The preview identifies the source schema, a normalized configuration SHA-256, settings changes, rooms added or renamed, room presentation field changes, environment-managed values skipped, and restart requirements.
 - Imports require the administrator session, same-origin request, current export ETag, and successful persistent storage. Invalid documents are rejected before the service changes state.
-- A public GitHub raw URL can be fetched only after the administrator requests preview. The browser accepts HTTPS URLs on `raw.githubusercontent.com`, requires a repository path, rejects credentials/query/fragment, redirects, HTML responses, and files over 1 MiB, and applies a 15-second request timeout. It omits browser credentials and referrers. The fetched parsed configuration is retained for apply, so a branch moving after preview cannot change the payload that is applied. Commit-pinned URLs are recommended for repeatable configuration.
-- Private-repository credentials and automatic synchronization are not supported. Somaris does not fetch arbitrary server-side URLs.
+- Manual URL import is browser initiated: the administrator asks for a preview, reviews the parsed snapshot, then applies it with the current export ETag. The browser request excludes credentials and referrers. A later branch move cannot change the already reviewed apply payload.
+- Git-controlled service sync is a separate server-side feature, disabled by default. It is available only with persistent storage in normal mode. The server accepts a direct HTTPS raw GitHub URL on the exact `raw.githubusercontent.com` host, with a safe path and no credentials, explicit port, query or fragment. It does not follow redirects or use inherited proxies. Private-repository credentials and arbitrary server-side URLs are unsupported.
+- Both paths keep the 1 MiB limit, strict UTF-8 and v1/v2 schema validation. The server transport accepts JSON media types and `text/plain` only for the validated raw GitHub host; for plain text it accepts no charset or `charset=utf-8`. HTML and unsupported media types remain errors. JSON parsing and schema validation still reject HTML returned under a plain-text header.
+- The portable configuration example is synthetic, with placeholder room names and UUIDs. A real room name or stable UUID may disclose home layout; do not put real values in a public repository.
 
 ## Schema compatibility across Somaris releases
 
@@ -38,18 +40,36 @@ Compatibility rules:
 5. An older compatibility export must show which newer fields it omits. The v1 export currently omits room presentation and browser preferences.
 6. Keep compatibility tests for each supported schema, unsupported future versions, strict unknown-field rejection, environment overrides, stale ETags, and failed persistence.
 
-## Non-sensitive configuration scope
+## Configuration scope and privacy
 
 Current low-risk, portable fields are:
 
 - Allowlisted service preferences such as log level, simulator enablement, history options, queue bounds, adapter concurrency, scan window, and queue wait timeout. Values remain validated and bounded; environment overrides take precedence.
-- Room names and stable room UUIDs.
+- Room names and stable room UUIDs, which may be sensitive when they identify a real home layout.
 - Room display order and the fixed room color/icon vocabularies.
 - Browser theme and display mode, stored on the importing browser.
 
 Keep these fields out of portable configuration: credentials, administrator state, allowed origins, network addresses, hardware identity, enrollment IDs, assigned device membership, unrestricted adapter or motor parameters, and movement instructions.
 
 Simulator test presets remain a possible later addition. If added, they must be explicitly test-only, separate from physical device records, and unable to enroll or move physical blinds. Replace semantics are also deferred: imports currently merge only. A replace mode would need a preview that lists every reset and deletion plus explicit confirmation.
+
+## Manual preview and service polling
+
+Manual portable preview remains a one-time operator action. It does not save a polling policy. For a browser URL import, the preview and apply use a retained parsed snapshot plus the current export ETag.
+
+The service poller is off by default and cannot run in demo or in-memory mode. Its preview is fetched by Somaris and includes the exact source URL, raw source SHA-256, normalized service SHA-256, settings revision, configuration digest, management revision and explicit write scope. Enable requires the sync-status ETag in `If-Match`; the server fetches the source again and compares its digests and the current local revision/digest before saving approval. A stale source, changed local configuration or local conflict blocks enable.
+
+The approved scope can include only the portable allowlisted settings and room configuration. Browser theme/display preferences remain local; environment-managed settings keep precedence. A remote document cannot set its source URL, enable policy, expand scope or change the local approval. The source URL and sync policy are stored in local sync state.
+
+After enable, the service worker runs an initial check and, after success, schedules the next check 24 hours later. Checks run without a browser session. **Check now** queues one asynchronous check and requires the current management ETag. **Pause** disables the policy, clears approval and the scheduled time, and invalidates any in-flight result; starting again requires a new server preview. Transient network and upstream 429/5xx failures use bounded retries; invalid content and local conflicts stop automatic retries until an administrator reviews or requests another check.
+
+Mutable branch and tag refs expose their current contents to future opted-in checks. A branch update can be applied within the already approved scope when the managed projection is conflict-free. A commit-pinned URL always names the same Git revision and is the repeatable choice; changing a pinned revision requires a new preview and enable. A matching source and managed local projection is a no-op and does not rewrite application settings or durable application state; sync status and next-check metadata still advance. Omitted fields preserve their existing values and omitted rooms are not deletions.
+
+If a managed field changes locally after the last successful sync, three-way comparison reports a local conflict and does not overwrite that edit. Unmanaged local changes are preserved. Review the conflict before resuming; do not widen scope to bypass it. Settings marked `pending_restart` still require an operator restart, and sync never restarts Somaris automatically.
+
+The service persists an apply intent before the settings/state transaction so startup can reconcile its managed projection. If the projection matches the intended result, startup records the apply and resumes the schedule. If it still matches the previous baseline, the apply is marked for retry. A mixed or unknown projection disables the policy and records a paused outcome for review. The settings and state files are not one crash-atomic transaction, so reconciliation cannot make every write or audit side effect exactly-once. Keep a backup; rollback through Git applies explicit values and does not restore removed resources or history.
+
+For a disposable image-based trial, see [the qualification brief](config-sync-e2e-qualification.md). No real instance is qualified by unit tests or image publication alone.
 
 ## GitHub repository use
 
@@ -59,11 +79,11 @@ Store the JSON file in a public repository and copy its direct raw URL into Sett
 https://raw.githubusercontent.com/OWNER/REPOSITORY/COMMIT/config/somaris.json
 ```
 
-Keep one reviewed configuration as the repository source of truth. Preview the file on each Somaris instance and review the destination-specific preview, because environment-managed values can differ between services. The URL is fetched only when the operator asks to preview; Somaris does not poll or follow repository changes automatically.
+Keep one reviewed synthetic configuration as the repository source of truth. Review the destination-specific preview on each instance because environment-managed values and local baselines differ. Use a commit-pinned URL when you want stable, repeatable configuration. Use a mutable branch or tag only when you deliberately want an enabled service policy to observe later updates within its approved scope. All source files must be public; private repositories and credentials are unsupported. The sample at [`examples/portable-config-v2.json`](../examples/portable-config-v2.json) uses fake UUIDs and example room names. Do not replace them with real household data in a public repository.
 
 ## Remaining follow-up
 
-1. Add release notes with the first Somaris application release that supports v2 and the matching capability response. This repository identifies config schemas by wire version, not by an application version.
-2. If broader browser import coverage is desired, verify the flow with a real public commit-pinned file from a browser on an ordinary Somaris origin. Unit tests cover request options, URL rejection, content type and response limits, and stable preview/apply payloads; browser policy can vary by host browser and network.
-3. Consider additional local UI preferences only after deciding whether each belongs in browser scope or service scope. Treat any future portable field as a new schema version.
-4. Revisit simulator presets, private repository access, replace mode, and synchronization as separate features with explicit security and conflict policies.
+1. Qualify the real public synthetic v2 example with the exact production reqwest client and authenticated server-preview route from its immutable raw GitHub URL. Deterministic transport and server-preview regressions exercise the checked-in v2 sample body with both `text/plain` and `text/plain; charset=utf-8`. The current Cloud guest cannot resolve `raw.githubusercontent.com` for the production client's direct no-proxy request, including outside-sandbox retry; this live-source gate remains open.
+2. Run the separate disposable image trial in [the qualification brief](config-sync-e2e-qualification.md), including restart reconciliation, omission, managed drift, no-op, invalid source, and pause during a fetch. Use a reviewed image digest and only synthetic public data.
+3. Add release notes with the first Somaris application release that supports v2 and the matching capability response. This repository identifies config schemas by wire version, not by an application version.
+4. Consider additional local UI preferences only after deciding whether each belongs in browser scope or service scope. Treat any future portable field as a new schema version. Simulator presets, private repositories, replace mode, and fleet-wide rollout remain separate work.

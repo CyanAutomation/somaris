@@ -167,7 +167,7 @@ impl ConfigHttpTransport for ReqwestConfigTransport {
                 body: Vec::new(),
             });
         }
-        if !is_json_content_type(content_type.as_deref()) {
+        if !is_supported_config_content_type(url, content_type.as_deref()) {
             return Err(ConfigSyncError::ContentType);
         }
         let mut body = Vec::new();
@@ -238,7 +238,7 @@ pub async fn fetch_configuration_detailed<T: ConfigHttpTransport + ?Sized>(
             retry_after_seconds: None,
         });
     }
-    if !is_json_content_type(response.content_type.as_deref()) {
+    if !is_supported_config_content_type(source.url(), response.content_type.as_deref()) {
         return Err(ConfigSyncFetchFailure {
             error: ConfigSyncError::ContentType,
             status: Some(response.status),
@@ -287,17 +287,38 @@ fn parse_retry_after(value: &str) -> Option<u64> {
     )
 }
 
-fn is_json_content_type(value: Option<&str>) -> bool {
-    value
-        .and_then(|value| value.split(';').next())
-        .map(str::trim)
-        .is_some_and(|value| {
-            value.eq_ignore_ascii_case("application/json")
-                || value
-                    .to_ascii_lowercase()
-                    .strip_prefix("application/")
-                    .is_some_and(|subtype| subtype.ends_with("+json"))
-        })
+fn is_supported_config_content_type(url: &Url, value: Option<&str>) -> bool {
+    let Some(value) = value else {
+        return false;
+    };
+    let mut parts = value.split(';');
+    let media_type = parts.next().unwrap_or_default().trim();
+    let media_type_lowercase = media_type.to_ascii_lowercase();
+    if media_type.eq_ignore_ascii_case("application/json")
+        || media_type_lowercase
+            .strip_prefix("application/")
+            .is_some_and(|subtype| subtype.ends_with("+json"))
+    {
+        return true;
+    }
+
+    // GitHub raw can label repository JSON as plain text. Production fetches
+    // reach this host only through RawConfigSource's strict URL validation.
+    if url.host_str() != Some("raw.githubusercontent.com")
+        || !media_type.eq_ignore_ascii_case("text/plain")
+    {
+        return false;
+    }
+
+    let Some(charset) = parts.next() else {
+        return true;
+    };
+    let Some((name, value)) = charset.trim().split_once('=') else {
+        return false;
+    };
+    name.trim().eq_ignore_ascii_case("charset")
+        && value.trim().trim_matches('"').eq_ignore_ascii_case("utf-8")
+        && parts.next().is_none()
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -974,6 +995,105 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fetch_accepts_text_plain_portable_v2_json_from_raw_github() {
+        let source = RawConfigSource::parse(
+            "https://raw.githubusercontent.com/example/config/commit/examples/portable-config-v2.json",
+        )
+        .unwrap();
+        let body = include_bytes!("../examples/portable-config-v2.json").to_vec();
+
+        for content_type in ["text/plain", "text/plain; charset=utf-8"] {
+            let fixture = FixtureTransport::new(response(200, Some(content_type), body.clone()));
+            let fetched = fetch_configuration(&source, &fixture).await.unwrap();
+            assert_eq!(fetched.source_schema_version, 2);
+            assert_eq!(fetched.config.source_version(), 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn reqwest_transport_accepts_text_plain_v2_from_raw_host() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let body = include_bytes!("../examples/portable-config-v2.json").to_vec();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server_body = body.clone();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 4096];
+            let length = stream.read(&mut request).await.unwrap();
+            let request = String::from_utf8_lossy(&request[..length]);
+            assert!(
+                request
+                    .to_ascii_lowercase()
+                    .contains("accept: application/json")
+            );
+            let headers = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                server_body.len()
+            );
+            stream.write_all(headers.as_bytes()).await.unwrap();
+            stream.write_all(&server_body).await.unwrap();
+        });
+        let client = Client::builder()
+            .timeout(CONFIG_SYNC_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .resolve_to_addrs("raw.githubusercontent.com", &[address])
+            .build()
+            .unwrap();
+        let transport = ReqwestConfigTransport { client };
+        let url = Url::parse(&format!(
+            "http://raw.githubusercontent.com:{}/example/config/commit/config.json",
+            address.port()
+        ))
+        .unwrap();
+
+        let response = transport.get(&url).await.unwrap();
+        assert_eq!(response.status, StatusCode::OK.as_u16());
+        assert_eq!(
+            response.content_type.as_deref(),
+            Some("text/plain; charset=utf-8")
+        );
+        assert_eq!(response.body, body);
+        assert!(RawConfigSource::parse(url.as_str()).is_err());
+        server.await.unwrap();
+    }
+
+    #[test]
+    fn text_plain_is_limited_to_raw_github_and_utf8_charset() {
+        let raw = Url::parse("https://raw.githubusercontent.com/example/config/commit/config.json")
+            .unwrap();
+        let other = Url::parse("https://example.com/config.json").unwrap();
+
+        assert!(is_supported_config_content_type(&raw, Some("text/plain")));
+        assert!(is_supported_config_content_type(
+            &raw,
+            Some("text/plain; charset=utf-8")
+        ));
+        assert!(is_supported_config_content_type(
+            &raw,
+            Some("text/plain; charset=\"UTF-8\"")
+        ));
+        assert!(!is_supported_config_content_type(
+            &raw,
+            Some("text/plain; charset=iso-8859-1")
+        ));
+        assert!(!is_supported_config_content_type(
+            &raw,
+            Some("text/plain; format=flowed")
+        ));
+        assert!(!is_supported_config_content_type(
+            &other,
+            Some("text/plain")
+        ));
+        assert!(!is_supported_config_content_type(
+            &raw,
+            Some("text/html; charset=utf-8")
+        ));
+    }
+
+    #[tokio::test]
     async fn fetch_fails_closed_for_redirect_html_and_oversized_fixture_responses() {
         let source = RawConfigSource::parse(
             "https://raw.githubusercontent.com/example/config/main/somaris.json",
@@ -988,6 +1108,24 @@ mod tests {
         assert_eq!(
             fetch_configuration(&source, &fixture).await.unwrap_err(),
             ConfigSyncError::ContentType
+        );
+        let fixture = FixtureTransport::new(response(
+            200,
+            Some("text/plain; charset=utf-8"),
+            b"<html><body>not JSON</body></html>".to_vec(),
+        ));
+        assert_eq!(
+            fetch_configuration(&source, &fixture).await.unwrap_err(),
+            ConfigSyncError::InvalidConfiguration
+        );
+        let fixture = FixtureTransport::new(response(
+            200,
+            Some("text/plain"),
+            vec![0xff, 0xfe, b'{', b'}'],
+        ));
+        assert_eq!(
+            fetch_configuration(&source, &fixture).await.unwrap_err(),
+            ConfigSyncError::InvalidUtf8
         );
         let fixture = FixtureTransport::new(response(
             200,
