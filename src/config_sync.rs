@@ -106,7 +106,15 @@ pub enum ConfigSyncError {
 pub struct RawHttpResponse {
     pub status: u16,
     pub content_type: Option<String>,
+    pub retry_after: Option<String>,
     pub body: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigSyncFetchFailure {
+    pub error: ConfigSyncError,
+    pub status: Option<u16>,
+    pub retry_after_seconds: Option<u64>,
 }
 
 #[async_trait]
@@ -141,16 +149,23 @@ impl ConfigHttpTransport for ReqwestConfigTransport {
             .await
             .map_err(|_| ConfigSyncError::Network)?;
         let status = response.status();
-        if status.is_redirection() {
-            return Err(ConfigSyncError::Redirect);
-        }
         let content_type = response
             .headers()
             .get(header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
+        let retry_after = response
+            .headers()
+            .get(header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
         if !status.is_success() {
-            return Err(ConfigSyncError::HttpStatus);
+            return Ok(RawHttpResponse {
+                status: status.as_u16(),
+                content_type,
+                retry_after,
+                body: Vec::new(),
+            });
         }
         if !is_json_content_type(content_type.as_deref()) {
             return Err(ConfigSyncError::ContentType);
@@ -167,6 +182,7 @@ impl ConfigHttpTransport for ReqwestConfigTransport {
         Ok(RawHttpResponse {
             status: status.as_u16(),
             content_type,
+            retry_after,
             body,
         })
     }
@@ -180,35 +196,95 @@ pub struct FetchedConfiguration {
     pub service_sha256: String,
 }
 
-pub async fn fetch_configuration<T: ConfigHttpTransport>(
+pub async fn fetch_configuration<T: ConfigHttpTransport + ?Sized>(
     source: &RawConfigSource,
     transport: &T,
 ) -> Result<FetchedConfiguration, ConfigSyncError> {
-    let response = transport.get(source.url()).await?;
+    fetch_configuration_detailed(source, transport)
+        .await
+        .map_err(|failure| failure.error)
+}
+
+pub async fn fetch_configuration_detailed<T: ConfigHttpTransport + ?Sized>(
+    source: &RawConfigSource,
+    transport: &T,
+) -> Result<FetchedConfiguration, ConfigSyncFetchFailure> {
+    let response = transport
+        .get(source.url())
+        .await
+        .map_err(|error| ConfigSyncFetchFailure {
+            error,
+            status: None,
+            retry_after_seconds: None,
+        })?;
     if response.status >= 300 && response.status < 400 {
-        return Err(ConfigSyncError::Redirect);
+        return Err(ConfigSyncFetchFailure {
+            error: ConfigSyncError::Redirect,
+            status: Some(response.status),
+            retry_after_seconds: None,
+        });
     }
     if response.status != StatusCode::OK.as_u16() {
-        return Err(ConfigSyncError::HttpStatus);
+        return Err(ConfigSyncFetchFailure {
+            error: ConfigSyncError::HttpStatus,
+            status: Some(response.status),
+            retry_after_seconds: response.retry_after.as_deref().and_then(parse_retry_after),
+        });
     }
     if response.body.len() > MAX_PORTABLE_CONFIG_BYTES {
-        return Err(ConfigSyncError::TooLarge);
+        return Err(ConfigSyncFetchFailure {
+            error: ConfigSyncError::TooLarge,
+            status: Some(response.status),
+            retry_after_seconds: None,
+        });
     }
     if !is_json_content_type(response.content_type.as_deref()) {
-        return Err(ConfigSyncError::ContentType);
+        return Err(ConfigSyncFetchFailure {
+            error: ConfigSyncError::ContentType,
+            status: Some(response.status),
+            retry_after_seconds: None,
+        });
     }
-    std::str::from_utf8(&response.body).map_err(|_| ConfigSyncError::InvalidUtf8)?;
-    let config = PortableConfig::parse_bytes(&response.body)
-        .map_err(|_| ConfigSyncError::InvalidConfiguration)?;
+    std::str::from_utf8(&response.body).map_err(|_| ConfigSyncFetchFailure {
+        error: ConfigSyncError::InvalidUtf8,
+        status: Some(response.status),
+        retry_after_seconds: None,
+    })?;
+    let config =
+        PortableConfig::parse_bytes(&response.body).map_err(|_| ConfigSyncFetchFailure {
+            error: ConfigSyncError::InvalidConfiguration,
+            status: Some(response.status),
+            retry_after_seconds: None,
+        })?;
     let source_schema_version = config.source_version();
     let raw_sha256 = hex::encode(Sha256::digest(&response.body));
-    let service_sha256 = service_digest(&config)?;
+    let service_sha256 = service_digest(&config).map_err(|error| ConfigSyncFetchFailure {
+        error,
+        status: Some(response.status),
+        retry_after_seconds: None,
+    })?;
     Ok(FetchedConfiguration {
         config,
         source_schema_version,
         raw_sha256,
         service_sha256,
     })
+}
+
+fn parse_retry_after(value: &str) -> Option<u64> {
+    let value = value.trim();
+    if let Ok(seconds) = value.parse::<u64>() {
+        return Some(seconds.clamp(1, 3_600));
+    }
+    let retry_at = DateTime::parse_from_rfc2822(value)
+        .ok()?
+        .with_timezone(&Utc);
+    Some(
+        retry_at
+            .signed_duration_since(Utc::now())
+            .num_seconds()
+            .clamp(1, 3_600) as u64,
+    )
 }
 
 fn is_json_content_type(value: Option<&str>) -> bool {
@@ -330,6 +406,40 @@ pub fn managed_projection(
     scope: &SyncWriteScope,
 ) -> Result<Value, ConfigSyncError> {
     projection_from_payload(scoped_service_payload(config, scope)?)
+}
+
+/// Fills omitted source keys and rooms from the previous baseline, then from
+/// the current configuration for values that have never been managed. Portable
+/// imports retain omitted values, so an upstream omission is not a deletion.
+pub fn preserve_omitted_projection_values(
+    baseline: &Value,
+    current: &Value,
+    incoming: &Value,
+) -> Result<Value, ConfigSyncError> {
+    let mut effective = incoming.clone();
+    let Some(effective_object) = effective.as_object_mut() else {
+        return Err(ConfigSyncError::InvalidConfiguration);
+    };
+    for section in ["settings", "rooms"] {
+        let Some(values) = effective_object
+            .get_mut(section)
+            .and_then(Value::as_object_mut)
+        else {
+            return Err(ConfigSyncError::InvalidConfiguration);
+        };
+        for fallback in [
+            baseline.get(section).and_then(Value::as_object),
+            current.get(section).and_then(Value::as_object),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            for (key, value) in fallback {
+                values.entry(key.clone()).or_insert_with(|| value.clone());
+            }
+        }
+    }
+    Ok(effective)
 }
 
 pub fn current_managed_projection(
@@ -593,6 +703,7 @@ pub struct ConfigSyncApplyIntent {
     pub source_sha256: String,
     pub service_sha256: String,
     pub managed_projection: Value,
+    pub baseline_projection: Value,
     pub settings_revision: u64,
     pub management_revision: u64,
 }
@@ -607,8 +718,14 @@ pub struct ConfigSyncState {
     pub baseline: Option<Value>,
     pub last_source_sha256: Option<String>,
     pub last_service_sha256: Option<String>,
+    #[serde(default)]
+    pub retry_attempt: u32,
     pub last_checked_at: Option<DateTime<Utc>>,
     pub last_successful_apply_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub next_check_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub last_error_code: Option<String>,
     pub pending_intent: Option<ConfigSyncApplyIntent>,
 }
 
@@ -622,8 +739,11 @@ impl Default for ConfigSyncState {
             baseline: None,
             last_source_sha256: None,
             last_service_sha256: None,
+            retry_attempt: 0,
             last_checked_at: None,
             last_successful_apply_at: None,
+            next_check_at: None,
+            last_error_code: None,
             pending_intent: None,
         }
     }
@@ -646,7 +766,8 @@ impl ConfigSyncState {
         if let Some(intent) = &self.pending_intent
             && (!is_digest(&intent.source_sha256)
                 || !is_digest(&intent.service_sha256)
-                || !is_managed_projection(&intent.managed_projection, &self.policy.scope))
+                || !is_managed_projection(&intent.managed_projection, &self.policy.scope)
+                || !is_managed_projection(&intent.baseline_projection, &self.policy.scope))
         {
             return Err(ConfigSyncError::InvalidState);
         }
@@ -666,10 +787,26 @@ impl ConfigSyncState {
         {
             return Err(ConfigSyncError::InvalidState);
         }
-        if self.pending_intent.as_ref().is_some_and(|intent| {
-            intent.management_revision != self.management_revision || !self.policy.enabled
-        }) {
+        if self.retry_attempt > 8
+            || self.last_error_code.as_deref().is_some_and(|code| {
+                code.is_empty()
+                    || code.len() > 48
+                    || !code
+                        .bytes()
+                        .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+            })
+        {
             return Err(ConfigSyncError::InvalidState);
+        }
+        if let Some(intent) = &self.pending_intent {
+            let unknown_outcome = !self.policy.enabled
+                && self.status == ConfigSyncStatus::Paused
+                && self.last_error_code.as_deref() == Some("commit_outcome_unknown");
+            if intent.management_revision != self.management_revision
+                || (!self.policy.enabled && !unknown_outcome)
+            {
+                return Err(ConfigSyncError::InvalidState);
+            }
         }
         if self.policy.enabled {
             let Some(approval) = self.policy.approval.as_ref() else {
@@ -785,6 +922,7 @@ mod tests {
         RawHttpResponse {
             status,
             content_type: content_type.map(str::to_owned),
+            retry_after: None,
             body,
         }
     }
@@ -860,6 +998,46 @@ mod tests {
             fetch_configuration(&source, &fixture).await.unwrap_err(),
             ConfigSyncError::TooLarge
         );
+    }
+
+    #[tokio::test]
+    async fn fetch_exposes_transient_status_and_bounded_retry_after() {
+        let source = RawConfigSource::parse(
+            "https://raw.githubusercontent.com/example/config/main/somaris.json",
+        )
+        .unwrap();
+        let fixture = FixtureTransport::new(RawHttpResponse {
+            status: 503,
+            content_type: Some("application/json".to_owned()),
+            retry_after: Some("999999".to_owned()),
+            body: Vec::new(),
+        });
+
+        let failure = fetch_configuration_detailed(&source, &fixture)
+            .await
+            .unwrap_err();
+        assert_eq!(failure.error, ConfigSyncError::HttpStatus);
+        assert_eq!(failure.status, Some(503));
+        assert_eq!(failure.retry_after_seconds, Some(3_600));
+    }
+
+    #[tokio::test]
+    async fn fetch_bounds_http_date_retry_after() {
+        let source = RawConfigSource::parse(
+            "https://raw.githubusercontent.com/example/config/main/somaris.json",
+        )
+        .unwrap();
+        let fixture = FixtureTransport::new(RawHttpResponse {
+            status: 503,
+            content_type: Some("application/json".to_owned()),
+            retry_after: Some("Wed, 21 Oct 2099 07:28:00 GMT".to_owned()),
+            body: Vec::new(),
+        });
+
+        let failure = fetch_configuration_detailed(&source, &fixture)
+            .await
+            .unwrap_err();
+        assert_eq!(failure.retry_after_seconds, Some(3_600));
     }
 
     #[test]
@@ -956,15 +1134,39 @@ mod tests {
     }
 
     #[test]
-    fn omitted_upstream_fields_and_rooms_preserve_local_values() {
-        let base = json!({
-            "settings":{"log_level":"info","history_retention":30},
+    fn omitted_source_values_retain_baseline_and_new_local_values() {
+        let baseline = json!({
+            "settings":{"log_level":"info"},
             "rooms":{"room-one":{"id":"room-one","name":"Office"}}
         });
-        let local = json!({
-            "settings":{"log_level":"info","history_retention":45},
-            "rooms":{"room-one":{"id":"room-one","name":"Study"}}
+        let current = json!({
+            "settings":{"log_level":"error","queue_max_outstanding":47},
+            "rooms":{
+                "room-one":{"id":"room-one","name":"Study"},
+                "room-two":{"id":"room-two","name":"Guest"}
+            }
         });
+        let incoming = json!({"settings":{},"rooms":{}});
+
+        let effective = preserve_omitted_projection_values(&baseline, &current, &incoming).unwrap();
+        assert_eq!(effective["settings"]["log_level"], "info");
+        assert_eq!(effective["settings"]["queue_max_outstanding"], 47);
+        assert_eq!(effective["rooms"]["room-one"]["name"], "Office");
+        assert_eq!(effective["rooms"]["room-two"]["name"], "Guest");
+
+        let merge = analyze_managed_projection(&baseline, &current, &effective);
+        assert_eq!(merge.merged, current);
+        assert!(merge.conflicts.is_empty());
+        assert_eq!(
+            merge.local_changes,
+            vec!["rooms.room-one.name", "settings.log_level"]
+        );
+    }
+
+    #[test]
+    fn omitted_upstream_fields_and_rooms_preserve_local_values() {
+        let base = json!({"settings":{"log_level":"info","history_retention":30},"rooms":{}});
+        let local = json!({"settings":{"log_level":"info","history_retention":45},"rooms":{}});
         let incoming = json!({"settings":{"history_retention":30},"rooms":{}});
 
         let result = analyze_managed_projection(&base, &base, &incoming);
@@ -978,12 +1180,8 @@ mod tests {
             45
         );
         assert_eq!(
-            locally_edited_result.merged["rooms"]["room-one"]["name"],
-            "Study"
-        );
-        assert_eq!(
             locally_edited_result.local_changes,
-            vec!["rooms.room-one.name", "settings.history_retention"]
+            vec!["settings.history_retention"]
         );
         assert!(locally_edited_result.conflicts.is_empty());
     }
@@ -1145,6 +1343,7 @@ mod tests {
                 source_sha256: "a".repeat(64),
                 service_sha256: "b".repeat(64),
                 managed_projection: json!({"settings":{},"rooms":{}}),
+                baseline_projection: json!({"settings":{},"rooms":{}}),
                 settings_revision: 1,
                 management_revision: 1,
             }),

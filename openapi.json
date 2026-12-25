@@ -2026,6 +2026,57 @@
       "options": {"operationId": "preflightPortableConfigImport", "summary": "Browser CORS preflight", "responses": {"204": {"description": "Preflight accepted for a configured browser origin."}, "403": {"$ref": "#/components/responses/Error"}}},
       "parameters": [{"$ref": "#/components/parameters/DemoSessionCookie"}]
     },
+    "/api/control/v1/config-sync": {
+      "get": {
+        "operationId": "getConfigSyncStatus",
+        "summary": "Read durable configuration sync status",
+        "description": "Requires an administrator session. Returns a no-store status view with an ETag for the management revision. Unavailable in demo and in-memory modes, and fails closed if the durable state is invalid.",
+        "parameters": [{"$ref": "#/components/parameters/AdminSessionCookie"}],
+        "responses": {
+          "200": {"description": "Current configuration sync policy and status.", "headers": {"ETag": {"schema": {"type": "string"}}, "Cache-Control": {"schema": {"type": "string", "const": "no-store"}}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ConfigSyncStatusEnvelope"}}}},
+          "401": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}
+        }
+      },
+      "put": {
+        "operationId": "updateConfigSyncPolicy",
+        "summary": "Enable or pause configuration sync",
+        "description": "Requires a same-origin administrator request and the current configuration sync ETag. Enabling requires the exact source and configuration digests, write scope, and settings revision from a fresh server preview; the source is fetched again before the policy is saved. The service never accepts credentials or non-raw GitHub URLs.",
+        "parameters": [{"name": "If-Match", "in": "header", "required": true, "description": "ETag from GET /api/control/v1/config-sync.", "schema": {"type": "string"}}, {"$ref": "#/components/parameters/AdminSessionCookie"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ConfigSyncUpdateRequest"}}}},
+        "responses": {
+          "200": {"description": "Updated policy and current status.", "headers": {"ETag": {"schema": {"type": "string"}}, "Cache-Control": {"schema": {"type": "string", "const": "no-store"}}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ConfigSyncStatusEnvelope"}}}},
+          "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "412": {"$ref": "#/components/responses/Error"}, "413": {"$ref": "#/components/responses/Error"}, "422": {"$ref": "#/components/responses/Error"}, "428": {"$ref": "#/components/responses/Error"}, "502": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}
+        }
+      },
+      "options": {"operationId": "preflightConfigSync", "summary": "Browser CORS preflight", "responses": {"204": {"description": "Preflight accepted for a configured browser origin."}, "403": {"$ref": "#/components/responses/Error"}}}
+    },
+    "/api/control/v1/config-sync/preview": {
+      "post": {
+        "operationId": "previewConfigSync",
+        "summary": "Preview a raw portable configuration source",
+        "description": "Fetches one public raw.githubusercontent.com file using a bounded request, then validates it with the portable v1/v2 parser. Returns source and service digests, the current full-settings/rooms digest and revision, write-scope effects, local drift, and conflicts. Requires same-origin administrator authentication. No state is changed.",
+        "parameters": [{"$ref": "#/components/parameters/AdminSessionCookie"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ConfigSyncPreviewRequest"}}}},
+        "responses": {
+          "200": {"description": "Server-calculated configuration sync preview.", "headers": {"Cache-Control": {"schema": {"type": "string", "const": "no-store"}}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ConfigSyncPreviewEnvelope"}}}},
+          "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "413": {"$ref": "#/components/responses/Error"}, "422": {"$ref": "#/components/responses/Error"}, "502": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}
+        }
+      },
+      "options": {"operationId": "preflightConfigSyncPreview", "summary": "Browser CORS preflight", "responses": {"204": {"description": "Preflight accepted for a configured browser origin."}, "403": {"$ref": "#/components/responses/Error"}}}
+    },
+    "/api/control/v1/config-sync/check": {
+      "post": {
+        "operationId": "requestConfigSyncCheck",
+        "summary": "Request one configuration sync check",
+        "description": "Requires a same-origin administrator request, an enabled policy, and the current configuration sync ETag. Checks are single-flight and use the durable policy's explicitly approved source and scope.",
+        "parameters": [{"name": "If-Match", "in": "header", "required": true, "description": "ETag from GET /api/control/v1/config-sync.", "schema": {"type": "string"}}, {"$ref": "#/components/parameters/AdminSessionCookie"}],
+        "responses": {
+          "202": {"description": "A single check was queued.", "headers": {"ETag": {"schema": {"type": "string"}}, "Cache-Control": {"schema": {"type": "string", "const": "no-store"}}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ConfigSyncStatusEnvelope"}}}},
+          "401": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "412": {"$ref": "#/components/responses/Error"}, "428": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}
+        }
+      },
+      "options": {"operationId": "preflightConfigSyncCheck", "summary": "Browser CORS preflight", "responses": {"204": {"description": "Preflight accepted for a configured browser origin."}, "403": {"$ref": "#/components/responses/Error"}}}
+    },
     "/api/control/v1/drivers": {
       "get": {
         "operationId": "listBlindDrivers",
@@ -4660,6 +4711,90 @@
           "name": {"type": "string"},
           "changes": {"type": "array", "items": {"$ref": "#/components/schemas/PortableRoomPresentationFieldChange"}}
         }
+      },
+      "ConfigSyncWriteScope": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["settings", "room_configuration"],
+        "properties": {
+          "settings": {"type": "array", "uniqueItems": true, "items": {"type": "string", "enum": ["simulator_enabled", "log_level", "history_api_enabled", "history_retention", "queue_max_outstanding", "queue_max_queued_per_device", "adapter_concurrency", "adapter_scan_window_ms", "queue_wait_timeout_seconds"]}},
+          "room_configuration": {"type": "boolean"}
+        }
+      },
+      "ConfigSyncPreviewRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source_url", "scope"],
+        "properties": {
+          "source_url": {"type": "string", "format": "uri", "pattern": "^https://raw\\.githubusercontent\\.com/"},
+          "scope": {"$ref": "#/components/schemas/ConfigSyncWriteScope"}
+        }
+      },
+      "ConfigSyncUpdateRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["enabled"],
+        "properties": {
+          "enabled": {"type": "boolean"},
+          "source_url": {"type": "string", "format": "uri", "pattern": "^https://raw\\.githubusercontent\\.com/"},
+          "scope": {"$ref": "#/components/schemas/ConfigSyncWriteScope"},
+          "source_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+          "service_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+          "settings_revision": {"type": "integer", "minimum": 0},
+          "configuration_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+        },
+        "description": "When enabled is true, source_url, scope, source_sha256, service_sha256, settings_revision, and configuration_sha256 must exactly match a fresh server preview. When disabled, source_url and scope are optional."
+      },
+      "ConfigSyncStatus": {
+        "type": "object",
+        "required": ["enabled", "source_url", "scope", "status", "management_revision", "last_source_sha256", "last_service_sha256", "last_checked_at", "last_successful_apply_at", "next_check_at", "last_error_code"],
+        "properties": {
+          "enabled": {"type": "boolean"},
+          "source_url": {"type": ["string", "null"]},
+          "scope": {"$ref": "#/components/schemas/ConfigSyncWriteScope"},
+          "status": {"type": "string", "enum": ["disabled", "checking", "up_to_date", "applied", "local_conflict", "failed", "paused"]},
+          "management_revision": {"type": "integer", "minimum": 0},
+          "last_source_sha256": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"},
+          "last_service_sha256": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"},
+          "last_checked_at": {"type": ["string", "null"], "format": "date-time"},
+          "last_successful_apply_at": {"type": ["string", "null"], "format": "date-time"},
+          "next_check_at": {"type": ["string", "null"], "format": "date-time"},
+          "last_error_code": {"type": ["string", "null"]}
+        }
+      },
+      "ConfigSyncPreview": {
+        "type": "object",
+        "required": ["source_url", "source_schema_version", "source_sha256", "service_sha256", "settings_revision", "configuration_sha256", "management_revision", "scope", "setting_changes", "rooms_added", "rooms_renamed", "rooms_presentation_changed", "skipped_environment_settings", "excluded_source_settings", "pending_restart", "local_changes", "conflicts", "ignored_browser_preferences"],
+        "properties": {
+          "source_url": {"type": "string", "format": "uri"},
+          "source_schema_version": {"type": "integer", "enum": [1, 2]},
+          "source_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+          "service_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+          "settings_revision": {"type": "integer", "minimum": 0},
+          "configuration_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+          "management_revision": {"type": "integer", "minimum": 0},
+          "scope": {"$ref": "#/components/schemas/ConfigSyncWriteScope"},
+          "setting_changes": {"type": "array", "items": {"$ref": "#/components/schemas/PortableSettingChange"}},
+          "rooms_added": {"type": "array", "items": {"$ref": "#/components/schemas/PortableRoom"}},
+          "rooms_renamed": {"type": "array", "items": {"$ref": "#/components/schemas/PortableRoomRename"}},
+          "rooms_presentation_changed": {"type": "array", "items": {"$ref": "#/components/schemas/PortableRoomPresentationChange"}},
+          "skipped_environment_settings": {"type": "array", "items": {"type": "string"}},
+          "excluded_source_settings": {"type": "array", "items": {"type": "string"}},
+          "pending_restart": {"type": "array", "items": {"type": "string"}},
+          "local_changes": {"type": "array", "items": {"type": "string"}},
+          "conflicts": {"type": "array", "items": {"type": "string"}},
+          "ignored_browser_preferences": {"type": "boolean"}
+        }
+      },
+      "ConfigSyncStatusEnvelope": {
+        "type": "object",
+        "required": ["data", "meta"],
+        "properties": {"data": {"$ref": "#/components/schemas/ConfigSyncStatus"}, "meta": {"$ref": "#/components/schemas/Meta"}}
+      },
+      "ConfigSyncPreviewEnvelope": {
+        "type": "object",
+        "required": ["data", "meta"],
+        "properties": {"data": {"$ref": "#/components/schemas/ConfigSyncPreview"}, "meta": {"$ref": "#/components/schemas/Meta"}}
       },
       "PortableConfigPreview": {
         "type": "object",
