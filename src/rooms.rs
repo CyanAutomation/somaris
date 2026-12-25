@@ -58,6 +58,12 @@ pub enum RoomIcon {
     Activity,
     Service,
     Display,
+    Bedroom,
+    LivingRoom,
+    Kitchen,
+    Bathroom,
+    Office,
+    Entryway,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,6 +153,16 @@ impl RoomDirectory {
         }
         let room = self.rooms.get_mut(&id).ok_or(RoomError::NotFound)?;
         room.name = name;
+        Ok(room.clone())
+    }
+
+    pub fn set_presentation(
+        &mut self,
+        id: RoomId,
+        presentation: RoomPresentation,
+    ) -> Result<Room, RoomError> {
+        let room = self.rooms.get_mut(&id).ok_or(RoomError::NotFound)?;
+        room.presentation = presentation;
         Ok(room.clone())
     }
 
@@ -242,6 +258,31 @@ mod tests {
         assert_eq!(
             rooms.rename(first.id, &second.name),
             Err(RoomError::NameConflict)
+        );
+    }
+
+    #[test]
+    fn presentation_can_be_replaced_without_changing_room_identity_or_name() {
+        let mut rooms = RoomDirectory::new();
+        let room = rooms.create("Bedroom").unwrap();
+        let updated = rooms
+            .set_presentation(
+                room.id,
+                RoomPresentation {
+                    display_order: Some(3),
+                    color: Some(RoomColor::Green),
+                    icon: Some(RoomIcon::Bedroom),
+                },
+            )
+            .unwrap();
+        assert_eq!(updated.id, room.id);
+        assert_eq!(updated.name, "Bedroom");
+        assert_eq!(updated.presentation.icon, Some(RoomIcon::Bedroom));
+        assert_eq!(updated.presentation.color, Some(RoomColor::Green));
+        assert_eq!(updated.presentation.display_order, Some(3));
+        assert_eq!(
+            rooms.set_presentation(RoomId::new(), RoomPresentation::default()),
+            Err(RoomError::NotFound)
         );
     }
 

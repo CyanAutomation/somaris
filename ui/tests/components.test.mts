@@ -42,6 +42,8 @@ import {
   renderPageHeader,
   renderEnrollmentConfirmation,
   renderRoomManagementCard,
+  renderRoomIconPicker,
+  renderNumberField,
   renderMobileTabs,
   renderBatchControls,
   renderRoomBatchControls,
@@ -565,7 +567,9 @@ test('portable configuration import exposes GitHub URL and compatibility export 
  assert.equal(url?.value,'https://raw.githubusercontent.com/example/repo/abc/config.json');
  assert.equal(url?.getAttribute('aria-describedby'),'portable-config-url-hint');
  assert.equal(exportVersion?.name,'export_version');
- assert.equal(exportVersion?.value,'2');
+ assert.equal(exportVersion?.value,'3');
+ assert.match(markup.textContent||'',/Current schema \(v3\)/i);
+ assert.match(markup.textContent||'',/Older Somaris \(v2, fails if newer room icons are used\)/i);
  assert.match(markup.textContent||'',/commit-pinned URL is repeatable/i);
  assert.match(markup.textContent||'',/Older Somaris \(v1, omits room and browser appearance\)/i);
 });
@@ -681,6 +685,32 @@ test('shared text fields render opt-in validation errors without announcing hidd
   assert.equal(error?.id,'room-create-error');
   assert.equal(error?.getAttribute('role'),'alert');
   assert.equal(error?.hasAttribute('hidden'),true);
+});
+
+test('room icon picker exposes every icon as an accessible named choice',()=>{
+ const root=parseMarkup(renderRoomIconPicker({name:'icon',selectedValue:'bedroom'}));
+ const radios=[...root.querySelectorAll<HTMLInputElement>('input[type="radio"]')];
+ assert.deepEqual(radios.map(radio=>radio.value),[
+  '', 'home', 'rooms', 'activity', 'service', 'display',
+  'bedroom', 'living_room', 'kitchen', 'bathroom', 'office', 'entryway',
+ ]);
+ assert.equal(root.querySelector('legend')?.textContent,'Room icon');
+ assert.equal(radios.find(radio=>radio.value==='bedroom')?.hasAttribute('checked'),true);
+ assert.equal(root.querySelector('[data-icon="bedroom"]')?.getAttribute('aria-hidden'),'true');
+ assert.equal(root.querySelector('[data-icon="living_room"]')?.getAttribute('aria-hidden'),'true');
+ assert.equal([...root.querySelectorAll('label')].find(label=>label.textContent?.includes('Bedroom'))?.textContent?.trim(),'Bedroom');
+});
+
+test('shared number field exposes a labelled bounded integer control',()=>{
+ const root=parseMarkup(renderNumberField({id:'room-order',name:'display_order',label:'Display order',value:4,min:0,max:65535,dataAttribute:'data-room-order'}));
+ const input=root.querySelector<HTMLInputElement>('input[type="number"]');
+ assert.equal(input?.getAttribute('aria-label'),null);
+ assert.equal(input?.getAttribute('min'),'0');
+ assert.equal(input?.getAttribute('max'),'65535');
+ assert.equal(input?.getAttribute('step'),'1');
+ assert.equal(input?.value,'4');
+ assert.equal(input?.getAttribute('data-room-order'),'');
+ assert.equal(root.querySelector('label')?.textContent?.trim(),'Display order');
 });
 
 test('icon-only actions expose an accessible name and an actionable enabled state', () => {

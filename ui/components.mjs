@@ -33,6 +33,12 @@ const icons = {
     position4: '<rect x="4" y="3" width="16" height="18" rx="1.5"/><path d="M5 6h14m-14 4h14m-14 4h14m-14 4h14"/>',
     back: '<path d="M19 12H5m7 7-7-7 7-7"/>',
     display: '<rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/>',
+    bedroom: '<path d="M3 19v-8h18v8M3 15h18M6 11V8a2 2 0 0 1 2-2h2a3 3 0 0 1 3 3v2m0 0V9a3 3 0 0 1 3-3h2a2 2 0 0 1 2 2v3"/>',
+    living_room: '<path d="M5 13V9a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v4M4 13a2 2 0 0 0-2 2v4h20v-4a2 2 0 0 0-2-2M4 16h16m-14 3v2m12-2v2"/>',
+    kitchen: '<path d="M4 11h16l-1 9H5l-1-9Zm2 0V8h12v3M12 8V5m-2 0h4M2 11h2m16 0h2"/>',
+    bathroom: '<path d="M3 12h18v3a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4v-3Zm2 7v2m14-2v2M6 12V8a3 3 0 0 1 6 0v1"/>',
+    office: '<path d="M4 13h16v3H4zM6 16v5m12-5v5M9 13V9l2-3 2 3v4m-3-4h2"/>',
+    entryway: '<path d="M5 21V4l12-2v19M5 21h15m-5-9h.01"/>',
     info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/>',
     battery: '<rect x="3" y="7" width="17" height="10" rx="2"/><path d="M22 10v4M7 10v4m4-4v4m4-4v4"/>',
     chevron_right: '<path d="m9 18 6-6-6-6"/>',
@@ -188,6 +194,14 @@ export function renderChoiceField({ id, label, name, options, selectedValue, dat
     const validationMarkup = validation ? renderFieldValidation(validation) : '';
     const optionMarkup = options.map(option => `<option value="${escapeHtml(option.value)}"${option.value === selectedValue ? ' selected' : ''}>${escapeHtml(option.label)}</option>`).join('');
     return `<label class="field choice-field" for="${safeId}"><span>${escapeHtml(label)}</span><select id="${safeId}" name="${escapeHtml(name)}"${safeDataAttribute}${required ? ' required' : ''}${validationAttributes}>${optionMarkup}</select>${validationMarkup}</label>`;
+}
+export function renderNumberField({ id, name, label, value, min, max, step = 1, dataAttribute, hint }) {
+    const safeId = escapeHtml(id);
+    const safeDataAttribute = dataAttribute && /^data-[a-z0-9-]+$/.test(dataAttribute) ? ` ${dataAttribute}` : '';
+    const hintMarkup = hint ? `<span class="field-hint" id="${safeId}-hint">${escapeHtml(hint)}</span>` : '';
+    const describedBy = hint ? ` aria-describedby="${safeId}-hint"` : '';
+    const valueAttribute = Number.isInteger(value) ? ` value="${value}"` : '';
+    return `<label class="field" for="${safeId}"><span>${escapeHtml(label)}</span><input id="${safeId}" name="${escapeHtml(name)}" type="number" inputmode="numeric" min="${min}" max="${max}" step="${step}"${valueAttribute}${safeDataAttribute}${describedBy}>${hintMarkup}</label>`;
 }
 function renderThemeControl({ themePreference = 'auto' } = {}) {
     return `<label class="topbar-theme-control" for="theme-preference"><span class="visually-hidden">Theme</span>${renderThemeSelect(themePreference, 'theme-preference', true)}</label>`;
@@ -421,8 +435,8 @@ export function renderPortableConfigImport({ fileName, sourceUrl = '', sourceMod
         action: 'config-import', dataAttribute: 'data-config-import', disabled: blocked || !canApply || applying,
     });
     const exportAction = renderButton({ label: 'Export configuration', action: 'config-export', dataAttribute: 'data-config-export', variant: 'secondary', disabled: blocked });
-    const exportVersion = `<label class="field" for="portable-config-export-version"><span>Export compatibility</span><select id="portable-config-export-version" name="export_version" data-config-export-version${blocked ? ' disabled' : ''}><option value="2" selected>Current schema (v2)</option><option value="1">Older Somaris (v1, omits room and browser appearance)</option></select></label>`;
-    return `<section class="portable-config-tools" aria-labelledby="portable-config-heading"><h3 id="portable-config-heading">Portable configuration</h3><p class="subtle">This is a partial migration aid. Import merges settings and room names; it does not restore physical device assignments. Values omitted from the file stay unchanged. V2 can include room presentation and this device’s appearance preferences; v1 omits those fields. Review room names before sharing an export because they may be sensitive.</p><div class="portable-config-tools__actions">${exportVersion}${exportAction}</div><form data-portable-config-import novalidate><fieldset class="config-source-choice"><legend>Choose one source</legend><label for="config-source-file"><input id="config-source-file" type="radio" name="config_source" value="file" data-config-source${useUrl ? '' : ' checked'}${applying || blocked ? ' disabled' : ''}>Configuration file</label><label for="config-source-url"><input id="config-source-url" type="radio" name="config_source" value="url" data-config-source${useUrl ? ' checked' : ''}${applying || blocked ? ' disabled' : ''}>Public GitHub raw URL</label></fieldset><div data-config-file-section${useUrl ? ' hidden' : ''}>${field}</div><div data-config-url-section${useUrl ? '' : ' hidden'}>${remoteField}<p class="field-hint">Or <a href="https://raw.githubusercontent.com/CyanAutomation/somaris/main/somaris-config-example.json" target="_blank" rel="noreferrer">view the example configuration</a>.</p></div><div class="portable-config-tools__actions">${previewAction}</div></form>${selected}${errorMarkup}${previewMarkup}${resultMarkup}<div class="portable-config-tools__actions">${applyAction}</div></section>`;
+    const exportVersion = `<label class="field" for="portable-config-export-version"><span>Export schema</span><select id="portable-config-export-version" name="export_version" data-config-export-version${blocked ? ' disabled' : ''}><option value="3" selected>Current schema (v3)</option><option value="2">Older Somaris (v2, fails if newer room icons are used)</option><option value="1">Older Somaris (v1, omits room and browser appearance)</option></select></label>`;
+    return `<section class="portable-config-tools" aria-labelledby="portable-config-heading"><h3 id="portable-config-heading">Portable configuration</h3><p class="subtle">This is a partial migration aid. Import merges settings and room names; it does not restore physical device assignments. Values omitted from the file stay unchanged. V3 supports the expanded room icon set, room presentation, and this device’s appearance preferences. V2 supports the original room icons; v1 omits room presentation and browser appearance. Review room names before sharing an export because they may be sensitive.</p><div class="portable-config-tools__actions">${exportVersion}${exportAction}</div><form data-portable-config-import novalidate><fieldset class="config-source-choice"><legend>Choose one source</legend><label for="config-source-file"><input id="config-source-file" type="radio" name="config_source" value="file" data-config-source${useUrl ? '' : ' checked'}${applying || blocked ? ' disabled' : ''}>Configuration file</label><label for="config-source-url"><input id="config-source-url" type="radio" name="config_source" value="url" data-config-source${useUrl ? ' checked' : ''}${applying || blocked ? ' disabled' : ''}>Public GitHub raw URL</label></fieldset><div data-config-file-section${useUrl ? ' hidden' : ''}>${field}</div><div data-config-url-section${useUrl ? '' : ' hidden'}>${remoteField}<p class="field-hint">Or <a href="https://raw.githubusercontent.com/CyanAutomation/somaris/main/somaris-config-example.json" target="_blank" rel="noreferrer">view the example configuration</a>.</p></div><div class="portable-config-tools__actions">${previewAction}</div></form>${selected}${errorMarkup}${previewMarkup}${resultMarkup}<div class="portable-config-tools__actions">${applyAction}</div></section>`;
 }
 export function renderIconButton({ label, accessibleLabel, title, action, icon, variant = '', disabled = false }) {
     return renderButton({
@@ -565,7 +579,30 @@ export function renderRoomGroup({ room }) {
     return `<section class="room-group" data-room-group="${escapeHtml(room)}" aria-label="${escapeHtml(room)} room"><h3 class="room-heading">${escapeHtml(room)}</h3></section>`;
 }
 const roomColors = new Set(['slate', 'blue', 'green', 'amber', 'rose', 'violet']);
-const roomIcons = new Set(['home', 'rooms', 'activity', 'service', 'display']);
+const ROOM_ICON_OPTIONS = [
+    { value: 'home', label: 'Home' },
+    { value: 'rooms', label: 'Rooms' },
+    { value: 'activity', label: 'Activity' },
+    { value: 'service', label: 'Service' },
+    { value: 'display', label: 'Display' },
+    { value: 'bedroom', label: 'Bedroom' },
+    { value: 'living_room', label: 'Living room' },
+    { value: 'kitchen', label: 'Kitchen' },
+    { value: 'bathroom', label: 'Bathroom' },
+    { value: 'office', label: 'Office' },
+    { value: 'entryway', label: 'Entryway' },
+];
+const roomIcons = new Set(ROOM_ICON_OPTIONS.map(option => option.value));
+export function renderRoomIconPicker({ name, selectedValue }) {
+    const options = [{ value: '', label: 'None' }, ...ROOM_ICON_OPTIONS];
+    const markup = options.map(option => {
+        const symbol = option.value
+            ? iconMarkup(option.value)
+            : '<span class="room-icon-picker__empty" aria-hidden="true">—</span>';
+        return `<label class="room-icon-picker__option"><input type="radio" name="${escapeHtml(name)}" value="${escapeHtml(option.value)}"${option.value === selectedValue ? ' checked' : ''}><span class="room-icon-picker__symbol">${symbol}</span><span class="room-icon-picker__label">${escapeHtml(option.label)}</span></label>`;
+    }).join('');
+    return `<fieldset class="room-icon-picker"><legend>Room icon</legend><div class="room-icon-picker__options">${markup}</div></fieldset>`;
+}
 function roomPresentationAttributes(presentation) {
     const color = presentation?.color && roomColors.has(presentation.color) ? presentation.color : '';
     const order = Number.isInteger(presentation?.display_order) && presentation.display_order >= 0 && presentation.display_order <= 65535

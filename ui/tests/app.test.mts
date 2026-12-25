@@ -1092,6 +1092,23 @@ test('room creation uses the room collection and does not require a blind assign
  assert.equal(notices.at(-1)?.tone,'success');
 });
 
+test('room appearance updates use the room presentation API and refresh the room list',async()=>{
+ const {updateRoomPresentation}=await import('../app.mjs') as unknown as {
+  updateRoomPresentation:(target:RefreshTarget,request:ApiRequest,refresh:()=>Promise<unknown>,room:string,presentation:{display_order:number|null;icon:string|null;color:string|null})=>Promise<boolean>;
+ };
+ const notices:Notification[]=[];
+ const calls:Array<[string,RequestInit|undefined]> = [];
+ let refreshed=0;
+ const state:RefreshTarget={notify:item=>notices.push(item)};
+ const request:ApiRequest=async(path,options)=>{calls.push([path,options]);return {};};
+ assert.equal(await updateRoomPresentation(state,request,async()=>{refreshed++;},'room-bedroom',{display_order:4,icon:'bedroom',color:'green'}),true);
+ assert.equal(calls[0]?.[0],'/api/control/v1/rooms/room-bedroom/presentation');
+ assert.equal(calls[0]?.[1]?.method,'PUT');
+ assert.deepEqual(requestBody(calls[0]?.[1]),{display_order:4,icon:'bedroom',color:'green'});
+ assert.equal(refreshed,1);
+ assert.equal(notices.at(-1)?.tone,'success');
+});
+
 test('battery display shows estimated percentage and the age of the last reading', async () => {
  const {batteryDisplay} = await import('../app.mjs');
  const observed = batteryDisplay({status:'observed', percent_estimate:76, voltage_mv:3980, observed_at:'2026-11-19T10:00:00.000Z'},Date.parse('2026-11-19T12:00:00.000Z'));

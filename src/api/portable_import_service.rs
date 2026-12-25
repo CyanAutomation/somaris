@@ -588,7 +588,7 @@ mod tests {
             (etag, prepared)
         };
 
-        // This edit is not part of portable v1/v2 and therefore does not alter
+        // This edit is not part of portable configuration and therefore does not alter
         // the portable ETag. The commit must merge against this current value.
         let allowed_origins = vec!["http://192.168.10.20:8080".to_owned()];
         state.settings_document.write().await.allowed_origins = Some(allowed_origins.clone());

@@ -9,16 +9,16 @@ Room names and stable room UUIDs are included in portable files and can reveal a
 ## Implemented behavior
 
 - Schema v1 remains a strict frozen format with `format`, `version`, `settings`, and room `id`/`name` records.
-- Schema v2 is the default export. It adds room presentation (`display_order`, an allowlisted `color`, and an allowlisted `icon`) and browser preferences (`theme` and `display_mode`).
-- Current Somaris imports v1 and v2. It normalizes both to one internal model and rejects unsupported schema versions before mutation with a message that lists supported versions.
-- `GET /api/control/v1/config/capabilities` reports the current export version, supported import versions, and supported features. Export accepts `?version=1` for an older Somaris release; that compatibility export omits all v2 fields.
+- Schema v3 is the default export. It retains v2 room presentation (`display_order`, an allowlisted `color`, and an allowlisted `icon`) and browser preferences (`theme` and `display_mode`), and adds the expanded room icon vocabulary.
+- Current Somaris imports v1, v2, and v3. It normalizes each strict schema to one internal model and rejects unsupported schema versions before mutation with a message that lists supported versions.
+- `GET /api/control/v1/config/capabilities` reports the current export version, supported import versions, and supported features. Export accepts `?version=1` for older Somaris releases; v1 omits room presentation and browser appearance. Export accepts `?version=2` when the current room icons fit its original icon enum; otherwise it returns a conflict explaining that v2 cannot represent the current room appearance.
 - Settings and room records merge. Omitted settings and room presentation fields stay as they are, omitted rooms remain, and imports never edit room assignments or device records.
 - Service settings and room presentation are persisted by Somaris. Browser theme and display mode are applied by the importing browser after the service transaction; the UI reports when those browser-local preferences could not be saved.
 - The preview identifies the source schema, a normalized configuration SHA-256, settings changes, rooms added or renamed, room presentation field changes, environment-managed values skipped, and restart requirements.
 - Imports require the administrator session, same-origin request, current export ETag, and successful persistent storage. Invalid documents are rejected before the service changes state.
 - Manual URL import is browser initiated: the administrator asks for a preview, reviews the parsed snapshot, then applies it with the current export ETag. The browser request excludes credentials and referrers. A later branch move cannot change the already reviewed apply payload.
 - Git-controlled service sync is a separate server-side feature, disabled by default. It is available only with persistent storage in normal mode. The server accepts a direct HTTPS raw GitHub URL on the exact `raw.githubusercontent.com` host, with a safe path and no credentials, explicit port, query or fragment. It does not follow redirects or use inherited proxies. Private-repository credentials and arbitrary server-side URLs are unsupported.
-- Both paths keep the 1 MiB limit, strict UTF-8 and v1/v2 schema validation. The server transport accepts JSON media types and `text/plain` only for the validated raw GitHub host; for plain text it accepts no charset or `charset=utf-8`. HTML and unsupported media types remain errors. JSON parsing and schema validation still reject HTML returned under a plain-text header.
+- Both paths keep the 1 MiB limit, strict UTF-8 and v1/v2/v3 schema validation. The server transport accepts JSON media types and `text/plain` only for the validated raw GitHub host; for plain text it accepts no charset or `charset=utf-8`. HTML and unsupported media types remain errors. JSON parsing and schema validation still reject HTML returned under a plain-text header.
 - The portable configuration example is synthetic, with placeholder room names and UUIDs. A real room name or stable UUID may disclose home layout; do not put real values in a public repository.
 
 ## Schema compatibility across Somaris releases
@@ -29,7 +29,7 @@ The top-level `version` is the configuration schema version. It is independent o
 | --- | --- | --- |
 | Existing v1-only release | v1 | v1 |
 | First release with v2 support | v1 and v2 | v2; v1 can be selected |
-| Future release with v3 | v1, v2, and v3 while their converters are supported | v3; an older schema can be selected where available |
+| Current release with v3 support | v1, v2, and v3 | v3; v1 or representable v2 can be selected |
 
 Compatibility rules:
 
@@ -37,7 +37,7 @@ Compatibility rules:
 2. Normalize accepted schemas before preview and apply. A failed conversion must not partially change state.
 3. New releases keep importing older formats while the converter remains small and safe. Publish a deprecation policy before removing an importer.
 4. A reader rejects a newer unsupported schema before mutation and reports the schemas it accepts. An older v1-only UI may show its generic invalid-file message because it predates the capability endpoint.
-5. An older compatibility export must show which newer fields it omits. The v1 export currently omits room presentation and browser preferences.
+5. An older compatibility export must explain its limits. V1 omits room presentation and browser preferences; v2 cannot represent the expanded v3 room icon set.
 6. Keep compatibility tests for each supported schema, unsupported future versions, strict unknown-field rejection, environment overrides, stale ETags, and failed persistence.
 
 ## Configuration scope and privacy
@@ -46,7 +46,7 @@ Current low-risk, portable fields are:
 
 - Allowlisted service preferences such as log level, simulator enablement, history options, queue bounds, adapter concurrency, scan window, and queue wait timeout. Values remain validated and bounded; environment overrides take precedence.
 - Room names and stable room UUIDs, which may be sensitive when they identify a real home layout.
-- Room display order and the fixed room color/icon vocabularies.
+- Room display order and the fixed room color/icon vocabularies. V3 icon IDs are `home`, `rooms`, `activity`, `service`, `display`, `bedroom`, `living_room`, `kitchen`, `bathroom`, `office`, and `entryway`.
 - Browser theme and display mode, stored on the importing browser.
 
 Keep these fields out of portable configuration: credentials, administrator state, allowed origins, network addresses, hardware identity, enrollment IDs, assigned device membership, unrestricted adapter or motor parameters, and movement instructions.
@@ -79,11 +79,11 @@ Store the JSON file in a public repository and copy its direct raw URL into Sett
 https://raw.githubusercontent.com/OWNER/REPOSITORY/COMMIT/config/somaris.json
 ```
 
-Keep one reviewed synthetic configuration as the repository source of truth. Review the destination-specific preview on each instance because environment-managed values and local baselines differ. Use a commit-pinned URL when you want stable, repeatable configuration. Use a mutable branch or tag only when you deliberately want an enabled service policy to observe later updates within its approved scope. All source files must be public; private repositories and credentials are unsupported. The sample at [`examples/portable-config-v2.json`](../examples/portable-config-v2.json) uses fake UUIDs and example room names. Do not replace them with real household data in a public repository.
+Keep one reviewed synthetic configuration as the repository source of truth. Review the destination-specific preview on each instance because environment-managed values and local baselines differ. Use a commit-pinned URL when you want stable, repeatable configuration. Use a mutable branch or tag only when you deliberately want an enabled service policy to observe later updates within its approved scope. All source files must be public; private repositories and credentials are unsupported. The sample at [`examples/portable-config-v3.json`](../examples/portable-config-v3.json) uses fake UUIDs and example room names. Do not replace them with real household data in a public repository.
 
 ## Remaining follow-up
 
-1. Qualify the real public synthetic v2 example with the exact production reqwest client and authenticated server-preview route from its immutable raw GitHub URL. Deterministic transport and server-preview regressions exercise the checked-in v2 sample body with both `text/plain` and `text/plain; charset=utf-8`. The current Cloud guest cannot resolve `raw.githubusercontent.com` for the production client's direct no-proxy request, including outside-sandbox retry; this live-source gate remains open.
+1. Qualify the real public synthetic v3 example with the exact production reqwest client and authenticated server-preview route from its immutable raw GitHub URL. Deterministic transport and server-preview regressions exercise the checked-in v2 sample body with both `text/plain` and `text/plain; charset=utf-8`; add the equivalent v3 sample case when qualifying the new release. The current Cloud guest cannot resolve `raw.githubusercontent.com` for the production client's direct no-proxy request, including outside-sandbox retry; this live-source gate remains open.
 2. Run the separate disposable image trial in [the qualification brief](config-sync-e2e-qualification.md), including restart reconciliation, omission, managed drift, no-op, invalid source, and pause during a fetch. Use a reviewed image digest and only synthetic public data.
-3. Add release notes with the first Somaris application release that supports v2 and the matching capability response. This repository identifies config schemas by wire version, not by an application version.
+3. Add release notes with the first Somaris application release that supports v3 and the matching capability response. This repository identifies config schemas by wire version, not by an application version.
 4. Consider additional local UI preferences only after deciding whether each belongs in browser scope or service scope. Treat any future portable field as a new schema version. Simulator presets, private repositories, replace mode, and fleet-wide rollout remain separate work.

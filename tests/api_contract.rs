@@ -1646,6 +1646,10 @@ async fn documented_routes_are_registered_and_openapi_paths_are_complete() {
             &["patch", "delete", "options"],
         ),
         (
+            "/api/control/v1/rooms/{name}/presentation",
+            &["put", "options"],
+        ),
+        (
             "/api/control/v1/devices/{id}/motor-settings",
             &["get", "options"],
         ),
@@ -1709,7 +1713,19 @@ async fn documented_routes_are_registered_and_openapi_paths_are_complete() {
     );
     assert_eq!(
         contract["components"]["schemas"]["PortableConfigV2"]["properties"]["rooms"]["items"]["$ref"],
+        "#/components/schemas/PortableRoomV2"
+    );
+    assert_eq!(
+        contract["components"]["schemas"]["PortableConfigV3"]["properties"]["version"]["const"],
+        3
+    );
+    assert_eq!(
+        contract["components"]["schemas"]["PortableConfigV3"]["properties"]["rooms"]["items"]["$ref"],
         "#/components/schemas/PortableRoom"
+    );
+    assert_eq!(
+        contract["components"]["schemas"]["PortableRoomPresentationV2"]["properties"]["icon"]["$ref"],
+        "#/components/schemas/PortableRoomIconV2"
     );
     assert_eq!(
         contract["components"]["schemas"]["PortableRoom"]["properties"]["presentation"]["$ref"],
@@ -1722,6 +1738,22 @@ async fn documented_routes_are_registered_and_openapi_paths_are_complete() {
             .contains(&json!("rooms_presentation_changed"))
     );
     assert!(contract["paths"]["/api/control/v1/config/capabilities"]["get"].is_object());
+    assert_eq!(
+        contract["components"]["schemas"]["RoomIcon"]["enum"],
+        json!([
+            "home",
+            "rooms",
+            "activity",
+            "service",
+            "display",
+            "bedroom",
+            "living_room",
+            "kitchen",
+            "bathroom",
+            "office",
+            "entryway"
+        ])
+    );
     assert_eq!(
         contract["components"]["schemas"]["AdminPassphraseChangeRequest"]["properties"]["new_passphrase"]
             ["minLength"],

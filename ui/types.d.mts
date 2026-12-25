@@ -67,8 +67,11 @@ export interface RoomSummary {
 export interface RoomPresentation {
   display_order?: number;
   color?: 'slate'|'blue'|'green'|'amber'|'rose'|'violet';
-  icon?: 'home'|'rooms'|'activity'|'service'|'display';
+  icon?: RoomIconName;
 }
+
+export type RoomIconName = 'home'|'rooms'|'activity'|'service'|'display'
+  | 'bedroom'|'living_room'|'kitchen'|'bathroom'|'office'|'entryway';
 
 export interface PortableConfiguration {
   format: 'somaris-config';
@@ -131,7 +134,7 @@ export interface ConfigSyncStatus {
 
 export interface ConfigSyncPreview extends ConfigurationChangeSet {
  source_url:string;
- source_schema_version:1|2;
+ source_schema_version:1|2|3;
  source_sha256:string;
  service_sha256:string;
  settings_revision:number;

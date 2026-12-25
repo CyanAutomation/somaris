@@ -1,6 +1,6 @@
 {
   "format": "somaris-config",
-  "version": 2,
+  "version": 3,
   "settings": {
     "simulator_enabled": true,
     "log_level": "info",
@@ -28,7 +28,52 @@
       "presentation": {
         "display_order": 1,
         "color": "green",
-        "icon": "home"
+        "icon": "bedroom"
+      }
+    },
+    {
+      "id": "22222222-2222-4222-8222-222222222222",
+      "name": "Example Living Room",
+      "presentation": {
+        "display_order": 2,
+        "color": "blue",
+        "icon": "living_room"
+      }
+    },
+    {
+      "id": "33333333-3333-4333-8333-333333333333",
+      "name": "Example Kitchen",
+      "presentation": {
+        "display_order": 3,
+        "color": "amber",
+        "icon": "kitchen"
+      }
+    },
+    {
+      "id": "44444444-4444-4444-8444-444444444444",
+      "name": "Example Bathroom",
+      "presentation": {
+        "display_order": 4,
+        "color": "slate",
+        "icon": "bathroom"
+      }
+    },
+    {
+      "id": "55555555-5555-4555-8555-555555555555",
+      "name": "Example Office",
+      "presentation": {
+        "display_order": 5,
+        "color": "violet",
+        "icon": "office"
+      }
+    },
+    {
+      "id": "66666666-6666-4666-8666-666666666666",
+      "name": "Example Entryway",
+      "presentation": {
+        "display_order": 6,
+        "color": "rose",
+        "icon": "entryway"
       }
     }
   ],

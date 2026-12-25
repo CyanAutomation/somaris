@@ -144,6 +144,67 @@ async fn simulator_prewrite_failure_is_retryable() {
 }
 
 #[tokio::test]
+async fn room_presentation_api_sets_and_clears_an_icon_without_changing_the_room_name() {
+    let app = router(AppState::new());
+    let (status, _, created) = request(
+        &app,
+        Method::POST,
+        "/api/control/v1/rooms",
+        &[],
+        Some(json!({"name":"Bedroom"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let room_id = created.unwrap()["data"]["id"].as_str().unwrap().to_owned();
+
+    let (status, _, updated) = request(
+        &app,
+        Method::PUT,
+        &format!("/api/control/v1/rooms/{room_id}/presentation"),
+        &[],
+        Some(json!({"display_order":4,"icon":"bedroom","color":"green"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let updated = updated.unwrap()["data"].clone();
+    assert_eq!(updated["id"], room_id);
+    assert_eq!(updated["name"], "Bedroom");
+    assert_eq!(updated["presentation"]["display_order"], 4);
+    assert_eq!(updated["presentation"]["icon"], "bedroom");
+    assert_eq!(updated["presentation"]["color"], "green");
+
+    let (status, _, cleared) = request(
+        &app,
+        Method::PUT,
+        &format!("/api/control/v1/rooms/{room_id}/presentation"),
+        &[],
+        Some(json!({"icon":null})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let cleared = cleared.unwrap()["data"].clone();
+    assert_eq!(cleared["name"], "Bedroom");
+    assert!(cleared["presentation"].get("icon").is_none());
+    assert_eq!(cleared["presentation"]["display_order"], 4);
+    assert_eq!(cleared["presentation"]["color"], "green");
+
+    let (status, _, order_cleared) = request(
+        &app,
+        Method::PUT,
+        &format!("/api/control/v1/rooms/{room_id}/presentation"),
+        &[],
+        Some(json!({"display_order":null})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        order_cleared.unwrap()["data"]["presentation"]
+            .get("display_order")
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn simulator_write_error_is_uncertain_and_not_retryable() {
     let app = router(AppState::new());
     let managed_id = enroll_device(&app, "Test window").await;

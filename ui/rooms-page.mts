@@ -4,8 +4,10 @@ import {
   renderChoiceField,
   renderConfirmationPanel,
   renderEmptyState,
+  renderNumberField,
   renderPageHeader,
   renderRoomBlindList,
+  renderRoomIconPicker,
   renderRoomManagementCard,
   renderTextField,
 } from './components.mjs';
@@ -14,10 +16,11 @@ import type {RoomSummary} from './types.mjs';
 
 interface RoomCreateDevice {id:string;label:string;room?:string|null;room_id?:string}
 
-export function renderRoomsPage({rooms, devices = [], editingRoomName, confirmingRoomRemoval, creatingRoom = false, selectedRoomName = null, mobileMode = false}: {
+export function renderRoomsPage({rooms, devices = [], editingRoomName, editingRoomPresentationId = null, confirmingRoomRemoval, creatingRoom = false, selectedRoomName = null, mobileMode = false}: {
   rooms: RoomSummary[];
   devices?:RoomCreateDevice[];
   editingRoomName: string | null;
+  editingRoomPresentationId?:string|null;
   confirmingRoomRemoval: string | null;
   creatingRoom?:boolean;
   selectedRoomName?:string|null;
@@ -54,56 +57,9 @@ export function renderRoomsPage({rooms, devices = [], editingRoomName, confirmin
   const visibleRooms=mobileMode&&selectedRoomName
     ? manageableRooms.filter(room=>room.name===selectedRoomName)
     : mobileMode?manageableRooms.slice(0,1):manageableRooms;
-  const cards = (creatingRoom?[]:visibleRooms).map(room => {
-    const identifier=room.id||room.name;
-    const encoded = encodeURIComponent(identifier);
-    const editing = editingRoomName === identifier;
-    const confirming = confirmingRoomRemoval === identifier;
-    const actionsMarkup = editing || confirming ? '' : `${renderButton({
-      label:'Rename room',
-      action:`room-rename:${encoded}`,
-      variant:'secondary',
-    })}${renderButton({
-      label:'Remove room',
-      action:`room-remove:${encoded}`,
-      variant:'danger',
-      icon:'trash',
-    })}`;
-    const inputId = `room-name-${encoded}`;
-    const errorId = `${inputId}-error`;
-    const managementMarkup = editing
-      ? `<form class="room-management-card__editor" data-room-rename="${escapeHtml(encoded)}" novalidate>${renderTextField({
-        id:inputId,
-        name:'name',
-        label:'Room name',
-        required:true,
-        maxLength:40,
-        value:room.name,
-        dataAttribute:'data-room-name-input',
-        validation:{errorId,dataAttribute:'data-room-name-error'},
-      })}<div class="room-management-card__editor-actions">${renderButton({label:'Cancel',action:`room-edit-cancel:${encoded}`,variant:'secondary'})}${renderButton({label:'Save room',type:'submit'})}</div></form>`
-      : confirming
-        ? renderConfirmationPanel({
-          title:`Remove ${room.name}?`,
-          message:room.blind_count===1
-            ? '1 blind will move to Unassigned. Its history stays with the blind.'
-            : `${room.blind_count} blinds will move to Unassigned. Their history stays with each blind.`,
-          confirmLabel:'Remove room',
-          confirmAction:`room-remove-confirm:${encoded}`,
-          cancelAction:`room-remove-cancel:${encoded}`,
-        })
-        : '';
-    const assignedBlinds=devices
-      .filter(device=>room.id?device.room_id===room.id:device.room===room.name)
-      .map(device=>device.label);
-    return renderRoomManagementCard({
-      name:room.name,
-      blindCount:room.blind_count,
-      presentation:room.presentation,
-      actionsMarkup,
-      managementMarkup:`${managementMarkup}${renderRoomBlindList({roomName:room.name,labels:assignedBlinds})}`,
-    });
-  }).join('');
+  const cards = (creatingRoom?[]:visibleRooms)
+    .map(room=>renderRoomCard(room,devices,editingRoomName,editingRoomPresentationId,confirmingRoomRemoval))
+    .join('');
 
   const roomPicker=mobileMode&&!creatingRoom&&manageableRooms.length>1?renderChoiceField({
     id:'mobile-room-picker',label:'Choose a room',name:'room',selectedValue:visibleRooms[0]?.name||'',
@@ -112,6 +68,67 @@ export function renderRoomsPage({rooms, devices = [], editingRoomName, confirmin
   }):'';
   const roomList=cards?`<section class="room-management-list" aria-label="Rooms">${cards}</section>`:'';
   return `${header}${roomPicker}${createForm}${roomList}`;
+}
+
+const roomColorOptions=[
+  {value:'',label:'No color'},
+  {value:'slate',label:'Slate'},
+  {value:'blue',label:'Blue'},
+  {value:'green',label:'Green'},
+  {value:'amber',label:'Amber'},
+  {value:'rose',label:'Rose'},
+  {value:'violet',label:'Violet'},
+];
+
+function renderRoomCard(room:RoomSummary,devices:RoomCreateDevice[],editingRoomName:string|null,editingPresentationId:string|null,confirmingRoomRemoval:string|null):string {
+  const identifier=room.id||room.name;
+  const encoded=encodeURIComponent(identifier);
+  const editing=editingRoomName===identifier;
+  const editingPresentation=editingPresentationId===identifier;
+  const confirming=confirmingRoomRemoval===identifier;
+  const assignedBlinds=devices
+    .filter(device=>room.id?device.room_id===room.id:device.room===room.name)
+    .map(device=>device.label);
+  return renderRoomManagementCard({
+    name:room.name,
+    blindCount:room.blind_count,
+    presentation:room.presentation,
+    actionsMarkup:renderRoomActions(encoded,editing||editingPresentation||confirming),
+    managementMarkup:`${renderRoomEditor(room,encoded,editing,editingPresentation,confirming)}${renderRoomBlindList({roomName:room.name,labels:assignedBlinds})}`,
+  });
+}
+
+function renderRoomActions(encoded:string,editing:boolean):string {
+  if(editing)return '';
+  return `${renderButton({label:'Rename room',action:`room-rename:${encoded}`,variant:'secondary'})}${renderButton({label:'Edit appearance',action:`room-appearance:${encoded}`,variant:'secondary'})}${renderButton({label:'Remove room',action:`room-remove:${encoded}`,variant:'danger',icon:'trash'})}`;
+}
+
+function renderRoomEditor(room:RoomSummary,encoded:string,editing:boolean,editingPresentation:boolean,confirming:boolean):string {
+  if(editing)return renderRoomRenameEditor(room,encoded);
+  if(editingPresentation)return renderRoomAppearanceEditor(room,encoded);
+  if(confirming)return renderRoomRemovalConfirmation(room,encoded);
+  return '';
+}
+
+function renderRoomRenameEditor(room:RoomSummary,encoded:string):string {
+  const inputId=`room-name-${encoded}`;
+  return `<form class="room-management-card__editor" data-room-rename="${escapeHtml(encoded)}" novalidate>${renderTextField({id:inputId,name:'name',label:'Room name',required:true,maxLength:40,value:room.name,dataAttribute:'data-room-name-input',validation:{errorId:`${inputId}-error`,dataAttribute:'data-room-name-error'}})}<div class="room-management-card__editor-actions">${renderButton({label:'Cancel',action:`room-edit-cancel:${encoded}`,variant:'secondary'})}${renderButton({label:'Save room',type:'submit'})}</div></form>`;
+}
+
+function renderRoomAppearanceEditor(room:RoomSummary,encoded:string):string {
+  return `<form class="room-management-card__editor room-appearance-editor" data-room-presentation="${escapeHtml(encoded)}" novalidate>${renderRoomIconPicker({name:'icon',selectedValue:room.presentation?.icon||''})}${renderChoiceField({id:`room-color-${encoded}`,label:'Room color',name:'color',selectedValue:room.presentation?.color||'',dataAttribute:'data-room-color-choice',options:roomColorOptions})}${renderNumberField({id:`room-order-${encoded}`,name:'display_order',label:'Display order',value:room.presentation?.display_order,min:0,max:65535,dataAttribute:'data-room-order',hint:'Lower numbers appear first. Leave blank for automatic order.'})}<div class="room-management-card__editor-actions">${renderButton({label:'Cancel',action:`room-appearance-cancel:${encoded}`,variant:'secondary'})}${renderButton({label:'Save appearance',type:'submit'})}</div></form>`;
+}
+
+function renderRoomRemovalConfirmation(room:RoomSummary,encoded:string):string {
+  return renderConfirmationPanel({
+    title:`Remove ${room.name}?`,
+    message:room.blind_count===1
+      ? '1 blind will move to Unassigned. Its history stays with the blind.'
+      : `${room.blind_count} blinds will move to Unassigned. Their history stays with each blind.`,
+    confirmLabel:'Remove room',
+    confirmAction:`room-remove-confirm:${encoded}`,
+    cancelAction:`room-remove-cancel:${encoded}`,
+  });
 }
 
 function renderRoomCreateForm():string {
