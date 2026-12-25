@@ -523,8 +523,9 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .field-number-unit input{flex:1;min-width:0;border:0!important;border-radius:0!important}
 .field-number-unit__suffix{display:flex;align-items:center;flex:none;padding:0 12px;border-left:1px solid var(--color-border);background:var(--color-raised);color:var(--color-muted);font-size:14px}
 .settings-row--inactive .field-number-unit{background:var(--color-raised)}
-.topbar-theme-control{display:flex;flex:none;align-items:center}
-.topbar-theme-control select{width:132px;max-width:clamp(100px,12vw,132px);min-height:44px;padding:8px 9px;border:1px solid var(--color-border);border-radius:12px;background:var(--color-surface);color:var(--color-text)}
+.topbar-theme-control{display:flex;flex:none;align-items:center;position:relative}
+.topbar-theme-control select{appearance:none;-webkit-appearance:none;width:132px;max-width:clamp(100px,12vw,132px);height:44px;min-height:44px;padding:8px 24px 8px 9px;border:1px solid var(--color-border);border-radius:12px;background:var(--color-surface);color:var(--color-text)}
+.topbar-theme-control::after{content:"";position:absolute;right:11px;top:50%;width:7px;height:7px;border:solid currentColor;border-width:0 2px 2px 0;transform:translateY(-70%) rotate(45deg);pointer-events:none;color:var(--color-text)}
 .settings-row__heading{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .settings-row__heading strong{font-size:15px;line-height:1.4;letter-spacing:-.01em}
 .settings-row .field{margin:8px 0 4px}

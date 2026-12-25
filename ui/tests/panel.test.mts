@@ -1,7 +1,7 @@
 import {after, before, test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {chromium, type Browser, type Page} from 'playwright';
+import {chromium, webkit, type Browser, type Page} from 'playwright';
 import {
   renderBatchControls,
   renderBlindActions,
@@ -26,6 +26,7 @@ const styles = [
 ].map(file => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8')).join('\n');
 
 let browser: Browser;
+let webkitBrowser: Browser;
 
 before(async () => {
   browser = await chromium.launch({
@@ -34,10 +35,11 @@ before(async () => {
       ? {executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH}
       : {}),
   });
+  webkitBrowser = await webkit.launch();
 });
 
 after(async () => {
-  await browser?.close();
+  await Promise.all([browser?.close(),webkitBrowser?.close()]);
 });
 
 function panelMarkup({longLabels = false, notices = false}: {longLabels?: boolean; notices?: boolean} = {}): string {
@@ -69,8 +71,8 @@ function panelMarkup({longLabels = false, notices = false}: {longLabels?: boolea
   return `<!doctype html><html lang="en" data-display-mode="panel"><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>${styles}</style></head><body><div class="app-shell"><header class="topbar"><div class="topbar-brand"><a class="brand" href="#home">somaris.</a></div><div id="header-clock-slot" class="topbar-clock">${clock}</div><div class="top-actions">${topbar}</div></header><main id="app"><section class="demo-banner"><span>Explore a simulated smart home.</span><button class="icon-button">Reset</button></section>${devices}</main></div></body></html>`;
 }
 
-async function openPanel(width: number, height: number, options: {longLabels?: boolean; notices?: boolean} = {}): Promise<Page> {
-  const page = await browser.newPage({viewport:{width, height}});
+async function openPanel(width: number, height: number, options: {longLabels?: boolean; notices?: boolean} = {}, targetBrowser:Browser=browser): Promise<Page> {
+  const page = await targetBrowser.newPage({viewport:{width, height}});
   await page.setContent(panelMarkup(options));
   return page;
 }
@@ -261,9 +263,9 @@ test('manage-rooms entry stays reachable beside the blind count on narrow screen
   }
 });
 
-test('square desk panel keeps all blind cards and controls visible at 480px', async () => {
+for(const engine of ['Chromium','WebKit'] as const)test(`${engine}: square desk panel keeps all blind cards and controls visible at 480px`, async () => {
   // Contract: UI-PANEL-04 in docs/test-contracts.md.
-  const page = await openPanel(480, 480);
+  const page = await openPanel(480, 480, {}, engine==='WebKit'?webkitBrowser:browser);
   try {
     const layout = await page.evaluate(() => {
       const app = document.querySelector('#app')!;
