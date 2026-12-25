@@ -15,7 +15,7 @@
   "rooms": [
     {
       "id": "72cda742-9097-4481-b638-7b89beea9ea9",
-      "name": "Hallway"
+      "name": "Hallway",
       "presentation": {
         "display_order": 0,
         "color": "blue",
