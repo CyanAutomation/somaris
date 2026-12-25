@@ -1319,7 +1319,10 @@ async fn run_scheduled_check(
     complete.next_check_at = Some(now + chrono::Duration::hours(24));
     complete.retry_attempt = 0;
     complete.last_error_code = None;
-    if computation.merged_projection == computation.current_projection {
+    if managed_projection_values_equal(
+        &computation.merged_projection,
+        &computation.current_projection,
+    ) {
         if computation.view.local_changes.is_empty() {
             complete.status = ConfigSyncStatus::UpToDate;
         } else {
