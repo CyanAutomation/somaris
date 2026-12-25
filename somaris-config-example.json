@@ -1,15 +1,35 @@
 {
   "format": "somaris-config",
   "version": 2,
-  "settings": {},
+  "settings": {
+    "simulator_enabled": true,
+    "log_level": "info",
+    "history_api_enabled": false,
+    "history_retention": 50000,
+    "queue_max_outstanding": 1000,
+    "queue_max_queued_per_device": 32,
+    "adapter_concurrency": 1,
+    "adapter_scan_window_ms": 1000,
+    "queue_wait_timeout_seconds": 120
+  },
   "rooms": [
     {
       "id": "72cda742-9097-4481-b638-7b89beea9ea9",
       "name": "Hallway"
+      "presentation": {
+        "display_order": 0,
+        "color": "blue",
+        "icon": "activity"
+      }
     },
     {
       "id": "31d0083d-e817-4df2-ab57-29e6418d5cb1",
       "name": "Master Bedroom"
+      "presentation": {
+        "display_order": 1,
+        "color": "green",
+        "icon": "home"
+      }
     }
   ],
   "ui": {
