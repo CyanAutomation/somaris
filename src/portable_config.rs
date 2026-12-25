@@ -378,6 +378,16 @@ impl PortableConfig {
         self.source_version
     }
 
+    pub(crate) fn with_source_version(mut self, source_version: u32) -> Result<Self, String> {
+        if !PORTABLE_CONFIG_SUPPORTED_IMPORT_VERSIONS.contains(&source_version) {
+            return Err(format!(
+                "Unsupported Somaris configuration schema version {source_version}."
+            ));
+        }
+        self.source_version = source_version;
+        Ok(self)
+    }
+
     pub fn as_v1_export(&self) -> PortableConfigV1Export {
         PortableConfigV1Export {
             format: PORTABLE_CONFIG_FORMAT.to_owned(),
