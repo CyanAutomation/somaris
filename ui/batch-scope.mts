@@ -6,8 +6,10 @@ interface BatchScopeExclusion {
  reason:string;
 }
 
-export interface BatchScopePreview {
- action:BatchAction;
+type BatchScopeAction=BatchAction|'stop';
+
+export interface BatchScopePreview<Action extends BatchScopeAction=BatchAction> {
+ action:Action;
  roomId?:string;
  roomName?:string;
  targetIds:string[];
@@ -18,8 +20,8 @@ export interface BatchScopePreview {
  notice?:string;
 }
 
-export interface ServerBatchScope {
- action:'open'|'close'|'stop';
+export interface ServerBatchScope<Action extends BatchScopeAction=BatchScopeAction> {
+ action:Action;
  room_id?:string|null;
  targets:string[];
  ready_targets:string[];
@@ -27,15 +29,15 @@ export interface ServerBatchScope {
  labels:Record<string,string>;
 }
 
-export function batchScopeFromServer(scope:ServerBatchScope,roomName?:string):BatchScopePreview {
- if(!['open','close'].includes(scope.action)||!Array.isArray(scope.targets)||!Array.isArray(scope.ready_targets)
+export function batchScopeFromServer<Action extends BatchScopeAction>(scope:ServerBatchScope<Action>,roomName?:string):BatchScopePreview<Action> {
+ if(!['open','close','stop'].includes(scope.action)||!Array.isArray(scope.targets)||!Array.isArray(scope.ready_targets)
   ||!Array.isArray(scope.skipped)||!scope.labels)throw new Error('Invalid batch preview.');
  const targetIds=[...scope.targets].sort();
  const expectedReadyIds=[...scope.ready_targets].sort();
  const accounted=[...expectedReadyIds,...scope.skipped.map(item=>item.id)].sort();
  if(new Set(targetIds).size!==targetIds.length||accounted.length!==targetIds.length
   ||accounted.some((id,index)=>id!==targetIds[index])||new Set(accounted).size!==accounted.length)throw new Error('Invalid batch preview membership.');
- return {action:scope.action as BatchAction,roomId:scope.room_id||undefined,roomName,targetIds,expectedReadyIds,
+ return {action:scope.action,roomId:scope.room_id||undefined,roomName,targetIds,expectedReadyIds,
   readyTargets:expectedReadyIds.map(id=>({id,label:scope.labels[id]||id})),excluded:[...scope.skipped].sort((a,b)=>a.id.localeCompare(b.id))};
 }
 
@@ -61,6 +63,7 @@ function actionRestriction(device:ManagedDevice,action:BatchAction):string {
 }
 
 function readinessRestriction(device:ManagedDevice):string {
+ if(device.movement_reconciliation_required)return 'outcome_uncertain';
  const status=device.gatt_readiness?.status;
  if(status==='outcome_unknown'||status==='write_failed')return 'outcome_uncertain';
  return status==='queued'||status==='connecting'?'busy':'';
@@ -97,7 +100,7 @@ export function buildBatchScopePreview({action,devices,roomId,roomName,now=Date.
  return {action,roomId,roomName,targetIds,expectedReadyIds,readyTargets,excluded};
 }
 
-export function sameBatchScope(left:BatchScopePreview,right:BatchScopePreview):boolean {
+export function sameBatchScope(left:BatchScopePreview<BatchScopeAction>,right:BatchScopePreview<BatchScopeAction>):boolean {
  return left.action===right.action&&left.roomId===right.roomId&&left.targetIds.length===right.targetIds.length&&
   left.expectedReadyIds.length===right.expectedReadyIds.length&&
   left.targetIds.every((id,index)=>id===right.targetIds[index])&&

@@ -14,6 +14,21 @@ test('server preview supplies the exact confirmed membership and exclusions',()=
  assert.equal(preview.roomName,'Room');
 });
 
+test('server preview accepts Stop while preserving its scope',()=>{
+ const preview=batchScopeFromServer({action:'stop',targets:['a'],ready_targets:['a'],skipped:[],labels:{a:'A'}});
+ assert.equal(preview.action,'stop');
+ assert.deepEqual(preview.readyTargets,[{id:'a',label:'A'}]);
+});
+
+test('local movement previews exclude devices requiring position reconciliation',()=>{
+ const devices=[device('uncertain',{movement_reconciliation_required:true}),device('ready')];
+ for(const action of ['open','close'] as const){
+  const preview=buildBatchScopePreview({action,devices});
+  assert.deepEqual(preview.expectedReadyIds,['ready']);
+  assert.deepEqual(preview.excluded.map(item=>[item.id,item.reason]),[['uncertain','outcome_uncertain']]);
+ }
+});
+
 test('batch preview records exact membership, ready targets and exclusion reasons',()=>{
  const preview=buildBatchScopePreview({action:'open',devices:[
   device('ready'),

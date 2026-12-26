@@ -1,5 +1,5 @@
 export function batchScopeFromServer(scope, roomName) {
-    if (!['open', 'close'].includes(scope.action) || !Array.isArray(scope.targets) || !Array.isArray(scope.ready_targets)
+    if (!['open', 'close', 'stop'].includes(scope.action) || !Array.isArray(scope.targets) || !Array.isArray(scope.ready_targets)
         || !Array.isArray(scope.skipped) || !scope.labels)
         throw new Error('Invalid batch preview.');
     const targetIds = [...scope.targets].sort();
@@ -31,6 +31,8 @@ function actionRestriction(device, action) {
     return device.capabilities?.[action] === false ? 'unsupported_action' : '';
 }
 function readinessRestriction(device) {
+    if (device.movement_reconciliation_required)
+        return 'outcome_uncertain';
     const status = device.gatt_readiness?.status;
     if (status === 'outcome_unknown' || status === 'write_failed')
         return 'outcome_uncertain';

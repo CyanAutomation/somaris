@@ -2670,7 +2670,7 @@ function handleRoomBatchClick(action:string,encodedRoomId:string):boolean {
 }
 
 async function fetchBatchPreview(action:BatchAction,roomId?:string,roomName?:string):Promise<BatchScopePreview> {
- const result=await api<ServerBatchScope>('/api/control/v1/batches/preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,...(roomId?{room_id:roomId}:{})})});
+ const result=await api<ServerBatchScope<BatchAction>>('/api/control/v1/batches/preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,...(roomId?{room_id:roomId}:{})})});
  if(result.action!==action||(result.room_id||undefined)!==roomId)throw new Error('The batch preview does not match the requested scope.');
  return batchScopeFromServer(result,roomName);
 }
