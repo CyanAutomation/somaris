@@ -28,6 +28,7 @@ test('desktop navigation uses real links and compact Settings exits to a visible
   assert.equal(await page.getByRole('link',{name:'Back to blinds'}).innerText(),'Back to blinds');
   await page.getByRole('link',{name:'Back to blinds'}).click();
   await page.waitForURL('**/#home');
+  await page.waitForFunction(()=>document.querySelector('#top-actions a[aria-label="Settings"]')!==null);
   assert.equal(await page.getByRole('link',{name:'Settings'}).count(),1);
  }finally{await page.close();}
 });
