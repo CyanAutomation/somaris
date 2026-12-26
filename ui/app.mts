@@ -938,7 +938,8 @@ function activityEntryMarkup(entry:ActivityEntry):string {
 function activityEmptyMarkup(entries:ActivityEntry[],filter:ActivityFilter):string {
  if(!entries.length)return '<div class="panel activity-empty"><p>Changes you make will show up here.</p></div>';
  const names:Record<ActivityFilter,string>={all:'matching',movement:'movement',setup:'setup or room',simulator:'simulator'};
- return `<div class="panel activity-empty"><p>No ${names[filter]} activity in the retained history.</p></div>`;
+ const clear=filter==='all'?'':renderButton({label:'Clear filters',action:'activity-filter:all',variant:'secondary'});
+ return `<div class="panel activity-empty"><p>No ${names[filter]} activity in the retained history.</p>${clear}</div>`;
 }
 function activityPanel(expandedOverride?:boolean) {
  const entries=state.activity||[];
