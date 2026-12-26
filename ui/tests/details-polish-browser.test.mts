@@ -14,7 +14,9 @@ test('Details leads with telemetry and saves room changes only after an edit',as
   await page.waitForURL('**/#details/main');
   const info=page.locator('#app .info-grid').first();
   const room=page.locator('#app .room-assignment');
-  assert.equal(await info.evaluate((element,section)=>!!(element.compareDocumentPosition(section as Node)&Node.DOCUMENT_POSITION_FOLLOWING),await room.elementHandle()),true);
+  const roomHandle=await room.elementHandle();
+  assert.ok(roomHandle,'.room-assignment element not found in DOM');
+  assert.equal(await info.evaluate((element,section)=>!!(element.compareDocumentPosition(section as Node)&Node.DOCUMENT_POSITION_FOLLOWING),roomHandle),true);
   assert.equal(await info.locator('time[datetime]').count(),1);
   assert.match(await info.locator('.detail-timestamp').innerText(),/just now|ago/);
   const save=page.getByRole('button',{name:'Save room'});
