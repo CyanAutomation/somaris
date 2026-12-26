@@ -28,6 +28,8 @@ The dashboard uses the HTTP API for service and device operations. The table map
 
 Preview with an `action` of `open`, `close` or `stop` and an optional `room_id`. The response supplies `targets`, `ready_targets`, `skipped` reasons and labels. Submit the reviewed `targets` and `expected_ready_targets` with the action and, for a room, its `room_id`. Include a unique `Idempotency-Key` on submission. A `409 batch_scope_changed` means the client must obtain a new preview and review it before submitting again. An empty scope cannot be submitted. The legacy unscoped batch interface remains available.
 
+To restore previous targets, preview `set_position` with a `positions_closed_percent` object mapping each enrollment ID to an integer from 0 to 100. Omit `room_id`. Submit the same map, the complete `targets` list and the reviewed `ready_targets` as `expected_ready_targets`. The service rechecks readiness under its state lock and records the requested positions in the batch. Reusing an idempotency key with a different map returns 409. Each child command carries its own closed-percent target. A write acknowledgement does not confirm movement.
+
 ## Client responsibilities
 
 Theme, display mode, navigation, clipboard, downloaded files and installation are browser operations. Portable preview and import return `ui_preferences` when supplied, allowing other clients to apply those preferences locally. The service deliberately does not change another browser's appearance. Exporting clients can include the `ui` object in the portable document. Git sync manages the complete portable service configuration and ignores browser preferences.

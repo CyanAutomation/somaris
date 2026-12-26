@@ -1,9 +1,17 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {buildBatchScopePreview,batchScopeFromServer,sameBatchScope} from '../batch-scope.mjs';
+import {buildBatchScopePreview,batchScopeFromServer,sameBatchScope,positionBatchScopeFromServer} from '../batch-scope.mjs';
 import type {ManagedDevice} from '../types.mjs';
 
 const device=(id:string,overrides:Partial<ManagedDevice>={}):ManagedDevice=>({enrollment:{id,label:`Blind ${id}`},availability:'ready',...overrides});
+
+test('position review requires an exact partition of the requested targets',()=>{
+ const response={targets:['b','a'],ready_targets:['b'],skipped:[{id:'a',reason:'stale'}]};
+ assert.deepEqual(positionBatchScopeFromServer(response,['a','b']),{ready:['b'],skipped:response.skipped});
+ assert.throws(()=>positionBatchScopeFromServer({...response,targets:['b']},['a','b']),/target list changed/);
+ assert.throws(()=>positionBatchScopeFromServer({...response,ready_targets:['a','b']},['a','b']),/incomplete/);
+ assert.throws(()=>positionBatchScopeFromServer({...response,skipped:[]},['a','b']),/incomplete/);
+});
 
 test('server preview supplies the exact confirmed membership and exclusions',()=>{
  const preview=batchScopeFromServer({action:'open',room_id:'room',targets:['a','b'],ready_targets:['b'],

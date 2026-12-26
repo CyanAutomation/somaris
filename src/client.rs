@@ -1,4 +1,8 @@
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use reqwest::{Client, Method};
 use serde::Serialize;
@@ -274,6 +278,69 @@ impl RemoteApiClient {
         idempotency_key: &str,
     ) -> Result<Value, String> {
         self.submit_batch_in_scope(action, target_ids, None, None, idempotency_key)
+            .await
+    }
+
+    pub async fn preview_batch(
+        &self,
+        action: RemoteBatchAction,
+        room_id: Option<&str>,
+    ) -> Result<Value, String> {
+        let mut body = json!({"action": action});
+        if let Some(room_id) = room_id {
+            body["room_id"] = json!(room_id);
+        }
+        self.send_json(
+            Method::POST,
+            self.endpoint_url(&["api", "control", "v1", "batches", "preview"])?,
+            Some(body),
+            "Failed to preview batch",
+        )
+        .await
+    }
+
+    pub async fn preview_position_batch(
+        &self,
+        positions: &BTreeMap<String, u8>,
+    ) -> Result<Value, String> {
+        validate_batch_positions(positions)?;
+        self.send_json(
+            Method::POST,
+            self.endpoint_url(&["api", "control", "v1", "batches", "preview"])?,
+            Some(json!({"action": "set_position", "positions_closed_percent": positions})),
+            "Failed to preview position batch",
+        )
+        .await
+    }
+
+    pub async fn submit_position_batch(
+        &self,
+        positions: &BTreeMap<String, u8>,
+        expected_ready_targets: &[String],
+        idempotency_key: &str,
+    ) -> Result<Value, String> {
+        validate_batch_positions(positions)?;
+        validate_idempotency_key(idempotency_key)?;
+        let ready: HashSet<_> = expected_ready_targets.iter().collect();
+        if ready.is_empty()
+            || ready.len() != expected_ready_targets.len()
+            || ready.iter().any(|id| !positions.contains_key(*id))
+        {
+            return Err(
+                "Ready targets must be a non-empty, unique subset of the position targets.".into(),
+            );
+        }
+        let request = self
+            .client
+            .post(self.endpoint_url(&["api", "control", "v1", "batches"])?)
+            .header("Idempotency-Key", idempotency_key)
+            .json(&json!({
+                "action": "set_position",
+                "positions_closed_percent": positions,
+                "targets": positions.keys().collect::<Vec<_>>(),
+                "expected_ready_targets": expected_ready_targets,
+            }));
+        self.send_request(request, "Failed to submit position batch")
             .await
     }
 
@@ -603,6 +670,19 @@ pub fn validate_device_id(device_id: &str) -> Result<(), String> {
         || device_id.chars().any(char::is_control)
     {
         return Err("Invalid deviceId: must be a non-empty path-safe identifier.".into());
+    }
+    Ok(())
+}
+
+fn validate_batch_positions(positions: &BTreeMap<String, u8>) -> Result<(), String> {
+    if positions.is_empty() || positions.len() > 1000 {
+        return Err("Position batches require between 1 and 1000 targets.".into());
+    }
+    for (id, position) in positions {
+        validate_device_id(id)?;
+        if *position > 100 {
+            return Err("Closed-percent targets must be between 0 and 100.".into());
+        }
     }
     Ok(())
 }

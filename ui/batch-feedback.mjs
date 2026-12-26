@@ -1,3 +1,6 @@
+export function batchFeedbackForScope(batch, roomId) {
+    return batch && (batch.roomId || undefined) === (roomId || undefined) ? batch : null;
+}
 const batchFailureStatuses = new Set(['connection_failed', 'deferred', 'write_failed', 'outcome_unknown', 'expired', 'cancelled']);
 const batchSkipLabels = {
     not_seen: 'not seen recently',
@@ -13,7 +16,7 @@ function runningBatchFeedback(action, data) {
     const total = data.target_count || 0;
     const failedCount = data.failed_count || 0;
     const pending = data.pending_count || 0;
-    const movement = action === 'close' ? 'Close' : 'Open';
+    const movement = action === 'set_position' ? 'Position' : action === 'close' ? 'Close' : 'Open';
     const failed = failedCount ? `${failedCount} failed, ` : '';
     return {
         text: `${movement} commands acknowledged for ${acknowledged} of ${total} ready blinds; ${failed}${pending} pending. Movement may continue until position feedback confirms each blind's state.`,
@@ -21,7 +24,7 @@ function runningBatchFeedback(action, data) {
     };
 }
 function batchFeedbackMessage(action, status, data) {
-    const actionLabel = action === 'close' ? 'Close' : 'Open';
+    const actionLabel = action === 'set_position' ? 'Position' : action === 'close' ? 'Close' : 'Open';
     return terminalBatchFeedback(actionLabel, status, data) || progressBatchFeedback(action, actionLabel, status, data);
 }
 function terminalBatchFeedback(actionLabel, status, data) {
@@ -48,7 +51,7 @@ function progressBatchFeedback(action, actionLabel, status, data) {
     }
 }
 function batchErrorSuffix(data) {
-    return data.error ? `: ${data.error}` : '';
+    return data.error ? `: ${data.error.trim().replace(/[.!?]+$/, '')}` : '';
 }
 function skippedBatchMarkup(items, escapeHtml) {
     if (!items?.length)
@@ -66,20 +69,35 @@ function failedBatchMarkup(targets, escapeHtml) {
     const rows = failures.map(item => `<li>${escapeHtml(item.label)} · ${escapeHtml(item.status.replaceAll('_', ' '))}</li>`).join('');
     return `<div class="batch-failures"><span>Unsuccessful blinds</span><ul>${rows}</ul></div>`;
 }
+function batchFeedbackActions(batch, status, renderButton) {
+    if (status === 'outcome_unknown')
+        return renderButton({ label: batch.id ? 'Check batch status' : 'Retry original request', action: 'batch:check', variant: 'secondary' });
+    if (status === 'rejected' || status === 'failed')
+        return renderButton({ label: 'Dismiss result', action: 'dismiss-batch', variant: 'secondary' });
+    return '';
+}
+function batchFeedbackTimestamp(at, status, escapeHtml) {
+    if (!at || !Number.isFinite(Date.parse(at)) || !['rejected', 'failed', 'outcome_unknown'].includes(status || ''))
+        return '';
+    const date = new Date(at);
+    return `<time class="subtle" datetime="${date.toISOString()}">Requested ${escapeHtml(date.toLocaleString())}</time>`;
+}
+function batchErrorDetail(error, status, escapeHtml) {
+    if (!error || !['outcome_unknown', 'failed'].includes(status || ''))
+        return '';
+    return `<span class="subtle">${escapeHtml(error)}</span>`;
+}
 export function renderBatchFeedbackMarkup(batch, escapeHtml, renderButton) {
     if (!batch)
         return '';
-    const data = batch.data || batch;
+    const data = { ...batch, ...batch.data, error: batch.error || batch.data?.error };
     const action = batch.action || data.action;
     const status = batch.status || data.status;
     const content = batchFeedbackMessage(action, status, data);
     if (!content)
         return '';
-    const retry = status === 'outcome_unknown'
-        ? renderButton({ label: batch.id ? 'Check batch status' : 'Retry original request', action: 'batch:check', variant: 'secondary' })
-        : '';
-    const errorDetail = ['outcome_unknown', 'rejected', 'failed'].includes(status || '') && (batch.error || data.error)
-        ? `<span class="subtle">${escapeHtml(batch.error || data.error || '')}</span>`
-        : '';
-    return `<div class="batch-feedback${content.tone ? ` batch-feedback--${content.tone}` : ''}" role="status" aria-live="polite"><p>${escapeHtml(content.text)}</p>${errorDetail}${skippedBatchMarkup(data.skipped, escapeHtml)}${failedBatchMarkup(data.targets, escapeHtml)}${retry}</div>`;
+    const timestamp = batchFeedbackTimestamp(batch.submittedAt, status, escapeHtml);
+    const errorDetail = batchErrorDetail(batch.error || data.error, status, escapeHtml);
+    const actions = batchFeedbackActions(batch, status, renderButton);
+    return `<div class="batch-feedback${content.tone ? ` batch-feedback--${content.tone}` : ''}" role="status" aria-live="polite"><p>${escapeHtml(content.text)}</p>${timestamp}${errorDetail}${skippedBatchMarkup(data.skipped, escapeHtml)}${failedBatchMarkup(data.targets, escapeHtml)}${actions}</div>`;
 }

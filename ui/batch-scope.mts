@@ -8,6 +8,25 @@ interface BatchScopeExclusion {
 
 type BatchScopeAction=BatchAction|'stop';
 
+export interface PositionBatchScope {
+ ready:string[];
+ skipped:Array<{id:string;reason:string}>;
+}
+
+export function positionBatchScopeFromServer(
+ response:{targets:string[];ready_targets:string[];skipped:Array<{id:string;reason:string}>},
+ expectedIds:readonly string[],
+):PositionBatchScope {
+ const expected=[...expectedIds].sort();
+ if(!Array.isArray(response.targets)||!Array.isArray(response.ready_targets)||!Array.isArray(response.skipped)
+   ||JSON.stringify([...response.targets].sort())!==JSON.stringify(expected))throw new Error('The target list changed.');
+ const ready=[...response.ready_targets].sort();
+ const accounted=[...ready,...response.skipped.map(item=>item.id)].sort();
+ if(accounted.length!==expected.length||accounted.some((id,index)=>id!==expected[index])
+   ||new Set(accounted).size!==accounted.length)throw new Error('The availability response is incomplete.');
+ return {ready,skipped:response.skipped};
+}
+
 export interface BatchScopePreview<Action extends BatchScopeAction=BatchAction> {
  action:Action;
  roomId?:string;

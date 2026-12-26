@@ -206,7 +206,7 @@ export function renderNumberField({ id, name, label, value, min, max, step = 1, 
     return `<label class="field" for="${safeId}"><span>${escapeHtml(label)}</span><input id="${safeId}" name="${escapeHtml(name)}" type="number" inputmode="numeric" min="${min}" max="${max}" step="${step}"${valueAttribute}${safeDataAttribute}${describedBy}>${hintMarkup}</label>`;
 }
 function renderThemeControl({ themePreference = 'auto' } = {}) {
-    return `<label class="topbar-theme-control" for="theme-preference"><span class="visually-hidden">Theme</span>${renderThemeSelect(themePreference, 'theme-preference', true)}</label>`;
+    return `<label class="topbar-theme-control" for="theme-preference"><span class="visually-hidden topbar-theme-label">Theme</span>${renderThemeSelect(themePreference, 'theme-preference', true)}</label>`;
 }
 export function renderThemePreferenceControl(themePreference = 'auto', displayPreference, includeHeading = true) {
     const displayOptions = DISPLAY_MODE_OPTIONS.map(([value, label]) => `<option value="${value}"${value === displayPreference ? ' selected' : ''}>${label}</option>`).join('');
@@ -918,6 +918,14 @@ export function renderRoomBatchControls({ room, roomId, memberCount, openReadyCo
     const confirmation = action ? renderBatchScopeConfirmation(action, scopeKey, disabled || busy) : '';
     return `<div class="room-batch-controls" data-room-batch-id="${escapeHtml(roomId)}" data-batch-scope-heading tabindex="-1" role="group" aria-label="${escapeHtml(room)} controls"><p><span>Open: ${openReadyCount} ready</span> · <span>Close: ${closeReadyCount} ready</span> of ${memberCount} ${memberCount === 1 ? 'blind' : 'blinds'}</p>${actions}${confirmation}</div>`;
 }
+function renderAllBlindsAction(action, ready, disabled, panelMode) {
+    const verb = action === 'open' ? 'Open' : 'Close';
+    const label = `${verb} all`;
+    const accessibleLabel = `${verb} all blinds · ${ready} ready`;
+    const variant = panelMode ? (action === 'open' ? 'panel-target' : 'secondary panel-target') : (action === 'open' ? '' : 'secondary');
+    return renderButton({ label: panelMode ? label : `${label} · ${ready} ready`, accessibleLabel, action: `batch:${action}`,
+        icon: action, iconOnly: panelMode, title: panelMode ? accessibleLabel : '', variant, disabled });
+}
 export function renderBatchControls({ blindCount = 0, eligibleCount = 0, openReadyCount = eligibleCount, closeReadyCount = eligibleCount, disabled = false, busy = false, panelMode = false, mobileMode = false, batch = null, confirmingAction = null, preview = null } = {}) {
     if (blindCount < 1 && !batch)
         return '';
@@ -926,7 +934,7 @@ export function renderBatchControls({ blindCount = 0, eligibleCount = 0, openRea
     const description = `Open: ${openReadyCount} ready · Close: ${closeReadyCount} ready.`;
     const panelVariant = panelMode ? ' all-blinds-controls--panel' : mobileMode ? ' all-blinds-controls--mobile' : '';
     const confirmedAction = confirmingAction;
-    const actionButtons = confirmedAction ? '' : `${renderButton({ label: 'Open all', accessibleLabel: `Open all blinds · ${openReadyCount} ready`, action: 'batch:open', icon: 'open', iconOnly: panelMode, title: panelMode ? `Open all blinds · ${openReadyCount} ready` : '', variant: panelMode ? 'panel-target' : '', disabled: openUnavailable })}${renderButton({ label: 'Close all', accessibleLabel: `Close all blinds · ${closeReadyCount} ready`, action: 'batch:close', icon: 'close', iconOnly: panelMode, title: panelMode ? `Close all blinds · ${closeReadyCount} ready` : '', variant: panelMode ? 'secondary panel-target' : 'secondary', disabled: closeUnavailable })}`;
+    const actionButtons = confirmedAction ? '' : renderAllBlindsAction('open', openReadyCount, openUnavailable, panelMode) + renderAllBlindsAction('close', closeReadyCount, closeUnavailable, panelMode);
     const actionMarkup = confirmedAction || preview ? '' : `<div class="all-blinds-actions">${actionButtons}</div>`;
     const confirmedReadyCount = confirmedAction === 'open' ? openReadyCount : closeReadyCount;
     const confirmation = preview ? renderBatchScopeConfirmation(preview, 'global', disabled || busy) : confirmedAction ? renderConfirmationPanel({
@@ -950,7 +958,7 @@ export function renderBlindCard({ id, label, isSimulated = false, room, lastSeen
     const displayVariant = panelMode ? ' blind-display--panel' : '';
     const header = renderDeviceCardHeader({ id, label, availabilityLabel, availabilityTone, availabilityStatus, isSimulated, room, showRoom, lastSeen, panelMode });
     const status = renderBlindStatus({ positionPercent, movementStatus, panelMode, positionFreshness, positionObservedAt, now });
-    const positionReadout = movementStatus === 'opening' || movementStatus === 'closing' ? renderPositionReadout({ currentClosedPercent: positionPercent, targetClosedPercent: targetPositionPercent }) : '';
+    const positionReadout = !panelMode ? renderPositionReadout({ currentClosedPercent: positionPercent, targetClosedPercent: targetPositionPercent }) : '';
     const percentOpen = positionPercent === null || positionPercent === undefined ? null : 100 - positionPercent;
     const graphic = supportsPosition && !panelMode && !desktopOverview
         ? `<div class="blind-art-wrap"><div class="blind-art blind-art--interactive" data-position-graphic="${escapeHtml(id)}" role="slider" tabindex="${positionDisabled ? -1 : 0}" aria-disabled="${positionDisabled}"${positionDisabled && positionReasonId ? ` aria-describedby="${escapeHtml(positionReasonId)}"` : ''} aria-valuemin="0" aria-valuemax="100" aria-valuenow="${escapeHtml(percentOpen ?? 0)}" aria-valuetext="${escapeHtml(percentOpen === null ? 'Position unavailable' : `${percentOpen}% open`)}" aria-label="Blind position for ${escapeHtml(label)}, percent open" data-movement="${escapeHtml(movementStatus)}">${fill}</div>${showPositionCue ? '<span class="position-cue">Drag to set position</span>' : ''}</div>`

@@ -163,3 +163,29 @@ test('two-tab PWA update keeps Chromium drafts and shell assets coherent',async(
 test('two-tab PWA update keeps WebKit drafts and shell assets coherent',async()=>{
  await runUpdateCase(webkit,'WebKit');
 });
+
+test('installed shell shows only the connection screen after an offline relaunch',async()=>{
+ const {server,origin}=await startServer();
+ const browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH?{executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH}:{})});
+ try{
+  const context=await browser.newContext();
+  const page=await context.newPage();
+  await page.goto(origin);
+  await page.locator('[data-device-card]').first().waitFor();
+  await page.evaluate(async()=>{
+   await navigator.serviceWorker.ready;
+   if(!navigator.serviceWorker.controller)await new Promise<void>(resolve=>navigator.serviceWorker.addEventListener('controllerchange',()=>resolve(),{once:true}));
+  });
+  await context.setOffline(true);
+  await page.reload();
+  await page.getByRole('heading',{name:'Connect to Somaris'}).waitFor();
+  assert.equal(await page.getByRole('link',{name:'Settings',exact:true}).count(),0);
+  assert.equal(await page.locator('[data-device-card]:visible').count(),0);
+  await context.setOffline(false);
+  await page.locator('[data-device-card]').first().waitFor();
+  await context.close();
+ }finally{
+  await browser.close();
+  await new Promise<void>(resolve=>server.close(()=>resolve()));
+ }
+});

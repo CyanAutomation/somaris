@@ -1,6 +1,6 @@
 import { movementStatusFromPositions, renderBackButton, renderBlindStatus, renderInfoGrid, renderPageHeader, renderPasswordField, renderTextField, renderPortableConfigImport, renderButton, renderSectionNavigation, renderServiceHealthSummary, renderThemePreferenceControl, } from './components.mjs';
 import { escapeHtml } from './escape.mjs';
-import { renderFreshness } from './primitives.mjs';
+import { renderFreshness, renderPwaStatus } from './primitives.mjs';
 import { renderConfigSyncSection } from './config-sync-component.mjs';
 const sectionItems = [
     { view: 'device', label: 'This device' },
@@ -11,7 +11,7 @@ const sectionItems = [
     { view: 'maintenance', label: 'Maintenance' },
     { view: 'developer', label: 'Developer' },
 ];
-export function renderSettingsPage({ themePreference, displayPreference, demoMode, diagnostics, simulators, managedCount, serviceError, serverSettings, serverSettingsError, adminAuth, adminAuthError, setupChecks, portableConfigPreview = null, portableConfigPreviewReady = false, portableConfigFileName = null, portableConfigSourceUrl = '', portableConfigSourceMode = 'file', portableConfigError = null, portableConfigPreviewPending = false, portableConfigCanApply = false, portableConfigImporting = false, portableConfigState = 'idle', portableConfigResult = null, configSyncSnapshot = null, view = 'device', serviceDraft = null, serviceHasChanges = false, serviceFormInvalid = false, serviceSaveStatus = null, serviceSaving = false, advancedExpanded = false, lastCheckedAt = null, diagnosticsCheckedAt = null, diagnosticsCheckError = null, setupChecksCheckedAt = null, setupChecksError = null, }) {
+export function renderSettingsPage({ themePreference, displayPreference, pwaStatus = null, demoMode, diagnostics, simulators, managedCount, serviceError, serverSettings, serverSettingsError, adminAuth, adminAuthError, setupChecks, portableConfigPreview = null, portableConfigPreviewReady = false, portableConfigFileName = null, portableConfigSourceUrl = '', portableConfigSourceMode = 'file', portableConfigError = null, portableConfigPreviewPending = false, portableConfigCanApply = false, portableConfigImporting = false, portableConfigState = 'idle', portableConfigResult = null, configSyncSnapshot = null, view = 'device', serviceDraft = null, serviceHasChanges = false, serviceFormInvalid = false, serviceSaveStatus = null, serviceSaving = false, advancedExpanded = false, lastCheckedAt = null, diagnosticsCheckedAt = null, diagnosticsCheckError = null, setupChecksCheckedAt = null, setupChecksError = null, }) {
     const serviceStatusCheckedAt = diagnosticsCheckedAt ?? lastCheckedAt;
     const health = healthSummary({ demoMode, diagnostics, serviceError, setupChecks, diagnosticsCheckedAt: serviceStatusCheckedAt, setupChecksCheckedAt, setupChecksError });
     const sectionNavigation = renderSectionNavigation({
@@ -25,7 +25,7 @@ export function renderSettingsPage({ themePreference, displayPreference, demoMod
         })),
     });
     const views = {
-        device: { title: 'This device', description: 'Choose a theme and display layout for this screen.', content: renderThemePreferenceControl(themePreference, displayPreference, false) },
+        device: { title: 'This device', description: 'Choose a theme and display layout for this screen.', content: renderThemePreferenceControl(themePreference, displayPreference, false) + (pwaStatus ? renderPwaStatus(pwaStatus) : '') },
         service: { title: 'Service', description: 'Review effective settings. Deployment-managed values are read-only here.', content: renderServiceSettings({ settings: serverSettings, demoMode, adminAuth, serverSettingsError, draft: serviceDraft, hasChanges: serviceHasChanges, invalid: serviceFormInvalid, saveStatus: serviceSaveStatus, saving: serviceSaving, advancedExpanded }) },
         health: { title: 'System health', description: 'Review recent service responses and host setup checks. Passing checks do not prove that a blind control path is reachable.', content: renderSystemHealth({ demoMode, diagnostics, setupChecks, diagnosticsCheckedAt: serviceStatusCheckedAt, diagnosticsCheckError, setupChecksCheckedAt, setupChecksError, summary: health }) },
         backup: { title: 'Backup & restore', description: 'Export or preview portable settings and room names. Physical assignments are not included.', content: renderBackup({ demoMode, adminAuth, adminAuthError, portableConfigPreview, portableConfigPreviewReady, portableConfigFileName, portableConfigSourceUrl, portableConfigSourceMode, portableConfigError, portableConfigPreviewPending, portableConfigCanApply, portableConfigImporting, portableConfigState, portableConfigResult, configSyncSnapshot }) },

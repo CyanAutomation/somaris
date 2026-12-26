@@ -1,4 +1,39 @@
 import { escapeHtml } from './escape.mjs';
+export function connectionIsBlocked(serviceError, online) {
+    return !online || !!serviceError;
+}
+export function blindRefreshFeedback(label, availability) {
+    if (availability === 'ready')
+        return { message: `Status refreshed for ${label}.`, tone: 'success' };
+    const reason = availability === 'not_seen' ? 'still not seen' : availability === 'stale' ? 'still reporting stale discovery data' : 'still unavailable';
+    return { message: `${label} is ${reason}. Check the blind locally or try again.`, tone: 'warning' };
+}
+export function failureWasSuperseded(failedAt, acknowledgedAt) {
+    const failed = Date.parse(failedAt || '');
+    const acknowledged = Date.parse(acknowledgedAt || '');
+    return Number.isFinite(failed) && Number.isFinite(acknowledged) && acknowledged > failed;
+}
+export function renderBatchUndoReview(scope, rows, checking = false, notice = '') {
+    const ready = rows.filter(row => !row.reason).length;
+    const list = rows.map(row => `<li><strong>${escapeHtml(row.label)}</strong> · ${row.position}% closed${row.reason ? ` · Skipped: ${escapeHtml(row.reason.replaceAll('_', ' '))}` : ''}</li>`).join('');
+    const retry = notice && !rows.length && !checking ? '<button type="button" class="button secondary" data-action="batch-undo-recheck">Recheck targets</button>' : '';
+    return `<div class="review-dialog__body"><h1 id="batch-undo-heading" tabindex="-1">Restore previous targets</h1><p>Review the previous targets for ${escapeHtml(scope)}. Sending these commands may move the blinds.</p>${checking ? '<p role="status">Checking current availability…</p>' : `<ul>${list}</ul>`}${notice ? `<p class="message warn" role="status">${escapeHtml(notice)}</p>` : ''}<div class="review-dialog__actions"><button type="button" class="button secondary" data-action="batch-undo-cancel">Cancel</button>${retry}<button type="button" class="button" data-action="batch-undo-confirm"${checking || !ready ? ' disabled' : ''}>Restore ${ready} targets</button></div></div>`;
+}
+export function renderPwaStatus(status) {
+    const descriptions = {
+        insecure: 'This address is not a secure context. Use a trusted HTTPS address to enable installation.',
+        unsupported: 'This browser does not support service workers.',
+        registering: 'Checking installation support…',
+        ready: 'The application shell is registered. Controls require a live connection to Somaris.',
+        failed: 'The application shell could not be registered. Check the connection and try again.',
+    };
+    const install = status.standalone ? '<p>Somaris is running as an installed app.</p>' :
+        status.installAvailable ? '<button type="button" class="button" data-action="pwa-install">Install Somaris</button>' :
+            status.registration === 'ready' ? `<p>${status.ios ? 'In Safari, use Share, then Add to Home Screen.' : 'Use your browser’s install or Add to Home Screen option when available.'}</p>` : '';
+    const retry = status.registration === 'failed' || status.updateFailed ? '<button type="button" class="button secondary" data-action="pwa-retry">Retry installation setup</button>' : '';
+    const update = status.updateFailed ? '<p class="message warn" role="status">The latest app update could not be installed. The current shell remains available.</p>' : '';
+    return `<section class="settings-network-note pwa-status" aria-labelledby="pwa-heading"><h3 id="pwa-heading">App installation</h3><p role="status">${escapeHtml(descriptions[status.registration])}</p>${update}${install}${retry}</section>`;
+}
 export function renderEvidenceTimeline(items) {
     if (!items.length)
         return '<p class="subtle">No command history is available.</p>';

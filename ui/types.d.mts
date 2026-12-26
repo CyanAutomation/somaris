@@ -25,6 +25,7 @@ export type BatchStatus = 'submitting' | 'checking' | 'outcome_unknown' | 'queue
   | 'completed' | 'partial' | 'failed' | 'rejected';
 
 export type BatchAction = 'open' | 'close';
+export type BatchOperation = BatchAction | 'set_position';
 
 export interface Position {
   current_closed_percent?: number | null;
@@ -226,7 +227,7 @@ export interface BatchTarget {
 
 export interface BatchResponse {
   id: string;
-  action: BatchAction;
+  action: BatchOperation;
   status: Exclude<BatchStatus, 'submitting' | 'checking' | 'outcome_unknown'>;
   target_count?: number;
   acknowledged_count?: number;
@@ -241,12 +242,14 @@ export interface BatchResponse {
 
 export interface BatchState {
   id?: string | null;
-  action: BatchAction;
+  action: BatchOperation;
   status: BatchStatus;
   idempotencyKey?: string;
   targetIds?: string[];
   expectedReadyTargetIds?: string[];
   roomId?: string;
+  positionsClosedPercent?:Record<string,number>;
+  submittedAt?:string;
   data?: Partial<BatchResponse> | null;
   error?: string | null;
   errorCode?: string | null;

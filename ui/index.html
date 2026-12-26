@@ -12,6 +12,15 @@
   <link rel="stylesheet" href="/ui/panel.css">
 </head>
 <body>
+  <section id="connection-screen" class="connection-screen" hidden aria-labelledby="connection-heading">
+    <div class="connection-screen__content">
+      <p class="connection-screen__brand">somaris.</p>
+      <h1 id="connection-heading" tabindex="-1">Connect to Somaris</h1>
+      <p role="status" id="connection-message">The controller is unavailable. Reconnect to the network and try again.</p>
+      <p>Blind controls and settings are unavailable until Somaris reconnects. A command already sent may still be in progress. Check the blind locally if needed.</p>
+      <button type="button" class="button" id="connection-retry">Try again</button>
+    </div>
+  </section>
   <div class="app-shell">
     <a class="skip-link" href="#app" tabindex="0">Skip to main content</a>
     <header class="topbar">
@@ -23,6 +32,7 @@
       <div class="top-actions" id="top-actions"><span id="service-status" class="service-status"><span class="status-dot"></span> Connecting</span></div>
     </header>
     <div id="snackbar-root"></div>
+    <dialog id="batch-undo-dialog" class="review-dialog" aria-labelledby="batch-undo-heading"></dialog>
     <main id="app" class="loading-shell" tabindex="-1" aria-busy="true" aria-label="Loading your blinds"><div class="skeleton-grid" aria-hidden="true"><article class="skeleton-card"><span></span><i></i><i></i><b></b></article><article class="skeleton-card"><span></span><i></i><i></i><b></b></article><article class="skeleton-card"><span></span><i></i><i></i><b></b></article><article class="skeleton-card"><span></span><i></i><i></i><b></b></article></div></main>
     <footer>Made for a little more light. <span>Somaris</span></footer>
   </div>

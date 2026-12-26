@@ -555,3 +555,24 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .room-appearance-editor{gap:14px}
 .room-appearance-editor .field{max-width:260px}
 .room-appearance-editor .room-management-card__editor-actions{margin-top:0}
+/* Disabled controls retain readable labels and lose their action colour. */
+.button:disabled,.button[aria-disabled="true"]{opacity:1;cursor:not-allowed;background:var(--color-raised);border-color:var(--color-border);color:var(--color-muted);box-shadow:none}
+.review-dialog{width:min(92vw,480px);max-height:calc(100dvh - 32px);overflow:auto;padding:0;border:1px solid var(--color-border);border-radius:20px;background:var(--color-surface);color:var(--color-text)}
+.review-dialog::backdrop{background:rgba(0,0,0,.6)}
+dialog:modal{overscroll-behavior:contain}
+dialog::backdrop{overflow:hidden;overscroll-behavior:contain}
+.review-dialog__body{padding:clamp(18px,4vw,28px)}
+.review-dialog__body h1{margin:0 0 10px;font-size:clamp(1.375rem,1.1rem + 2vw,1.875rem);text-wrap:balance}
+.review-dialog__body p,.review-dialog__body li{line-height:1.5;overflow-wrap:anywhere}
+.review-dialog__body ul{padding-inline-start:22px}
+.review-dialog__actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:18px}
+.pwa-status .button{margin:6px 8px 0 0}
+html[data-display-mode="mobile"]{scroll-padding-bottom:calc(64px + env(safe-area-inset-bottom,0px))}
+html[data-display-mode="mobile"] .topbar-add .button-label{display:inline}
+html[data-display-mode="mobile"] .topbar-theme-label{position:static;width:auto;height:auto;clip:auto;clip-path:none;overflow:visible;white-space:normal;font-size:12px;font-weight:650}
+html[data-display-mode="mobile"] .topbar-theme-control{gap:5px}
+@media(max-height:500px) and (orientation:landscape){
+ html[data-display-mode="mobile"] .topbar{height:auto;min-height:48px;flex-wrap:nowrap;gap:8px;padding-block:3px}
+ html[data-display-mode="mobile"] .topbar-clock{display:none}
+ html[data-display-mode="mobile"] .top-actions{flex:1 1 auto;flex-wrap:nowrap;justify-content:flex-end}
+}

@@ -1,3 +1,15 @@
+export function positionBatchScopeFromServer(response, expectedIds) {
+    const expected = [...expectedIds].sort();
+    if (!Array.isArray(response.targets) || !Array.isArray(response.ready_targets) || !Array.isArray(response.skipped)
+        || JSON.stringify([...response.targets].sort()) !== JSON.stringify(expected))
+        throw new Error('The target list changed.');
+    const ready = [...response.ready_targets].sort();
+    const accounted = [...ready, ...response.skipped.map(item => item.id)].sort();
+    if (accounted.length !== expected.length || accounted.some((id, index) => id !== expected[index])
+        || new Set(accounted).size !== accounted.length)
+        throw new Error('The availability response is incomplete.');
+    return { ready, skipped: response.skipped };
+}
 export function batchScopeFromServer(scope, roomName) {
     if (!['open', 'close', 'stop'].includes(scope.action) || !Array.isArray(scope.targets) || !Array.isArray(scope.ready_targets)
         || !Array.isArray(scope.skipped) || !scope.labels)

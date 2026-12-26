@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     fs,
     io::{self, Read, Write},
     net::{IpAddr, Ipv4Addr, SocketAddr},
@@ -4182,6 +4182,8 @@ struct BatchCommandRequest {
     expected_ready_targets: Option<Vec<String>>,
     #[serde(default)]
     room_id: Option<RoomId>,
+    #[serde(default)]
+    positions_closed_percent: Option<BTreeMap<String, u8>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -4214,6 +4216,8 @@ struct Batch {
     expected_ready_targets: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     room_id: Option<RoomId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    positions_closed_percent: Option<BTreeMap<String, u8>>,
     status: String,
     accepted_at: DateTime<Utc>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -6851,6 +6855,7 @@ fn batch_action_supported(device: &ManagedDevice, action: Action) -> bool {
         Action::Open => device.capabilities.open,
         Action::Close => device.capabilities.close,
         Action::Stop => device.capabilities.stop,
+        Action::SetPosition => device.capabilities.set_position,
         _ => false,
     }
 }
@@ -7058,6 +7063,29 @@ struct BatchPreviewRequest {
     action: Action,
     #[serde(default)]
     room_id: Option<RoomId>,
+    #[serde(default)]
+    positions_closed_percent: Option<BTreeMap<String, u8>>,
+}
+
+fn validate_batch_positions(
+    action: Action,
+    room_id: Option<RoomId>,
+    positions: Option<&BTreeMap<String, u8>>,
+) -> Option<Response> {
+    let valid = match action {
+        Action::SetPosition => positions.is_some_and(|values| {
+            room_id.is_none()
+                && !values.is_empty()
+                && values.len() <= MAX_BATCH_TARGETS
+                && values.values().all(|position| *position <= 100)
+        }),
+        _ => positions.is_none(),
+    };
+    (!valid).then(|| error_response(
+        StatusCode::BAD_REQUEST,
+        "invalid_batch_positions",
+        "Set-position batches require 1 to 1000 explicit positions from 0 to 100 and no room_id. Other actions cannot include positions.",
+    ))
 }
 
 async fn preview_batch(
@@ -7068,12 +7096,22 @@ async fn preview_batch(
         Ok(value) => value,
         Err(response) => return *response,
     };
-    if !matches!(request.action, Action::Open | Action::Close | Action::Stop) {
+    if !matches!(
+        request.action,
+        Action::Open | Action::Close | Action::Stop | Action::SetPosition
+    ) {
         return error_response(
             StatusCode::UNPROCESSABLE_ENTITY,
             "batch_action_unsupported",
-            "Only open, close, and stop may target multiple devices.",
+            "Only open, close, stop, and set_position may target multiple devices.",
         );
+    }
+    if let Some(response) = validate_batch_positions(
+        request.action,
+        request.room_id,
+        request.positions_closed_percent.as_ref(),
+    ) {
+        return response;
     }
     state.refresh_integration_observations(None, false).await;
     let inner = state.inner.lock().await;
@@ -7095,8 +7133,25 @@ async fn preview_batch(
     let mut members = inner
         .enrollments
         .values()
-        .filter(|enrollment| request.room_id.is_none() || enrollment.room_id == request.room_id)
+        .filter(|enrollment| {
+            (request.room_id.is_none() || enrollment.room_id == request.room_id)
+                && request
+                    .positions_closed_percent
+                    .as_ref()
+                    .is_none_or(|positions| positions.contains_key(&enrollment.id))
+        })
         .collect::<Vec<_>>();
+    if request
+        .positions_closed_percent
+        .as_ref()
+        .is_some_and(|positions| positions.len() != members.len())
+    {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "enrollment_not_found",
+            "A requested batch target is not currently enrolled.",
+        );
+    }
     members.sort_by(|left, right| left.id.cmp(&right.id));
     for enrollment in members {
         let managed = managed_device_at(&inner, enrollment.clone(), now);
@@ -7126,12 +7181,22 @@ async fn queue_batch(
         Err(response) => return *response,
     };
     state.refresh_integration_observations(None, false).await;
-    if !matches!(request.action, Action::Open | Action::Close | Action::Stop) {
+    if !matches!(
+        request.action,
+        Action::Open | Action::Close | Action::Stop | Action::SetPosition
+    ) {
         return error_response(
             StatusCode::UNPROCESSABLE_ENTITY,
             "batch_action_unsupported",
-            "Only open, close, and stop may target multiple devices.",
+            "Only open, close, stop, and set_position may target multiple devices.",
         );
+    }
+    if let Some(response) = validate_batch_positions(
+        request.action,
+        request.room_id,
+        request.positions_closed_percent.as_ref(),
+    ) {
+        return response;
     }
     let requested_targets = match request.targets.as_ref() {
         Some(targets) if targets.is_empty() => {
@@ -7186,6 +7251,17 @@ async fn queue_batch(
         }
         None => None,
     };
+    if let Some(positions) = request.positions_closed_percent.as_ref()
+        && (requested_targets.as_ref().is_none_or(|targets| {
+            targets.len() != positions.len() || targets.iter().any(|id| !positions.contains_key(id))
+        }) || expected_ready_targets.is_none())
+    {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_batch_targets",
+            "Set-position batches require targets matching the position keys and expected_ready_targets from the preview.",
+        );
+    }
     if (request.room_id.is_some() || expected_ready_targets.is_some())
         && requested_targets.is_none()
     {
@@ -7223,6 +7299,7 @@ async fn queue_batch(
                 && existing.requested_targets == requested_targets
                 && existing.expected_ready_targets == expected_ready_targets
                 && existing.room_id == request.room_id
+                && existing.positions_closed_percent == request.positions_closed_percent
             {
                 return (StatusCode::ACCEPTED, Json(envelope(existing.clone(), None)))
                     .into_response();
@@ -7230,7 +7307,7 @@ async fn queue_batch(
             return error_response(
                 StatusCode::CONFLICT,
                 "idempotency_conflict",
-                "Idempotency-Key was already used with a different action or target selection.",
+                "Idempotency-Key was already used with a different action, target selection, or positions.",
             );
         }
         prune_journal(&mut inner, state.retained_command_limit);
@@ -7240,7 +7317,11 @@ async fn queue_batch(
                 .enrollments
                 .values()
                 .filter(|enrollment| {
-                    request.room_id.is_none() || enrollment.room_id == request.room_id
+                    (request.room_id.is_none() || enrollment.room_id == request.room_id)
+                        && request
+                            .positions_closed_percent
+                            .as_ref()
+                            .is_none_or(|positions| positions.contains_key(&enrollment.id))
                 })
                 .map(|enrollment| enrollment.id.clone())
                 .collect();
@@ -7256,7 +7337,11 @@ async fn queue_batch(
                 .enrollments
                 .values()
                 .filter(|enrollment| {
-                    request.room_id.is_none() || enrollment.room_id == request.room_id
+                    (request.room_id.is_none() || enrollment.room_id == request.room_id)
+                        && request
+                            .positions_closed_percent
+                            .as_ref()
+                            .is_none_or(|positions| positions.contains_key(&enrollment.id))
                 })
                 .filter(|enrollment| {
                     let managed = managed_device_at(&inner, (*enrollment).clone(), batch_now);
@@ -7361,11 +7446,15 @@ async fn queue_batch(
                     );
                 }
                 let child_key = format!("batch:{key}:{}", enrollment.id);
-                let command = make_command(
+                let mut command = make_command(
                     &enrollment.id,
                     request.action,
                     state.queue_config_snapshot().queue_wait_timeout_seconds,
                 );
+                command.target_closed_percent = request
+                    .positions_closed_percent
+                    .as_ref()
+                    .and_then(|positions| positions.get(&enrollment.id).copied());
                 let command_id = command.id.clone();
                 targets.push(BatchTarget {
                     managed_device_id: enrollment.id.clone(),
@@ -7401,6 +7490,7 @@ async fn queue_batch(
             requested_targets,
             expected_ready_targets,
             room_id: request.room_id,
+            positions_closed_percent: request.positions_closed_percent,
             status: "queued".into(),
             accepted_at: now,
             started_at: None,
