@@ -100,7 +100,7 @@ function renderRoomCard(room:RoomSummary,devices:RoomCreateDevice[],editingRoomN
 
 function renderRoomActions(encoded:string,editing:boolean):string {
   if(editing)return '';
-  return `${renderButton({label:'Rename room',action:`room-rename:${encoded}`,variant:'secondary'})}${renderButton({label:'Edit appearance',action:`room-appearance:${encoded}`,variant:'secondary'})}${renderButton({label:'Remove room',action:`room-remove:${encoded}`,variant:'danger',icon:'trash'})}`;
+  return `${renderButton({label:'Rename room',action:`room-rename:${encoded}`,variant:'secondary'})}${renderButton({label:'Edit appearance',action:`room-appearance:${encoded}`,variant:'secondary'})}${renderButton({label:'Remove room',action:`room-remove:${encoded}`,variant:'secondary room-remove-button',icon:'trash'})}`;
 }
 
 function renderRoomEditor(room:RoomSummary,encoded:string,editing:boolean,editingPresentation:boolean,confirming:boolean):string {

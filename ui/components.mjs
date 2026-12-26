@@ -591,17 +591,17 @@ export function renderRoomGroup({ room }) {
 }
 const roomColors = new Set(['slate', 'blue', 'green', 'amber', 'rose', 'violet']);
 const ROOM_ICON_OPTIONS = [
-    { value: 'home', label: 'Home' },
-    { value: 'rooms', label: 'Rooms' },
-    { value: 'activity', label: 'Activity' },
-    { value: 'service', label: 'Service' },
-    { value: 'display', label: 'Display' },
     { value: 'bedroom', label: 'Bedroom' },
     { value: 'living_room', label: 'Living room' },
     { value: 'kitchen', label: 'Kitchen' },
     { value: 'bathroom', label: 'Bathroom' },
     { value: 'office', label: 'Office' },
     { value: 'entryway', label: 'Entryway' },
+    { value: 'home', label: 'Home' },
+    { value: 'rooms', label: 'Rooms' },
+    { value: 'activity', label: 'Activity' },
+    { value: 'service', label: 'Service' },
+    { value: 'display', label: 'Display' },
 ];
 const roomIcons = new Set(ROOM_ICON_OPTIONS.map(option => option.value));
 export function renderRoomIconPicker({ name, selectedValue }) {
@@ -642,7 +642,7 @@ export function renderRoomManagementCard({ name, blindCount, actionsMarkup = '',
 export function renderRoomBlindList({ roomName, labels }) {
     const room = escapeHtml(roomName);
     if (!labels.length)
-        return `<div class="room-blind-list"><h3>Blinds in ${room}</h3><p class="subtle">No blinds assigned.</p></div>`;
+        return `<div class="room-blind-list"><h3>Blinds in ${room}</h3><p class="subtle">No blinds assigned. Open a blind’s Details page to assign it here.</p></div>`;
     return `<div class="room-blind-list"><h3>Blinds in ${room}</h3><ul data-room-blinds>${labels.map(label => `<li>${escapeHtml(label)}</li>`).join('')}</ul></div>`;
 }
 export function renderRoomCollection({ groupsMarkup, cardsMarkup = '' }) {
