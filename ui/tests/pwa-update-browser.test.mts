@@ -29,7 +29,7 @@ function mockData(path:string){
 }
 
 function workerForVersion(worker:string,version:number):string{
- if(version!==1)return worker.replace('somaris-shell-v21','somaris-shell-v'+(19+version));
+ if(version!==1)return worker.replace(/somaris-shell-v\d+/,`somaris-shell-v${19+version}`);
  // Model the currently deployed v19 worker for the first release.
  const manifest=worker.slice(worker.indexOf('const PRECACHE'),worker.indexOf('const STATIC_PATHS'));
  return `const CACHE_NAME = 'somaris-shell-v19';\n${manifest}

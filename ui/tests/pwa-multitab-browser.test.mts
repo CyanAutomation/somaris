@@ -25,7 +25,7 @@ async function releaseAssets(version:'v20'|'v21'):Promise<Map<string,Buffer>> {
   if(!['.html','.css','.mjs','.js','.svg','.png','.webmanifest'].includes(extension))continue;
   let body=await readFile(new URL(name,uiDirectory));
   if(name==='index.html')body=Buffer.from(body.toString().replace('<head>',`<head><script>globalThis.__shellRelease=${JSON.stringify(version)}</script>`));
-  if(name==='sw.js')body=Buffer.from(body.toString().replace('somaris-shell-v21',`somaris-shell-${version}`));
+  if(name==='sw.js')body=Buffer.from(body.toString().replace(/somaris-shell-v\d+/,`somaris-shell-${version}`));
   if(extension==='.mjs')body=Buffer.from(`${body.toString()}\n;globalThis.__somarisAssetVersions??={};globalThis.__somarisAssetVersions[${JSON.stringify(`/ui/${name}`)}]=${JSON.stringify(version)};\n`);
   assets.set(name,body);
  }

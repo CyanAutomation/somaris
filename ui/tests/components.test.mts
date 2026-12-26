@@ -1223,7 +1223,6 @@ test('demo health ignores host-only setup failures while real service failures r
  assert.equal(Boolean(demo.querySelector('.health-problem-count')),false);
  assert.equal(Boolean(demo.querySelector('.setup-checks article')),false);
  assert.match(demo.querySelector('.settings-setup-checks')?.textContent||'',/not used in this demo/i);
- console.error('health-test:demo-asserted');
 
  const live=parseMarkup(renderSettingsPage({
   themePreference:'auto',displayPreference:'auto',demoMode:false,
