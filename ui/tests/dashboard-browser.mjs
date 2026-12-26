@@ -1,5 +1,6 @@
 import {readFile} from 'node:fs/promises';
 import {devices} from 'playwright';
+import {buildBatchScopePreview} from '../batch-scope.mjs';
 
 const origin='http://somaris.test';
 const now=new Date().toISOString();
@@ -30,6 +31,12 @@ const fixtures=new Map([
 ]);
 const contentTypes={html:'text/html',css:'text/css',mjs:'text/javascript'};
 
+export function batchPreviewForDevices(action,devices,roomId){
+  const scope=buildBatchScopePreview({action,devices:roomId?devices.filter(device=>device.enrollment.room_id===roomId):devices,roomId});
+  return {action,room_id:roomId||null,targets:scope.targetIds,ready_targets:scope.expectedReadyIds,
+    skipped:scope.excluded,labels:Object.fromEntries(devices.map(device=>[device.enrollment.id,device.enrollment.label||'Blind']))};
+}
+
 /** @param {import('playwright').Browser} browser @param {string} device @param {number} width @param {number} height @param {(route:import('playwright').Route)=>Promise<boolean>} [apiHandler] */
 export async function openDashboard(browser,device,width,height,apiHandler){
   const {defaultBrowserType:_browserType,...preset}=devices[device];
@@ -42,6 +49,10 @@ export async function openDashboard(browser,device,width,height,apiHandler){
       if(url.origin!==origin)return route.abort();
       if(apiHandler&&await apiHandler(route))return;
       const key=`${request.method()} ${url.pathname}`;
+      if(key==='POST /api/control/v1/batches/preview'){
+        const body=request.postDataJSON();
+        return route.fulfill({json:{data:batchPreviewForDevices(body.action,blinds,body.room_id)}});
+      }
       if(fixtures.has(key))return route.fulfill({json:{data:fixtures.get(key)}});
       if(request.method()!=='GET')return route.abort();
       const pathname=url.pathname==='/'?'index.html':/^\/ui\/([a-z0-9.-]+)$/.exec(url.pathname)?.[1];

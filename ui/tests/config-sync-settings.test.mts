@@ -37,35 +37,35 @@ test('raw sync source accepts only a public raw GitHub file URL',()=>{
  ])assert.throws(()=>normalizeRawSyncSource(value));
 });
 
-test('preview binds enable to the server digests and exact selected scope',async()=>{
+test('preview binds enable to the server digests for the complete configuration',async()=>{
  const session=new ConfigSyncManagementSession();
  const requests:unknown[]=[];
  const api=transport({
   preview:async request=>{requests.push(request);return {data:preview};},
   updatePolicy:async(request,etag)=>{requests.push({request,etag});return {data:{...status,enabled:true,status:'checking',management_revision:1},etag:'"config-sync-1"'};},
  });
- session.setDraft(preview.source_url,{settings:['log_level'],room_configuration:false});
+ session.setDraft(preview.source_url);
  await session.refreshStatus(api);
  assert.equal(await session.preview(api),'ready');
  assert.equal(session.snapshot.canEnable,true);
  assert.equal(await session.enable(api),true);
- assert.deepEqual(requests[0],{source_url:preview.source_url,scope:{settings:['log_level'],room_configuration:false}});
+ assert.deepEqual(requests[0],{source_url:preview.source_url});
  assert.deepEqual(requests[1],{
-  request:{enabled:true,source_url:preview.source_url,scope:preview.scope,source_sha256:preview.source_sha256,service_sha256:preview.service_sha256,settings_revision:preview.settings_revision,configuration_sha256:preview.configuration_sha256},
+  request:{enabled:true,source_url:preview.source_url,source_sha256:preview.source_sha256,service_sha256:preview.service_sha256,settings_revision:preview.settings_revision,configuration_sha256:preview.configuration_sha256},
   etag:'"config-sync-0"',
  });
 });
 
-test('scope edits invalidate preview and a stale enable keeps the draft for review',async()=>{
+test('source edits invalidate preview and a stale enable keeps the draft for review',async()=>{
  const session=new ConfigSyncManagementSession();
- session.setDraft(preview.source_url,{settings:['log_level'],room_configuration:false});
+ session.setDraft(preview.source_url);
  await session.refreshStatus(transport());
  assert.equal(await session.preview(transport()),'ready');
- session.setDraft(preview.source_url,{settings:['history_retention'],room_configuration:false});
+ session.setDraft('https://raw.githubusercontent.com/example/other/main/somaris.json');
  assert.equal(session.snapshot.preview,null);
  assert.equal(session.snapshot.canEnable,false);
 
- session.setDraft(preview.source_url,{settings:['log_level'],room_configuration:false});
+ session.setDraft(preview.source_url);
  await session.preview(transport());
  const result=await session.enable(transport({updatePolicy:async()=>{const error=new Error('stale') as Error&{status?:number};error.status=412;throw error;}}));
  assert.equal(result,false);
@@ -74,13 +74,12 @@ test('scope edits invalidate preview and a stale enable keeps the draft for revi
  assert.match(session.snapshot.error||'',/preview again/i);
 });
 
-test('status polling keeps an edited source and write scope while refreshing server status',async()=>{
+test('status polling keeps an edited source while refreshing server status',async()=>{
  const session=new ConfigSyncManagementSession();
  await session.refreshStatus(transport({readStatus:async()=>({data:{...status,source_url:preview.source_url,scope:preview.scope},etag:'"config-sync-0"'})}));
- session.setDraft('https://raw.githubusercontent.com/example/other/main/somaris.json',{settings:['history_retention'],room_configuration:true});
+ session.setDraft('https://raw.githubusercontent.com/example/other/main/somaris.json');
  await session.refreshStatus(transport({readStatus:async()=>({data:{...status,enabled:true,status:'checking',management_revision:1,source_url:preview.source_url,scope:preview.scope},etag:'"config-sync-1"'})}));
  assert.equal(session.snapshot.sourceUrl,'https://raw.githubusercontent.com/example/other/main/somaris.json');
- assert.deepEqual(session.snapshot.scope,{settings:['history_retention'],room_configuration:true});
  assert.equal(session.snapshot.status?.enabled,true);
  assert.equal(session.snapshot.preview,null);
 });
@@ -88,7 +87,7 @@ test('status polling keeps an edited source and write scope while refreshing ser
 test('preview fails closed when status reconciliation is superseded by a failed refresh',async()=>{
  const session=new ConfigSyncManagementSession();
  await session.refreshStatus(transport());
- session.setDraft(preview.source_url,{settings:['log_level'],room_configuration:false});
+ session.setDraft(preview.source_url);
  let markRefreshStarted!:()=>void;
  let rejectStatusRead!:(error:Error)=>void;
  const refreshStarted=new Promise<void>(resolve=>{markRefreshStarted=resolve;});

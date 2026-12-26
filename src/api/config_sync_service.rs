@@ -327,7 +327,8 @@ impl ConfigSyncRuntime {
 #[serde(deny_unknown_fields)]
 pub(super) struct ConfigSyncPreviewRequest {
     source_url: String,
-    scope: SyncWriteScope,
+    #[serde(default)]
+    scope: Option<SyncWriteScope>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -474,8 +475,12 @@ pub(super) async fn preview(
     if !state.config_sync.has_persistent_storage() {
         return config_sync_storage_unavailable();
     }
-    if let Err(error) = request.scope.validate() {
-        return config_sync_error_response(error);
+    if request
+        .scope
+        .as_ref()
+        .is_some_and(|scope| !scope.is_all_portable())
+    {
+        return config_sync_error_response(ConfigSyncError::InvalidScope);
     }
     let source = match RawConfigSource::parse(&request.source_url) {
         Ok(source) => source,
@@ -497,7 +502,7 @@ pub(super) async fn preview(
         &sync_state,
         &fetched,
         source.as_str(),
-        request.scope,
+        SyncWriteScope::all_portable(),
     )
     .await
     {
@@ -549,11 +554,12 @@ pub(super) async fn update_policy(
         if !source_url.is_empty() && RawConfigSource::parse(&source_url).is_err() {
             return config_sync_error_response(ConfigSyncError::InvalidSource);
         }
-        let scope = request
+        if request
             .scope
-            .unwrap_or_else(|| current.policy.scope.clone());
-        if let Err(error) = scope.validate() {
-            return config_sync_error_response(error);
+            .as_ref()
+            .is_some_and(|scope| scope.validate().is_err())
+        {
+            return config_sync_error_response(ConfigSyncError::InvalidScope);
         }
         let Some(next_revision) = current.management_revision.checked_add(1) else {
             return config_sync_storage_unavailable();
@@ -563,7 +569,6 @@ pub(super) async fn update_policy(
         candidate.management_revision = next_revision;
         candidate.policy.enabled = false;
         candidate.policy.source_url = (!source_url.is_empty()).then_some(source_url);
-        candidate.policy.scope = scope;
         candidate.policy.approval = None;
         candidate.pending_intent = None;
         candidate.status = ConfigSyncStatus::Paused;
@@ -585,14 +590,12 @@ pub(super) async fn update_policy(
 
     let (
         Some(source_url),
-        Some(scope),
         Some(source_sha256),
         Some(service_sha256),
         Some(settings_revision),
         Some(configuration_sha256),
     ) = (
         request.source_url,
-        request.scope,
         request.source_sha256,
         request.service_sha256,
         request.settings_revision,
@@ -602,12 +605,17 @@ pub(super) async fn update_policy(
         return error_response(
             StatusCode::BAD_REQUEST,
             "config_sync_preview_required",
-            "Enable requires the exact source digest, write scope, and settings revision from a current server preview.",
+            "Enable requires the source digests and settings revision from a current server preview.",
         );
     };
-    if let Err(error) = scope.validate() {
-        return config_sync_error_response(error);
+    if request
+        .scope
+        .as_ref()
+        .is_some_and(|scope| !scope.is_all_portable())
+    {
+        return config_sync_error_response(ConfigSyncError::InvalidScope);
     }
+    let scope = SyncWriteScope::all_portable();
     let source = match RawConfigSource::parse(&source_url) {
         Ok(value) => value,
         Err(error) => return config_sync_error_response(error),
@@ -839,7 +847,21 @@ async fn compute_preview(
     let incoming_projection =
         preserve_omitted_projection_values(&baseline, &current_projection, &incoming)
             .map_err(|error| Box::new(config_sync_error_response(error)))?;
-    let merge = analyze_managed_projection(&baseline, &current_projection, &incoming_projection);
+    let mut merge =
+        analyze_managed_projection(&baseline, &current_projection, &incoming_projection);
+    // A locally edited value explicitly supplied by Git blocks the whole apply,
+    // even if that value itself did not change upstream. Omitted values remain
+    // local and do not block other portable changes.
+    let (controlled_drift, local_changes): (Vec<_>, Vec<_>) =
+        merge.local_changes.into_iter().partition(|path| {
+            path.split('.')
+                .try_fold(&incoming, |value, key| value.get(key))
+                .is_some()
+        });
+    merge.local_changes = local_changes;
+    merge.conflicts.extend(controlled_drift);
+    merge.conflicts.sort();
+    merge.conflicts.dedup();
     let candidate_config = managed_projection_as_config(&merge.merged)
         .map_err(|error| Box::new(config_sync_error_response(error)))?;
     let import_preview = match PortableImportService::new(state)
@@ -970,7 +992,7 @@ fn config_sync_error_response(error: ConfigSyncError) -> Response {
         ConfigSyncError::InvalidScope => error_response(
             StatusCode::BAD_REQUEST,
             "config_sync_scope_invalid",
-            "The configuration sync write scope contains unsupported settings.",
+            "Configuration sync applies the complete portable configuration. Preview and approve it again.",
         ),
         ConfigSyncError::InvalidState => error_response(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -1050,7 +1072,10 @@ async fn run_worker(state: AppState) {
     }
     let mut wake = state.config_sync.inner.wake.subscribe();
     let mut cancelled = state.background_cancel.subscribe();
-    if *cancelled.borrow_and_update() || !reconcile_pending_intent(&state).await {
+    if *cancelled.borrow_and_update()
+        || !reconcile_pending_intent(&state).await
+        || !pause_partial_scope_policy(&state).await
+    {
         return;
     }
 
@@ -1133,6 +1158,38 @@ async fn run_worker(state: AppState) {
             .send_replace(state.config_sync.management_revision());
         if !continue_worker {
             return;
+        }
+    }
+}
+
+// A previous approval for a subset must never authorize writes to the rest.
+// Reconcile any durable apply intent first, using its original scope.
+async fn pause_partial_scope_policy(state: &AppState) -> bool {
+    loop {
+        let Ok(mut sync_state) = state.config_sync.snapshot().await else {
+            return false;
+        };
+        if !sync_state.policy.enabled || sync_state.policy.scope.is_all_portable() {
+            return true;
+        }
+        let revision = sync_state.management_revision;
+        let Some(next_revision) = revision.checked_add(1) else {
+            return false;
+        };
+        sync_state.management_revision = next_revision;
+        sync_state.policy.enabled = false;
+        sync_state.policy.approval = None;
+        sync_state.status = ConfigSyncStatus::Paused;
+        sync_state.next_check_at = None;
+        sync_state.last_error_code = Some("scope_review_required".to_owned());
+        match state
+            .config_sync
+            .save_candidate(sync_state, Some(revision))
+            .await
+        {
+            Ok(_) => return true,
+            Err(ConfigSyncRuntimeError::Stale) => continue,
+            Err(_) => return false,
         }
     }
 }
@@ -1723,8 +1780,7 @@ mod tests {
 
     fn preview_body() -> String {
         json!({
-            "source_url":"https://raw.githubusercontent.com/example/somaris-config/main/config.json",
-            "scope":{"settings":["log_level"],"room_configuration":false}
+            "source_url":"https://raw.githubusercontent.com/example/somaris-config/main/config.json"
         })
         .to_string()
     }
@@ -1798,8 +1854,7 @@ mod tests {
         let source_url =
             "https://raw.githubusercontent.com/example/somaris-config/commit/config.json";
         let body = json!({
-            "source_url": source_url,
-            "scope": {"settings": ["log_level"], "room_configuration": false}
+            "source_url": source_url
         })
         .to_string();
 
@@ -1862,7 +1917,6 @@ mod tests {
         let enable = json!({
             "enabled":true,
             "source_url":"https://raw.githubusercontent.com/example/somaris-config/main/config.json",
-            "scope":{"settings":["log_level"],"room_configuration":false},
             "source_sha256":preview["data"]["source_sha256"],
             "service_sha256":preview["data"]["service_sha256"],
             "settings_revision":preview["data"]["settings_revision"],
@@ -1894,10 +1948,7 @@ mod tests {
         let config = PortableConfig::parse_bytes(&response.body).unwrap();
         let source_sha256 = hex::encode(Sha256::digest(&response.body));
         let service_sha256 = service_digest(&config).unwrap();
-        let scope = SyncWriteScope {
-            settings: std::collections::BTreeSet::from(["log_level".to_owned()]),
-            room_configuration: false,
-        };
+        let scope = SyncWriteScope::all_portable();
         let snapshot = configuration_snapshot(&state).await.unwrap();
         let baseline = managed_projection(&snapshot.portable, &scope).unwrap();
         let transport = Arc::new(FixtureTransport::new(response));
@@ -1963,10 +2014,7 @@ mod tests {
             .unwrap();
         let response = fixture("info");
         let config = PortableConfig::parse_bytes(&response.body).unwrap();
-        let scope = SyncWriteScope {
-            settings: std::collections::BTreeSet::from(["log_level".to_owned()]),
-            room_configuration: false,
-        };
+        let scope = SyncWriteScope::all_portable();
         let snapshot = configuration_snapshot(&state).await.unwrap();
         let source_sha256 = hex::encode(Sha256::digest(&response.body));
         let service_sha256 = service_digest(&config).unwrap();
@@ -2022,6 +2070,7 @@ mod tests {
         let data_path = directory.path().join("state.json");
         let document = crate::settings::SettingsDocument {
             log_level: Some("error".to_owned()),
+            history_api_enabled: Some(true),
             ..crate::settings::SettingsDocument::default()
         };
         std::fs::write(
@@ -2032,18 +2081,20 @@ mod tests {
         let state = AppState::from_data_path_with_environment(data_path, HashMap::new())
             .await
             .unwrap();
-        let response = fixture("info");
+        let mut response = fixture("info");
+        let mut source: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+        source["settings"]["history_api_enabled"] = json!(false);
+        response.body = serde_json::to_vec(&source).unwrap();
         let config = PortableConfig::parse_bytes(&response.body).unwrap();
-        let scope = SyncWriteScope {
-            settings: std::collections::BTreeSet::from(["log_level".to_owned()]),
-            room_configuration: false,
-        };
+        let scope = SyncWriteScope::all_portable();
         let transport = Arc::new(FixtureTransport::new(response.clone()));
         state.config_sync.set_transport(transport.clone());
         let candidate = ConfigSyncState {
             management_revision: 1,
             status: ConfigSyncStatus::Checking,
-            baseline: Some(json!({"settings":{"log_level":"info"},"rooms":{}})),
+            baseline: Some(
+                json!({"settings":{"log_level":"info","history_api_enabled":true},"rooms":{}}),
+            ),
             policy: crate::config_sync::ConfigSyncPolicy {
                 enabled: true,
                 source_url: Some(
@@ -2080,13 +2131,17 @@ mod tests {
         .expect("unchanged upstream must not hide a manual managed-field edit");
 
         let sync_state = state.config_sync.snapshot().await.unwrap();
-        assert_eq!(sync_state.last_error_code.as_deref(), Some("local_drift"));
+        assert_eq!(
+            sync_state.last_error_code.as_deref(),
+            Some("local_conflict")
+        );
         assert_eq!(transport.calls(), 1);
         let snapshot = configuration_snapshot(&state).await.unwrap();
         assert_eq!(
             snapshot.portable.settings.log_level.as_deref(),
             Some("error")
         );
+        assert_eq!(snapshot.portable.settings.history_api_enabled, Some(true));
     }
 
     async fn state_with_pending_intent(
@@ -2151,7 +2206,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn restart_reconciles_a_committed_intent_without_fetching_again() {
+    async fn restart_reconciles_a_committed_legacy_intent_before_pausing() {
         let (_directory, state) = state_with_pending_intent("warn", "info", "warn").await;
         let transport = Arc::new(FixtureTransport::new(fixture("warn")));
         state.config_sync.set_transport(transport.clone());
@@ -2160,8 +2215,9 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(1), async {
             loop {
                 let sync_state = state.config_sync.snapshot().await.unwrap();
-                if sync_state.status == ConfigSyncStatus::Applied
+                if sync_state.status == ConfigSyncStatus::Paused
                     && sync_state.pending_intent.is_none()
+                    && sync_state.last_error_code.as_deref() == Some("scope_review_required")
                 {
                     break;
                 }
@@ -2169,7 +2225,7 @@ mod tests {
             }
         })
         .await
-        .expect("the startup worker should reconcile the durable target");
+        .expect("the startup worker should reconcile and pause the legacy policy");
         assert_eq!(transport.calls(), 0);
     }
 
@@ -2219,10 +2275,7 @@ mod tests {
             .unwrap();
         let response = fixture("warn");
         let config = PortableConfig::parse_bytes(&response.body).unwrap();
-        let scope = SyncWriteScope {
-            settings: std::collections::BTreeSet::from(["log_level".to_owned()]),
-            room_configuration: false,
-        };
+        let scope = SyncWriteScope::all_portable();
         let snapshot = configuration_snapshot(&state).await.unwrap();
         let baseline = managed_projection(&snapshot.portable, &scope).unwrap();
         let transport = Arc::new(BlockingFixtureTransport::new(response.clone()));

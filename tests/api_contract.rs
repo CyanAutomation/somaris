@@ -1631,7 +1631,7 @@ async fn documented_routes_are_registered_and_openapi_paths_are_complete() {
         ("/api/control/v1/drivers", &["get", "options"]),
         (
             "/api/control/v1/devices/{id}",
-            &["patch", "delete", "options"],
+            &["get", "patch", "delete", "options"],
         ),
         ("/api/control/v1/rooms", &["get", "post", "options"]),
         ("/api/control/v1/config/export", &["get", "options"]),
@@ -1655,10 +1655,11 @@ async fn documented_routes_are_registered_and_openapi_paths_are_complete() {
         ),
         (
             "/api/control/v1/devices/{id}/commands",
-            &["post", "options"],
+            &["get", "post", "options"],
         ),
         ("/api/control/v1/devices/{id}/toggle", &["post", "options"]),
         ("/api/control/v1/batches", &["post", "options"]),
+        ("/api/control/v1/batches/preview", &["post", "options"]),
         ("/api/control/v1/batches/{id}", &["get", "options"]),
         ("/api/control/v1/audit-log", &["get", "options"]),
         ("/api/control/v1/queue", &["get", "options"]),

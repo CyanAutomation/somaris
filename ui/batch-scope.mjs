@@ -1,4 +1,19 @@
+export function batchScopeFromServer(scope, roomName) {
+    if (!['open', 'close'].includes(scope.action) || !Array.isArray(scope.targets) || !Array.isArray(scope.ready_targets)
+        || !Array.isArray(scope.skipped) || !scope.labels)
+        throw new Error('Invalid batch preview.');
+    const targetIds = [...scope.targets].sort();
+    const expectedReadyIds = [...scope.ready_targets].sort();
+    const accounted = [...expectedReadyIds, ...scope.skipped.map(item => item.id)].sort();
+    if (new Set(targetIds).size !== targetIds.length || accounted.length !== targetIds.length
+        || accounted.some((id, index) => id !== targetIds[index]) || new Set(accounted).size !== accounted.length)
+        throw new Error('Invalid batch preview membership.');
+    return { action: scope.action, roomId: scope.room_id || undefined, roomName, targetIds, expectedReadyIds,
+        readyTargets: expectedReadyIds.map(id => ({ id, label: scope.labels[id] || id })), excluded: [...scope.skipped].sort((a, b) => a.id.localeCompare(b.id)) };
+}
 function exclusionReason(device, action, now) {
+    if (device.batch_eligibility && action in device.batch_eligibility)
+        return device.batch_eligibility[action] || '';
     const restrictions = [
         availabilityRestriction(device),
         actionRestriction(device, action),

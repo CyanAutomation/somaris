@@ -328,9 +328,11 @@ function isPercent(value: number | null | undefined): value is number {
 }
 
 function renderBlindFreshness(stale:boolean,positionObservedAt:string|null,now:number):string {
-  if(!stale)return '';
+  if(!stale&&!positionObservedAt)return '';
   const age=positionObservedAt?`Reported ${renderRelativeTime(positionObservedAt,now)}`:'Observation time unavailable';
-  return `<span class="blind-state__freshness">${age}</span>`;
+  return positionObservedAt&&Number.isFinite(Date.parse(positionObservedAt))
+   ?`<time class="blind-state__freshness" datetime="${escapeHtml(positionObservedAt)}" title="${escapeHtml(new Date(positionObservedAt).toLocaleString())}">${age}</time>`
+   :`<span class="blind-state__freshness">${age}</span>`;
 }
 
 export function renderBlindStatus({positionPercent, movementStatus, compact = false, panelMode = false,positionFreshness,positionObservedAt=null,now=Date.now()}: BlindStatusOptions): string {
@@ -1054,7 +1056,7 @@ export function renderPositionPreset({deviceId, blindLabel, position, selectedPo
     describedBy:disabled?disabledReasonId:undefined,
   });
   return markup
-    .replace('<button ',`<button aria-pressed="${position===selectedPosition}" `)
+    .replace('<button ',`<button data-selected="${position===selectedPosition}" `)
     .replace(' data-action=',` data-position-preset="${escapeHtml(encodedId)}:${position}" data-action=`);
 }
 
@@ -1071,7 +1073,7 @@ function renderPositionControl({deviceId, blindLabel, positionClosedPercent, dis
     .map(position=>renderPositionPreset({deviceId,blindLabel,position,selectedPosition:positionOpenPercent,disabled,disabledReasonId}))
     .join('');
   const describedBy=disabled&&disabledReasonId?` aria-describedby="${escapeHtml(disabledReasonId)}"`:'';
-  return `<div class="position-control" role="group" aria-label="Set position for ${escapeHtml(blindLabel)}"><div class="position-control__label"><label for="position-${id}">Set position</label><span><output data-position-output="${id}">${positionOpenPercent}%</output> open</span></div><div class="position-range"><span class="position-end position-end--closed">Closed · 0%</span><input id="position-${id}" type="range" min="0" max="100" step="1" value="${positionOpenPercent}" data-position-input="${id}" aria-label="Target position for ${escapeHtml(blindLabel)} in percent open"${describedBy}${disabled ? ' disabled' : ''}><span class="position-end position-end--open">Open · 100%</span></div><div class="position-presets" role="group" aria-label="Position presets for ${escapeHtml(blindLabel)}">${presets}</div></div>`;
+  return `<div class="position-control" role="group" aria-label="Set position for ${escapeHtml(blindLabel)}"><div class="position-control__label"><label for="position-${id}">Set position</label><span><output data-position-output="${id}">${positionOpenPercent}%</output> open</span></div><div class="position-range"><span class="position-end position-end--closed">Closed · 0%</span><input id="position-${id}" type="range" min="0" max="100" step="1" value="${positionOpenPercent}" data-position-input="${id}" aria-label="Target position for ${escapeHtml(blindLabel)} in percent open"${describedBy}${disabled ? ' disabled' : ''}><span class="position-end position-end--open">Open · 100%</span></div><div class="position-presets" role="group" aria-label="Position presets for ${escapeHtml(blindLabel)}">${presets}</div><p class="subtle position-preset-hint">Choose a preset to move immediately.</p></div>`;
 }
 
 export function renderTopbarActions({
@@ -1093,7 +1095,7 @@ export function renderTopbarActions({
   const inSettings=route.startsWith('settings/')||route==='service';
   const themeControl=inSettings?'':renderThemeControl({themePreference});
   const refreshButton = inSettings?'':renderButton({label:'Refresh',accessibleLabel:'Refresh',action:'refresh',icon:'refresh',variant:'topbar-action topbar-icon-button topbar-action--compact-label'});
-  const settingsButton = panelMode&&!inSettings ? renderIconAnchor({label:'Settings',href:'#settings/device',icon:'settings',variant:'topbar-action topbar-icon-button'}) : '';
+  const settingsButton = '';
   const demoReset = (panelMode || mobileMode) && demoMode ? renderIconButton({label:'Reset demo',action:'demo-reset',icon:'reset',variant:'topbar-action topbar-icon-button'}) : '';
   const demoBadge=demoMode?renderBadge({label:'Demo',tone:'warn'}):'';
   const addAction=demoMode||inSettings?'':renderAddBlindButton();
@@ -1166,6 +1168,10 @@ export function renderMobileTabs(route = 'home'): string {
 
 export function renderDesktopTabs(route = 'home'): string {
   return renderPrimaryNavigation(route,'desktop');
+}
+
+export function renderPanelNavigation(route='home'):string {
+ return `<details class="panel-navigation" data-preserve-open="panel-navigation"><summary>Navigation</summary>${renderDesktopTabs(route)}</details>`;
 }
 
 function renderPrimaryNavigation(route:string,mode:'desktop'|'mobile'):string {
@@ -1283,16 +1289,17 @@ const batchExclusionLabels:Record<string,string>={not_seen:'not seen recently',s
 export function renderBatchScopeConfirmation(preview:BatchScopePreview,scopeKey:string,disabled=false):string {
  const actionLabel=preview.action==='open'?'Open':'Close';
  const scopeName=preview.roomName||'all blinds';
+ if(preview.checking)return `<section class="confirmation-panel panel batch-preview" role="group" aria-label="${actionLabel} ${escapeHtml(scopeName)}?"><div class="confirmation-copy"><h2 tabindex="-1" data-batch-heading>${actionLabel} ${escapeHtml(scopeName)}?</h2><p role="status">Checking current blind availability…</p></div><div class="confirmation-actions">${renderButton({label:'Cancel',action:'batch-action-cancel',variant:'secondary'})}</div></section>`;
  const readyCount=preview.expectedReadyIds.length;
  const excluded=preview.excluded.length?`<ul class="batch-preview__excluded">${preview.excluded.map(item=>`<li>${escapeHtml(item.label)} · ${escapeHtml(batchExclusionLabels[item.reason]||item.reason.replaceAll('_',' '))}</li>`).join('')}</ul>`:'';
  const message=readyCount===0
   ?`No blinds in ${scopeName} are ready for this ${actionLabel.toLowerCase()} command. Review the skipped list or cancel.`
-  :readyCount===1?`Send a ${actionLabel.toLowerCase()} command to the 1 ready blind in ${scopeName}.`
-   :`Send a ${actionLabel.toLowerCase()} command to ${readyCount} ready blinds in ${scopeName}.`;
+  :readyCount===1?`Send one ${actionLabel.toLowerCase()} command to the ready blind in ${scopeName}.`
+   :`Send ${actionLabel.toLowerCase()} commands to ${readyCount} ready blinds in ${scopeName}.`;
  const memberSummary=`<p class="batch-preview__members">${preview.targetIds.length} ${preview.targetIds.length===1?'blind':'blinds'} in this scope · ${readyCount} ready${preview.excluded.length?` · ${preview.excluded.length} skipped`:''}</p>`;
  const ready=preview.readyTargets.length?`<div class="batch-preview__ready"><strong>Ready for this command</strong><ul>${preview.readyTargets.map(item=>`<li>${escapeHtml(item.label)}</li>`).join('')}</ul></div>`:'';
  const skipped=preview.excluded.length?`<div class="batch-preview__skipped"><strong>Skipped from this command</strong>${excluded}</div>`:'';
- return `<section class="confirmation-panel panel batch-preview" role="group" aria-label="${actionLabel} ${escapeHtml(scopeName)}?"><div class="confirmation-copy"><h2>${actionLabel} ${escapeHtml(scopeName)}?</h2><p>${escapeHtml(message)}</p>${memberSummary}${ready}${skipped}</div><div class="confirmation-actions">${renderButton({label:'Cancel',action:'batch-action-cancel',variant:'secondary'})}${renderButton({label:`${actionLabel} ${preview.roomName?'room':'all'}`,action:`batch-scope-confirm:${encodeURIComponent(scopeKey)}`,variant:preview.action==='open'?'primary':'danger',disabled:disabled||readyCount===0})}</div></section>`;
+ return `<section class="confirmation-panel panel batch-preview" role="group" aria-label="${actionLabel} ${escapeHtml(scopeName)}?"><div class="confirmation-copy"><h2 tabindex="-1" data-batch-heading>${actionLabel} ${escapeHtml(scopeName)}?</h2><p>${escapeHtml(message)}</p>${preview.notice?`<p class="message warn" role="status">${escapeHtml(preview.notice)}</p>`:''}${memberSummary}${ready}${skipped}</div><div class="confirmation-actions">${renderButton({label:'Cancel',action:'batch-action-cancel',variant:'secondary'})}${renderButton({label:`${actionLabel} ${preview.roomName?'room':'all'}`,action:`batch-scope-confirm:${encodeURIComponent(scopeKey)}`,variant:preview.action==='open'?'primary':'danger',disabled:disabled||readyCount===0})}</div></section>`;
 }
 
 export function renderRoomBatchControls({room,roomId,memberCount,openReadyCount,closeReadyCount,preview,disabled=false,busy=false}:{room:string;roomId:string;memberCount:number;openReadyCount:number;closeReadyCount:number;preview?:BatchScopePreview|null;disabled?:boolean;busy?:boolean}):string {
@@ -1302,7 +1309,7 @@ export function renderRoomBatchControls({room,roomId,memberCount,openReadyCount,
  const scopeKey=`room~${roomId}`;
  const actions=action?'':`<div class="room-batch-controls__actions">${renderButton({label:'Open room',action:`room-batch:open:${encodeURIComponent(roomId)}`,variant:'secondary',disabled:openUnavailable})}${renderButton({label:'Close room',action:`room-batch:close:${encodeURIComponent(roomId)}`,variant:'secondary',disabled:closeUnavailable})}</div>`;
  const confirmation=action?renderBatchScopeConfirmation(action,scopeKey,disabled||busy):'';
- return `<div class="room-batch-controls"><p><span>Open: ${openReadyCount} ready</span> · <span>Close: ${closeReadyCount} ready</span> of ${memberCount} ${memberCount===1?'blind':'blinds'}</p>${actions}${confirmation}</div>`;
+ return `<div class="room-batch-controls" data-room-batch-id="${escapeHtml(roomId)}" data-batch-scope-heading tabindex="-1" role="group" aria-label="${escapeHtml(room)} controls"><p><span>Open: ${openReadyCount} ready</span> · <span>Close: ${closeReadyCount} ready</span> of ${memberCount} ${memberCount===1?'blind':'blinds'}</p>${actions}${confirmation}</div>`;
 }
 
 export function renderBatchControls({blindCount = 0, eligibleCount = 0,openReadyCount=eligibleCount,closeReadyCount=eligibleCount, disabled = false, busy = false, panelMode = false, mobileMode = false, batch = null,confirmingAction=null,preview=null}: BatchControlsOptions & {preview?:BatchScopePreview|null} = {}): string {
@@ -1325,7 +1332,7 @@ export function renderBatchControls({blindCount = 0, eligibleCount = 0,openReady
     confirmVariant:confirmedAction==='open'?'primary':'danger',
   }):'';
   const controls = blindCount > 0
-    ? `<section class="all-blinds-controls${panelVariant}" aria-label="All blinds controls"${busy ? ' aria-busy="true"' : ''}><div class="all-blinds-copy${mobileMode?' visually-hidden':''}"><h2>All blinds</h2><p>${escapeHtml(description)}</p></div>${actionMarkup}${confirmation}${renderBatchFeedback(batch)}</section>`
+    ? `<section class="all-blinds-controls${panelVariant}" data-batch-scope-heading tabindex="-1" aria-label="All blinds controls"${busy ? ' aria-busy="true"' : ''}><div class="all-blinds-copy${mobileMode?' visually-hidden':''}"><h2>All blinds</h2><p>${escapeHtml(description)}</p></div>${actionMarkup}${confirmation}${renderBatchFeedback(batch)}</section>`
     : '';
   return `${controls}${blindCount < 1 ? renderBatchFeedback(batch) : ''}`;
 }

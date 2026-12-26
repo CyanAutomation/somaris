@@ -2,6 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {parseHTML} from 'linkedom';
 import {readFileSync} from 'node:fs';
+import {renderEvidenceTimeline,renderDiagnosticDisclosure} from '../primitives.mjs';
 import type {PortableConfigPreview,SettingsSnapshot} from '../types.mjs';
 import {
   blindState,
@@ -30,6 +31,7 @@ import {
   renderThemePreferenceControl,
   renderDemoBanner,
   renderDesktopTabs,
+  renderPanelNavigation,
   blindLabelWithoutRoom,
   renderPositionPreset,
   renderServiceSummary,
@@ -319,13 +321,14 @@ test('position presets expose the selected target and its accessible action', ()
   })).querySelector('button');
   assert.equal(selected?.textContent, '50%');
   assert.equal(selected?.getAttribute('aria-label'), 'Move Hallway to 50% open');
-  assert.equal(selected?.getAttribute('aria-pressed'), 'true');
+  assert.equal(selected?.getAttribute('data-selected'), 'true');
+  assert.equal(selected?.hasAttribute('aria-pressed'), false);
   assert.equal(selected?.getAttribute('data-action'), 'position:blind-1:50');
 
   const disabled = parseMarkup(renderPositionPreset({
     deviceId:'blind-1', blindLabel:'Hallway', position:25, selectedPosition:50, disabled:true,
   })).querySelector('button');
-  assert.equal(disabled?.getAttribute('aria-pressed'), 'false');
+  assert.equal(disabled?.getAttribute('data-selected'), 'false');
   assert.equal(disabled?.hasAttribute('disabled'), true);
 });
 
@@ -1125,7 +1128,7 @@ test('settings navigation renders one deep-linkable view and keeps demo settings
   {key:'dbus',label:'D-Bus socket',status:'attention' as const,message:'Missing socket'},
  ]},lastCheckedAt:new Date().toISOString(),setupChecksCheckedAt:new Date().toISOString()}));
  assert.match(warning.querySelector('.settings-health-card')?.textContent||'',/Service setup problem/);
- assert.match(warning.querySelector('.settings-section-nav a[aria-current="page"]')?.textContent||'',/Review needed/);
+ assert.match(warning.querySelector('.settings-section-nav a[aria-current="page"]')?.textContent||'',/Needs attention/);
  assert.equal(warning.querySelector('.setup-checks article')?.getAttribute('data-check-status'),'attention');
  assert.match(warning.querySelector('.settings-network-note')?.textContent||'',/does not authenticate requests to the physical blind-control API/i);
  assert.match(warning.querySelector('.settings-network-note a')?.getAttribute('href')||'',/#api$/);
@@ -1174,13 +1177,13 @@ test('health treats missing freshness as unverified, local-only as informational
  const loopback=parseMarkup(renderSettingsPage({...base,diagnosticsCheckedAt:new Date().toISOString(),setupChecksCheckedAt:new Date().toISOString()}));
  assert.match(loopback.querySelector('.settings-health-card')?.textContent||'',/local-only bind configured/i);
  assert.match(loopback.querySelector('.settings-health-card')?.className||'',/settings-health-card--good/);
- assert.doesNotMatch(loopback.querySelector('.settings-section-nav a[href="#settings/health"]')?.textContent||'',/Review needed/);
+ assert.doesNotMatch(loopback.querySelector('.settings-section-nav a[href="#settings/health"]')?.textContent||'',/Needs attention/);
  const bad=parseMarkup(renderSettingsPage({...base,setupChecks:{checks:[
   {key:'dbus',label:'D-Bus system socket',status:'attention',message:'Missing socket.'},
   ...base.setupChecks.checks.slice(1),
  ]},diagnosticsCheckedAt:new Date().toISOString(),setupChecksCheckedAt:new Date().toISOString()}));
  assert.match(bad.querySelector('.settings-health-card')?.className||'',/settings-health-card--bad/);
- assert.match(bad.querySelector('.settings-section-nav a[href="#settings/health"]')?.textContent||'',/Review needed/);
+ assert.match(bad.querySelector('.settings-section-nav a[href="#settings/health"]')?.textContent||'',/Needs attention/);
  const networkRisk=parseMarkup(renderSettingsPage({...base,setupChecks:{checks:[
   ...base.setupChecks.checks.slice(0,3),
   {key:'network_scope',label:'Network access',status:'attention',message:'Non-loopback address configured.'},
@@ -1463,12 +1466,10 @@ test('topbar reuses named icon controls for settings, theme, reset, and refresh'
   assert.match(regularWithManyBlinds, />Add a blind<\/span>/);
 });
 
-test('compact topbar exposes Settings as a visible escape route',()=>{
- const home=parseMarkup(renderTopbarActions({panelMode:true,demoMode:true,route:'home'}));
- const settings=home.querySelector('a[href="#settings/device"]');
- assert.ok(settings);
- assert.equal(settings?.getAttribute('aria-label'),'Settings');
- assert.equal(settings?.querySelector('svg')?.getAttribute('data-icon'),'settings');
+test('compact navigation exposes all primary routes through a labelled disclosure',()=>{
+ const home=parseMarkup(renderPanelNavigation('home'));
+ assert.equal(home.querySelector('summary')?.textContent,'Navigation');
+ assert.deepEqual([...home.querySelectorAll('nav a')].map(link=>link.getAttribute('href')),['#home','#activity','#rooms','#settings']);
 });
 
 test('desktop navigation uses native links and marks every primary route',()=>{
@@ -1632,4 +1633,15 @@ test('info grid component supports both escaped values and reusable position mar
   assert.match(markup, /Partially open/);
   assert.match(markup, /75% open/);
   assert.match(renderInfoGrid([{label:'Name', value:'<Hallway>'}]), /&lt;Hallway&gt;/);
+});
+
+test('evidence and diagnostic primitives preserve accessible text and escape values',()=>{
+ const timeline=renderEvidenceTimeline([{label:'Write acknowledged',detail:'<not movement>',at:'2026-12-26T10:00:00Z'}]);
+ assert.match(timeline,/<ol/);
+ assert.match(timeline,/&lt;not movement&gt;/);
+ assert.match(timeline,/<time datetime="2026-12-26T10:00:00.000Z"/);
+ const disclosure=renderDiagnosticDisclosure([{id:'digest',label:'Source SHA-256',value:'<hash>'}]);
+ assert.match(disclosure,/<details/);
+ assert.match(disclosure,/data-action="copy-diagnostic:digest"/);
+ assert.match(disclosure,/&lt;hash&gt;/);
 });

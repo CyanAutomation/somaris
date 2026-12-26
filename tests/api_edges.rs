@@ -311,6 +311,82 @@ async fn batches_are_idempotent_and_report_child_command_results() {
 }
 
 #[tokio::test]
+async fn device_status_and_command_history_are_available_individually() {
+    let app = router(AppState::new());
+    let id = enroll_device(&app, "Window").await;
+    let (status, _, device) = request(
+        &app,
+        Method::GET,
+        &format!("/api/control/v1/devices/{id}"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(device.unwrap()["data"]["enrollment"]["id"], id);
+    let (status, _, command) = request(
+        &app,
+        Method::POST,
+        &format!("/api/control/v1/devices/{id}/commands"),
+        &[("idempotency-key", "history-open")],
+        Some(json!({"action":"open"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let command_id = command.unwrap()["data"]["id"].clone();
+    let (status, _, history) = request(
+        &app,
+        Method::GET,
+        &format!("/api/control/v1/devices/{id}/commands"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(history.unwrap()["data"][0]["id"], command_id);
+}
+
+#[tokio::test]
+async fn batch_preview_and_submission_agree_on_fresh_endpoint_positions() {
+    let app = router(AppState::new());
+    let id = enroll_device(&app, "Window").await;
+    let (status, _, preview) = request(
+        &app,
+        Method::POST,
+        "/api/control/v1/batches/preview",
+        &[],
+        Some(json!({"action": "close"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let preview = preview.unwrap();
+    assert_eq!(preview["data"]["targets"], json!([id.clone()]));
+    assert_eq!(preview["data"]["ready_targets"], json!([]));
+    assert_eq!(preview["data"]["skipped"][0]["reason"], "already_closed");
+
+    let (status, _, preview) = request(
+        &app,
+        Method::POST,
+        "/api/control/v1/batches/preview",
+        &[],
+        Some(json!({"action": "open"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let preview = preview.unwrap();
+    assert_eq!(preview["data"]["ready_targets"], json!([id.clone()]));
+    let (status, _, _) = request(
+        &app,
+        Method::POST,
+        "/api/control/v1/batches",
+        &[("idempotency-key", "preview-open")],
+        Some(json!({"action": "open", "targets": [id.clone()], "expected_ready_targets": [id]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+}
+
+#[tokio::test]
 async fn scoped_room_batch_rejects_membership_changes_after_confirmation() {
     let app = router(AppState::new());
     let first = enroll_device(&app, "Office blind one").await;

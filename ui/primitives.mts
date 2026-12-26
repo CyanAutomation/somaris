@@ -2,6 +2,20 @@ import {escapeHtml} from './escape.mjs';
 
 type StatusTone = ''|'warn'|'bad'|'good'|'success'|'error';
 
+export function renderEvidenceTimeline(items:readonly {label:string;detail?:string;at?:string|null}[]):string {
+ if(!items.length)return '<p class="subtle">No command history is available.</p>';
+ return `<ol class="evidence-timeline">${items.map(item=>{
+  const time=item.at&&Number.isFinite(Date.parse(item.at))?new Date(item.at):null;
+  return `<li><strong>${escapeHtml(item.label)}</strong>${item.detail?`<span>${escapeHtml(item.detail)}</span>`:''}${time?`<time datetime="${time.toISOString()}">${escapeHtml(time.toLocaleString())}</time>`:''}</li>`;
+ }).join('')}</ol>`;
+}
+
+export function renderDiagnosticDisclosure(items:readonly {id:string;label:string;value:string}[]):string {
+ const rows=items.filter(item=>/^[a-z][a-z0-9-]*$/.test(item.id)).map(item=>
+  `<div class="diagnostic-row"><span>${escapeHtml(item.label)}</span><code id="${item.id}">${escapeHtml(item.value)}</code><button type="button" class="button secondary" data-action="copy-diagnostic:${item.id}" aria-label="Copy ${escapeHtml(item.label)}">Copy</button></div>`);
+ return rows.length?`<details class="disclosure diagnostic-disclosure"><summary class="disclosure__trigger">Technical identifiers</summary><div class="disclosure__content">${rows.join('')}</div></details>`:'';
+}
+
 export function renderStatusMessage({message,role='status',tone='',dataAttribute}: {
  message:string;
  role?:'status'|'alert';

@@ -20,7 +20,7 @@ export function renderSettingsPage({ themePreference, displayPreference, demoMod
         activeHref: `#settings/${view}`,
         items: sectionItems.filter(item => item.view !== 'developer' || serverSettings?.values.simulator_enabled.value !== false).map(item => ({
             href: `#settings/${item.view}`,
-            label: item.view === 'health' && health.tone !== 'good' ? 'System health · Review needed' : item.label,
+            label: item.view === 'health' && health.label === 'Publishing configuration unconfirmed' ? 'System health · Publishing unknown' : item.view === 'health' && health.tone !== 'good' ? 'System health · Needs attention' : item.label,
             icon: item.view === 'health' && health.tone !== 'good' ? 'warning' : undefined,
         })),
     });
@@ -62,7 +62,8 @@ function renderServiceSettings({ settings, demoMode, adminAuth, serverSettingsEr
     const statusText = saveStatus || (hasChanges ? 'Unsaved changes' : '');
     const status = `<p class="settings-draft-status" role="status">${escapeHtml(statusText)}</p>`;
     const content = demoMode ? '<p class="notice">The hosted demo is read-only. These service values are shown for reference and cannot be changed here.</p>' : !authenticated ? '<p class="notice">Sign in as the Somaris administrator to edit service settings. <a href="#settings/account">Open Account</a>.</p>' : '';
-    const settingsRows = `<div class="settings-rows">${rows.slice(0, 5).map(renderRow).join('')}</div><details class="settings-advanced" data-settings-advanced${advancedExpanded ? ' open' : ''}><summary>Advanced settings</summary><div class="settings-rows">${rows.slice(5).map(renderRow).join('')}</div></details>`;
+    const group = (label, items) => `<section class="settings-group"><h3>${label}</h3><div class="settings-rows">${items.map(renderRow).join('')}</div></section>`;
+    const settingsRows = `${group('Service and access', rows.slice(0, 3))}${group('Blind history', rows.slice(3, 5))}<details class="settings-advanced" data-settings-advanced${advancedExpanded ? ' open' : ''}><summary>Advanced settings</summary>${group('Command queue', [rows[5], rows[6], rows[9]])}${group('Bluetooth', rows.slice(7, 9))}</details>`;
     const form = authenticated && !demoMode ? `<form data-service-settings>${settingsRows}<div class="settings-save-bar">${status}<div class="settings-actions"><button class="button" type="submit" data-service-save${!hasChanges || invalid || saving ? ' disabled' : ''}>${saving ? 'Saving…' : 'Save changes'}</button><button class="button secondary" type="button" data-action="settings-discard"${!hasChanges ? ' disabled' : ''}>Discard</button></div></div></form>` : `<div class="settings-rows">${settingsRows}</div>`;
     return `<section class="panel settings-service-config">${content}<p class="settings-lock-summary">${escapeHtml(summary)} <a href="#settings/maintenance">Maintenance actions</a> are separate.</p>${form}</section>`;
 }
@@ -80,7 +81,7 @@ function renderServiceSettingsRow({ key, label, setting, kind, draft, authentica
     return `<div class="${className}" data-setting="${key}"${stateAttributes}><div><div class="settings-row__heading" id="${labelId}"><strong>${escapeHtml(label)}</strong>${lock}</div>${renderServiceSettingControl({ editable, key, kind, value, labelId, helpId, unit: serviceSettingUnit(key), disabled: retentionInactive, setting })}${renderServiceSettingHelpMarkup({ key, helpId, helpText, setting })}${renderSettingSourceDetails(key, setting)}</div></div>`;
 }
 function renderServiceSettingLock(setting) {
-    return setting.locked || setting.source === 'env' ? '<span class="setting-lock"><span aria-hidden="true">🔒</span> Managed by deployment</span>' : '';
+    return setting.locked || setting.source === 'env' ? '<span class="setting-lock"><span aria-hidden="true">🔒</span> Managed by deployment · change the service environment</span>' : '';
 }
 function renderServiceSettingControl({ editable, key, kind, value, labelId, helpId, unit, disabled, setting }) {
     if (!editable)
@@ -202,7 +203,8 @@ function renderSystemHealth({ demoMode, diagnostics, setupChecks, diagnosticsChe
 }
 function renderHealthStatusCard(summary, checkedAt, error) {
     const icon = summary.tone === 'good' ? '✓' : summary.tone === 'bad' ? '×' : '!';
-    return `<section class="settings-health-card settings-health-card--${summary.tone}" role="status"><div class="settings-health-card__icon" aria-hidden="true">${icon}</div><div class="settings-health-card__copy"><p class="eyebrow">Current status</p><h3>${escapeHtml(summary.label)}</h3><p>${escapeHtml(summary.message)}</p><p class="subtle" data-health-freshness="service-status">${renderFreshness({ label: 'Service status', value: checkedAt, error, attribute: 'service-status' })}</p></div>${renderButton({ label: 'Refresh checks', action: 'settings-health-refresh', icon: 'refresh', variant: 'secondary settings-health-refresh' })}</section>`;
+    const next = summary.label === 'Publishing configuration unconfirmed' ? renderButton({ label: 'View publishing check', action: 'settings-health-check:network_scope', variant: 'secondary' }) : '';
+    return `<section class="settings-health-card settings-health-card--${summary.tone}" role="status"><div class="settings-health-card__icon" aria-hidden="true">${icon}</div><div class="settings-health-card__copy"><p class="eyebrow">Current status</p><h3>${escapeHtml(summary.label)}</h3><p>${escapeHtml(summary.message)}</p><p class="subtle" data-health-freshness="service-status">${renderFreshness({ label: 'Service status', value: checkedAt, error, attribute: 'service-status' })}</p>${next}</div>${renderButton({ label: 'Refresh checks', action: 'settings-health-refresh', icon: 'refresh', variant: 'secondary settings-health-refresh' })}</section>`;
 }
 function renderHealthProblemNote(checks) {
     const problemCount = checks.filter(check => check.status === 'attention' || check.status === 'not_configured').length;
@@ -356,7 +358,7 @@ function renderSetupChecks(checks, demoMode = false, checkedAt = null, error = n
     const priority = { attention: 0, not_configured: 0, local_only: 1, ok: 2, not_applicable: 3 };
     const labels = { attention: 'Needs attention', not_configured: 'Not configured', local_only: 'Local only', ok: 'Passed', not_applicable: 'Not applicable', unknown: 'Not reported' };
     const ordered = [...checks.checks].sort((a, b) => (priority[a.status] ?? 4) - (priority[b.status] ?? 4));
-    const rows = ordered.map(check => `<article class="setup-check setup-check--${escapeHtml(check.status)}" data-check-status="${escapeHtml(check.status)}"><div><div class="setup-check__heading"><strong>${escapeHtml(check.label)}</strong><span>${escapeHtml(labels[check.status] || 'Status unavailable')}</span></div><p>${escapeHtml(check.message)}</p>${check.fix ? `<details><summary>Suggested next steps</summary><pre><code>${escapeHtml(check.fix)}</code></pre></details>` : ''}</div></article>`).join('');
+    const rows = ordered.map(check => `<article class="setup-check setup-check--${escapeHtml(check.status)}" id="setup-check-${escapeHtml(check.key)}" tabindex="-1" data-check-status="${escapeHtml(check.status)}"><div><div class="setup-check__heading"><strong>${escapeHtml(check.label)}</strong><span>${escapeHtml(labels[check.status] || 'Status unavailable')}</span></div><p>${escapeHtml(check.message)}</p>${check.fix ? `<details><summary>Suggested next steps</summary><pre><code>${escapeHtml(check.fix)}</code></pre></details>` : ''}</div></article>`).join('');
     return `<section id="settings-checks" class="settings-setup-checks"><h3>Setup checks</h3>${freshness}<p class="subtle">Checks describe service and deployment conditions. They do not confirm that a client can reach the published address.</p><div class="setup-checks">${rows}</div></section>`;
 }
 function renderSimulatorControls(simulators) {

@@ -530,12 +530,13 @@ impl AppState {
     /// Read an authoritative, immutable snapshot of enrolled devices.
     pub async fn managed_devices_snapshot(&self) -> Vec<ManagedDevice> {
         let mut inner = self.inner.lock().await;
-        prune_registry(&mut inner, Utc::now());
+        let now = Utc::now();
+        prune_registry(&mut inner, now);
         let mut devices: Vec<_> = inner
             .enrollments
             .values()
             .cloned()
-            .map(|enrollment| managed_device(&inner, enrollment))
+            .map(|enrollment| managed_with_batch_eligibility(&inner, enrollment, now))
             .collect();
         devices.sort_by(|left, right| left.enrollment.label.cmp(&right.enrollment.label));
         devices
@@ -2209,7 +2210,8 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/api/control/v1/devices/{id}",
-            patch(update_device_room)
+            get(get_managed_device)
+                .patch(update_device_room)
                 .delete(remove_enrollment)
                 .options(preflight),
         )
@@ -2247,7 +2249,9 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/api/control/v1/devices/{id}/commands",
-            post(queue_command).options(preflight),
+            get(list_device_commands)
+                .post(queue_command)
+                .options(preflight),
         )
         .route(
             "/api/control/v1/devices/{id}/motor-settings",
@@ -2260,6 +2264,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/control/v1/batches",
             post(queue_batch).options(preflight),
+        )
+        .route(
+            "/api/control/v1/batches/preview",
+            post(preview_batch).options(preflight),
         )
         .route(
             "/api/control/v1/batches/{id}",
@@ -3814,6 +3822,11 @@ pub struct ManagedDevice {
     pub enrollment: EnrollmentView,
     pub availability: String,
     pub capabilities: DeviceCapabilities,
+    /// Per-action batch exclusion reasons. A null value means eligible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_eligibility: Option<std::collections::BTreeMap<String, Option<String>>>,
+    #[serde(default)]
+    pub movement_reconciliation_required: bool,
     pub calibration_mode_active: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gatt_readiness: Option<GattReadiness>,
@@ -5433,6 +5446,76 @@ async fn list_managed_devices(RequestState(state): RequestState, headers: Header
     )
 }
 
+async fn get_managed_device(
+    RequestState(state): RequestState,
+    RoutePath(id): RoutePath<String>,
+    headers: HeaderMap,
+) -> Response {
+    if !state.inner.lock().await.enrollments.contains_key(&id) {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "enrollment_not_found",
+            "Blind is no longer enrolled.",
+        );
+    }
+    state
+        .refresh_integration_observations(Some(&id), true)
+        .await;
+    let inner = state.inner.lock().await;
+    match inner.enrollments.get(&id) {
+        Some(enrollment) => {
+            let device = managed_with_batch_eligibility(&inner, enrollment.clone(), Utc::now());
+            conditional_json(&headers, device.clone(), envelope(device, None))
+        }
+        None => error_response(
+            StatusCode::NOT_FOUND,
+            "enrollment_not_found",
+            "Blind is no longer enrolled.",
+        ),
+    }
+}
+
+async fn list_device_commands(
+    RequestState(state): RequestState,
+    RoutePath(id): RoutePath<String>,
+    headers: HeaderMap,
+) -> Response {
+    let ids = {
+        let inner = state.inner.lock().await;
+        if !inner.enrollments.contains_key(&id) {
+            return error_response(
+                StatusCode::NOT_FOUND,
+                "enrollment_not_found",
+                "Blind is no longer enrolled.",
+            );
+        }
+        let mut commands: Vec<_> = inner
+            .commands
+            .values()
+            .filter(|command| command.managed_device_id == id)
+            .collect();
+        commands.sort_by(|left, right| {
+            (right.accepted_at, &right.id).cmp(&(left.accepted_at, &left.id))
+        });
+        commands
+            .into_iter()
+            .take(20)
+            .map(|command| command.id.clone())
+            .collect::<Vec<_>>()
+    };
+    let mut commands = Vec::new();
+    for command_id in ids {
+        if let Some(command) = command_snapshot(&state, &command_id).await {
+            commands.push(command);
+        }
+    }
+    conditional_json(
+        &headers,
+        commands.clone(),
+        envelope(commands.clone(), Some(commands.len() as u64)),
+    )
+}
+
 async fn list_blind_drivers(RequestState(state): RequestState, headers: HeaderMap) -> Response {
     let drivers = state.blind_drivers.driver_ids();
     conditional_json(
@@ -6772,6 +6855,267 @@ fn batch_action_supported(device: &ManagedDevice, action: Action) -> bool {
     }
 }
 
+fn managed_with_batch_eligibility(
+    inner: &Inner,
+    enrollment: Enrollment,
+    now: DateTime<Utc>,
+) -> ManagedDevice {
+    let mut device = managed_device_at(inner, enrollment, now);
+    device.movement_reconciliation_required = command_needs_position(inner, &device);
+    device.batch_eligibility = Some(
+        [
+            (
+                "open".to_owned(),
+                batch_exclusion(inner, &device, Action::Open, now, true),
+            ),
+            (
+                "close".to_owned(),
+                batch_exclusion(inner, &device, Action::Close, now, true),
+            ),
+            (
+                "stop".to_owned(),
+                batch_exclusion(inner, &device, Action::Stop, now, true),
+            ),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    device
+}
+
+fn position_reconciles_command(
+    freshness: Option<Freshness>,
+    observed_at: Option<DateTime<Utc>>,
+    command_finished_at: Option<DateTime<Utc>>,
+) -> bool {
+    freshness == Some(Freshness::Fresh)
+        && observed_at
+            .zip(command_finished_at)
+            .is_some_and(|(observed, finished)| observed > finished)
+}
+
+fn command_needs_position(inner: &Inner, device: &ManagedDevice) -> bool {
+    let uncertain = inner
+        .commands
+        .values()
+        .filter(|command| {
+            command.managed_device_id == device.enrollment.id
+                && matches!(
+                    command.status,
+                    CommandStatus::WriteFailed | CommandStatus::OutcomeUnknown
+                )
+        })
+        .max_by_key(|command| (command.accepted_at, command.id.as_str()));
+    uncertain.is_some_and(|command| {
+        !position_reconciles_command(
+            device.position_freshness,
+            device.position_observed_at,
+            Some(command.completed_at.unwrap_or(command.accepted_at)),
+        )
+    })
+}
+
+#[cfg(test)]
+mod batch_position_evidence_tests {
+    use super::*;
+
+    #[test]
+    fn only_fresh_position_after_the_command_reconciles_uncertainty() {
+        let finished = Utc::now();
+        assert!(!position_reconciles_command(
+            Some(Freshness::Fresh),
+            Some(finished),
+            Some(finished)
+        ));
+        assert!(!position_reconciles_command(
+            Some(Freshness::Fresh),
+            Some(finished - ChronoDuration::seconds(1)),
+            Some(finished)
+        ));
+        assert!(!position_reconciles_command(
+            Some(Freshness::Stale),
+            Some(finished),
+            Some(finished)
+        ));
+        assert!(!position_reconciles_command(
+            Some(Freshness::Fresh),
+            Some(finished),
+            None
+        ));
+        assert!(position_reconciles_command(
+            Some(Freshness::Fresh),
+            Some(finished + ChronoDuration::seconds(1)),
+            Some(finished)
+        ));
+    }
+
+    #[tokio::test]
+    async fn uncertain_command_blocks_movement_but_allows_stop() {
+        let state = AppState::new();
+        let id = "test-blind";
+        {
+            let mut inner = state.inner.lock().await;
+            let enrollment = Enrollment {
+                id: id.into(),
+                label: "Test blind".into(),
+                advertised_name: SIMULATOR_NAME.into(),
+                logical_id: inner.simulator.logical_id.clone().unwrap(),
+                is_simulated: true,
+                created_at: Utc::now(),
+                room_id: None,
+                room: None,
+                driver_id: None,
+                driver_config: None,
+            };
+            inner.enrollments.insert(id.into(), enrollment);
+            let mut command = make_command(id, Action::Open, 120);
+            command.status = CommandStatus::OutcomeUnknown;
+            command.completed_at = Some(Utc::now() + ChronoDuration::seconds(1));
+            inner.commands.insert(command.id.clone(), command);
+            let device =
+                managed_with_batch_eligibility(&inner, inner.enrollments[id].clone(), Utc::now());
+            assert!(device.movement_reconciliation_required);
+            assert_eq!(
+                device.batch_eligibility.unwrap()["open"].as_deref(),
+                Some("outcome_uncertain")
+            );
+        }
+        let submit = |action, key: &str| CommandSubmission {
+            managed_device_id: id,
+            action,
+            target_closed_percent: None,
+            motor_speed_percent: None,
+            expected_label: None,
+            key: key.into(),
+            toggle: None,
+        };
+        let error = submit_command(&state, submit(Action::Open, "open"))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "position_reconciliation_required");
+        assert!(
+            submit_command(&state, submit(Action::Stop, "stop"))
+                .await
+                .is_ok()
+        );
+    }
+}
+
+// Preview and scoped submission use the same eligibility rules under the state lock.
+fn batch_exclusion(
+    inner: &Inner,
+    managed: &ManagedDevice,
+    action: Action,
+    now: DateTime<Utc>,
+    scoped: bool,
+) -> Option<String> {
+    let id = &managed.enrollment.id;
+    if !batch_action_supported(managed, action) {
+        return Some("unsupported_action".into());
+    }
+    if managed.availability != "ready" {
+        return Some(managed.availability.clone());
+    }
+    if action != Action::Stop {
+        if inner.calibration_sessions.contains_key(id) {
+            return Some("calibration_active".into());
+        }
+        if cooldown_remaining_seconds(inner, id, now).is_some() {
+            return Some("cooldown".into());
+        }
+        if inner.commands.values().any(|command| {
+            command.managed_device_id == *id
+                && matches!(
+                    command.status,
+                    CommandStatus::Queued | CommandStatus::Connecting
+                )
+        }) {
+            return Some("busy".into());
+        }
+        if command_needs_position(inner, managed) {
+            return Some("outcome_uncertain".into());
+        }
+        if scoped && managed.position_freshness == Some(Freshness::Fresh) {
+            match (
+                action,
+                managed
+                    .position
+                    .as_ref()
+                    .map(|position| position.current_closed_percent),
+            ) {
+                (Action::Open, Some(0)) => return Some("already_open".into()),
+                (Action::Close, Some(100)) => return Some("already_closed".into()),
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BatchPreviewRequest {
+    action: Action,
+    #[serde(default)]
+    room_id: Option<RoomId>,
+}
+
+async fn preview_batch(
+    RequestState(state): RequestState,
+    payload: Result<Json<BatchPreviewRequest>, JsonRejection>,
+) -> Response {
+    let request = match parse_json(payload) {
+        Ok(value) => value,
+        Err(response) => return *response,
+    };
+    if !matches!(request.action, Action::Open | Action::Close | Action::Stop) {
+        return error_response(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "batch_action_unsupported",
+            "Only open, close, and stop may target multiple devices.",
+        );
+    }
+    state.refresh_integration_observations(None, false).await;
+    let inner = state.inner.lock().await;
+    if request
+        .room_id
+        .is_some_and(|id| inner.rooms.get(id).is_none())
+    {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "room_not_found",
+            "The requested room does not exist.",
+        );
+    }
+    let now = Utc::now();
+    let mut targets = Vec::new();
+    let mut ready_targets = Vec::new();
+    let mut skipped = Vec::new();
+    let mut labels = std::collections::BTreeMap::new();
+    let mut members = inner
+        .enrollments
+        .values()
+        .filter(|enrollment| request.room_id.is_none() || enrollment.room_id == request.room_id)
+        .collect::<Vec<_>>();
+    members.sort_by(|left, right| left.id.cmp(&right.id));
+    for enrollment in members {
+        let managed = managed_device_at(&inner, enrollment.clone(), now);
+        targets.push(enrollment.id.clone());
+        labels.insert(enrollment.id.clone(), enrollment.label.clone());
+        if let Some(reason) = batch_exclusion(&inner, &managed, request.action, now, true) {
+            skipped.push(serde_json::json!({"id": enrollment.id, "label": enrollment.label, "reason": reason}));
+        } else {
+            ready_targets.push(enrollment.id.clone());
+        }
+    }
+    Json(envelope(
+        serde_json::json!({"action": request.action, "room_id": request.room_id,
+        "targets": targets, "ready_targets": ready_targets, "skipped": skipped, "labels": labels}),
+        None,
+    ))
+    .into_response()
+}
+
 async fn queue_batch(
     RequestState(state): RequestState,
     headers: HeaderMap,
@@ -6916,21 +7260,7 @@ async fn queue_batch(
                 })
                 .filter(|enrollment| {
                     let managed = managed_device_at(&inner, (*enrollment).clone(), batch_now);
-                    managed.availability == "ready"
-                        && batch_action_supported(&managed, request.action)
-                        && (request.action == Action::Stop
-                            || !inner.calibration_sessions.contains_key(&enrollment.id))
-                        && (request.action == Action::Stop
-                            || cooldown_remaining_seconds(&inner, &enrollment.id, batch_now)
-                                .is_none())
-                        && (request.action == Action::Stop
-                            || !inner.commands.values().any(|command| {
-                                command.managed_device_id == enrollment.id
-                                    && matches!(
-                                        command.status,
-                                        CommandStatus::Queued | CommandStatus::Connecting
-                                    )
-                            }))
+                    batch_exclusion(&inner, &managed, request.action, batch_now, true).is_none()
                 })
                 .map(|enrollment| enrollment.id.clone())
                 .collect();
@@ -6964,20 +7294,14 @@ async fn queue_batch(
             .iter()
             .filter(|enrollment| {
                 let managed = managed_device_at(&inner, (*enrollment).clone(), batch_now);
-                managed.availability == "ready"
-                    && batch_action_supported(&managed, request.action)
-                    && (request.action == Action::Stop
-                        || !inner.calibration_sessions.contains_key(&enrollment.id))
-                    && (request.action == Action::Stop
-                        || cooldown_remaining_seconds(&inner, &enrollment.id, batch_now).is_none())
-                    && (request.action == Action::Stop
-                        || !inner.commands.values().any(|command| {
-                            command.managed_device_id == enrollment.id
-                                && matches!(
-                                    command.status,
-                                    CommandStatus::Queued | CommandStatus::Connecting
-                                )
-                        }))
+                batch_exclusion(
+                    &inner,
+                    &managed,
+                    request.action,
+                    batch_now,
+                    expected_ready_targets.is_some(),
+                )
+                .is_none()
             })
             .count();
         if inner.commands.len().saturating_add(ready_count) > state.retained_command_limit
@@ -6995,25 +7319,14 @@ async fn queue_batch(
         let mut preemptible_movements = Vec::new();
         for enrollment in enrollments {
             let managed = managed_device_at(&inner, enrollment.clone(), batch_now);
-            let calibration_active = request.action != Action::Stop
-                && inner.calibration_sessions.contains_key(&enrollment.id);
-            let cooling_down = request.action != Action::Stop
-                && cooldown_remaining_seconds(&inner, &enrollment.id, batch_now).is_some();
-            let action_supported = batch_action_supported(&managed, request.action);
-            let command_busy = request.action != Action::Stop
-                && inner.commands.values().any(|command| {
-                    command.managed_device_id == enrollment.id
-                        && matches!(
-                            command.status,
-                            CommandStatus::Queued | CommandStatus::Connecting
-                        )
-                });
-            if managed.availability == "ready"
-                && action_supported
-                && !command_busy
-                && !cooling_down
-                && !calibration_active
-            {
+            let exclusion = batch_exclusion(
+                &inner,
+                &managed,
+                request.action,
+                batch_now,
+                expected_ready_targets.is_some(),
+            );
+            if exclusion.is_none() {
                 if request.action == Action::Stop {
                     let mut cancelled = Vec::new();
                     for command in inner.commands.values_mut().filter(|command| {
@@ -7070,17 +7383,7 @@ async fn queue_batch(
                 skipped.push(BatchSkipped {
                     managed_device_id: enrollment.id,
                     label: enrollment.label,
-                    availability: if !action_supported {
-                        "unsupported_action".into()
-                    } else if command_busy {
-                        "busy".into()
-                    } else if calibration_active {
-                        "calibration_active".into()
-                    } else if cooling_down {
-                        "cooldown".into()
-                    } else {
-                        managed.availability
-                    },
+                    availability: exclusion.unwrap_or_default(),
                 });
             }
         }
@@ -8581,6 +8884,15 @@ async fn submit_command(
             StatusCode::CONFLICT,
             "unsupported_action",
             "This blind does not support the requested action.",
+        ));
+    }
+    if !matches!(action, Action::Stop | Action::CalibrationStop)
+        && command_needs_position(&inner, &managed)
+    {
+        return Err(ApiFailure::new(
+            StatusCode::CONFLICT,
+            "position_reconciliation_required",
+            "A previous command may have been sent. Refresh the reported position before retrying movement.",
         ));
     }
     let calibration_session = inner.calibration_sessions.get(managed_device_id).copied();
@@ -10504,6 +10816,8 @@ fn managed_device_at(inner: &Inner, enrollment: Enrollment, now: DateTime<Utc>) 
             enrollment: enrollment_view,
             availability: "ambiguous".into(),
             capabilities,
+            batch_eligibility: None,
+            movement_reconciliation_required: false,
             calibration_mode_active,
             gatt_readiness,
             last_seen_at: matching.iter().map(|device| device.last_seen_at).max(),
@@ -10528,6 +10842,8 @@ fn managed_device_at(inner: &Inner, enrollment: Enrollment, now: DateTime<Utc>) 
                 enrollment: enrollment_view,
                 availability: if fresh { "ready" } else { "stale" }.into(),
                 capabilities,
+                batch_eligibility: None,
+                movement_reconciliation_required: false,
                 calibration_mode_active,
                 gatt_readiness,
                 last_seen_at: Some(device.last_seen_at),
@@ -10558,6 +10874,8 @@ fn managed_device_at(inner: &Inner, enrollment: Enrollment, now: DateTime<Utc>) 
             enrollment: enrollment_view,
             availability: "not_seen".into(),
             capabilities,
+            batch_eligibility: None,
+            movement_reconciliation_required: false,
             calibration_mode_active,
             gatt_readiness,
             last_seen_at: None,
@@ -10650,6 +10968,8 @@ fn integrated_managed_device(
         enrollment: enrollment_view,
         availability: availability.into(),
         capabilities,
+        batch_eligibility: None,
+        movement_reconciliation_required: false,
         calibration_mode_active: false,
         gatt_readiness: None,
         last_seen_at: observed_at,

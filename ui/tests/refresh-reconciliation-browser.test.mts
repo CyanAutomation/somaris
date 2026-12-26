@@ -193,7 +193,7 @@ test('quiet Settings polling preserves selected import files and focused control
   });
   diagnosticsChanged=true;
   await changedRefresh;
-  await page.locator('.service-status__full').filter({hasText:'Connected'}).waitFor();
+  await page.locator('.service-status__full').filter({hasText:/^Service responding$/}).waitFor();
   const preserved=await page.evaluate(()=>{
    const probe=(window as unknown as {__refreshProbe?:{file:Element|null;preview:Element|null}}).__refreshProbe;
    return {
@@ -243,9 +243,9 @@ test('deferred Settings polling flushes the current draft after focus leaves its
   await page.waitForTimeout(50);
   assert.equal(await page.locator('#setting-history_retention').inputValue(),'60000');
   assert.equal(await page.locator('#setting-history_retention').evaluate(element=>document.activeElement===element),true);
-  assert.match((await page.locator('.service-status__full').innerText()).toLowerCase(),/service degraded/);
+  assert.match((await page.locator('.service-status__full').innerText()).toLowerCase(),/bluetooth unavailable/);
   await page.locator('[data-settings-heading]').focus();
-  await page.locator('.service-status__full').filter({hasText:'Connected'}).waitFor();
+  await page.locator('.service-status__full').filter({hasText:/^Service responding$/}).waitFor();
   const preserved=await page.evaluate(()=>{
    const probe=(window as unknown as {__deferredProbe?:{input:Element|null;heading:Element|null}}).__deferredProbe;
    return {

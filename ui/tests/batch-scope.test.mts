@@ -1,9 +1,18 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {buildBatchScopePreview,sameBatchScope} from '../batch-scope.mjs';
+import {buildBatchScopePreview,batchScopeFromServer,sameBatchScope} from '../batch-scope.mjs';
 import type {ManagedDevice} from '../types.mjs';
 
 const device=(id:string,overrides:Partial<ManagedDevice>={}):ManagedDevice=>({enrollment:{id,label:`Blind ${id}`},availability:'ready',...overrides});
+
+test('server preview supplies the exact confirmed membership and exclusions',()=>{
+ const preview=batchScopeFromServer({action:'open',room_id:'room',targets:['a','b'],ready_targets:['b'],
+  skipped:[{id:'a',label:'A',reason:'already_open'}],labels:{a:'A',b:'B'}},'Room');
+ assert.deepEqual(preview.targetIds,['a','b']);
+ assert.deepEqual(preview.readyTargets,[{id:'b',label:'B'}]);
+ assert.deepEqual(preview.excluded,[{id:'a',label:'A',reason:'already_open'}]);
+ assert.equal(preview.roomName,'Room');
+});
 
 test('batch preview records exact membership, ready targets and exclusion reasons',()=>{
  const preview=buildBatchScopePreview({action:'open',devices:[

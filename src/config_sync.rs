@@ -352,6 +352,11 @@ impl SyncWriteScope {
         }
         Ok(())
     }
+
+    /// Only the complete portable configuration can be approved for new sync policies.
+    pub fn is_all_portable(&self) -> bool {
+        *self == Self::all_portable()
+    }
 }
 
 pub fn service_digest(config: &PortableConfig) -> Result<String, ConfigSyncError> {
