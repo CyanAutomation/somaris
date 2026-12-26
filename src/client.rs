@@ -330,6 +330,8 @@ impl RemoteApiClient {
                 "Ready targets must be a non-empty, unique subset of the position targets.".into(),
             );
         }
+        let mut expected_ready_targets = expected_ready_targets.to_vec();
+        expected_ready_targets.sort();
         let request = self
             .client
             .post(self.endpoint_url(&["api", "control", "v1", "batches"])?)

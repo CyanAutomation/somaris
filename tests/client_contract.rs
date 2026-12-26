@@ -356,7 +356,11 @@ async fn client_reviews_and_submits_explicit_position_batches() {
     ]);
     client.preview_position_batch(&positions).await.unwrap();
     client
-        .submit_position_batch(&positions, &["managed-1".to_owned()], "restore-positions")
+        .submit_position_batch(
+            &positions,
+            &["managed-2".to_owned(), "managed-1".to_owned()],
+            "restore-positions",
+        )
         .await
         .unwrap();
     assert!(
@@ -373,7 +377,7 @@ async fn client_reviews_and_submits_explicit_position_batches() {
     assert_eq!(requests[1].3["targets"], json!(["managed-1", "managed-2"]));
     assert_eq!(
         requests[1].3["expected_ready_targets"],
-        json!(["managed-1"])
+        json!(["managed-1", "managed-2"])
     );
     assert_eq!(requests[1].2["idempotency-key"], "restore-positions");
 }
