@@ -581,6 +581,8 @@ test('device detail fields show cached telemetry age without jargon and only act
  assert.doesNotMatch(String(fields.find(field=>field.label==='Battery voltage')?.value),/cached/i);
  assert.equal(fields.find(field=>field.label==='Battery voltage')?.advanced,true);
  assert.equal(fields.find(field=>field.label==='Availability')?.value,'Online');
+ assert.match(fields.find(field=>field.label==='Last heard from')?.contentMarkup||'',/datetime="2026-11-15T16:59:00\.000Z"/);
+ assert.match(fields.find(field=>field.label==='Last heard from')?.contentMarkup||'',/1 min ago/);
  assert.notEqual(fields.find(field=>field.label==='Signal strength')?.advanced,true);
  assert.equal(fields.find(field=>field.label==='Learned travel rate')?.value,'0.75% per second');
  assert.equal(fields.find(field=>field.label==='Movement cooldown until')?.value,new Date('2026-11-15T17:01:00Z').toLocaleString());

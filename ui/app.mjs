@@ -987,7 +987,7 @@ export function deviceDetailFields(device, observation, now = Date.now()) {
     const fields = [
         { label: 'Availability', value: availability(device.availability)[0] },
         { label: 'Position', contentMarkup: renderBlindStatus({ positionPercent: device.position?.current_closed_percent, movementStatus: observation?.movement_status ?? 'unavailable', compact: true }) },
-        { label: 'Last heard from', value: device.last_seen_at ? new Date(device.last_seen_at).toLocaleString() : 'Never' },
+        { label: 'Last heard from', contentMarkup: device.last_seen_at ? renderDetailTimestamp(device.last_seen_at, now) : '<span>Never</span>' },
         { label: 'Advertisement age', value: typeof device.advertisement_age_ms === 'number' && Number.isFinite(device.advertisement_age_ms) ? `${Math.floor(device.advertisement_age_ms / 1000)} seconds` : 'Unavailable', advanced: true },
         { label: 'Reported target', value: device.position ? `${device.position.target_closed_percent}% closed` : 'Unavailable', advanced: true },
         { label: 'Movement feedback', value: motionFeedbackLabel(device.motion_feedback), advanced: true },
@@ -1000,6 +1000,14 @@ export function deviceDetailFields(device, observation, now = Date.now()) {
     if (device.gatt_readiness)
         fields.push(...gattDetailFields(device.gatt_readiness, now));
     return fields;
+}
+function renderDetailTimestamp(value, now) {
+    const timestamp = Date.parse(value);
+    if (!Number.isFinite(timestamp))
+        return '<span>Time unavailable</span>';
+    const date = new Date(timestamp);
+    const absolute = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(date);
+    return `<span class="detail-timestamp"><time datetime="${date.toISOString()}" title="${escapeHtml(absolute)}">${escapeHtml(absolute)}</time><span class="detail-timestamp__relative subtle">${escapeHtml(relativeTimeLabel(value, now))}</span></span>`;
 }
 function gattDetailFields(readiness, now) {
     const fields = [
@@ -1039,7 +1047,8 @@ function calibrationSection(id, device, busy) {
 function roomAssignmentSection(device) {
     const id = device.enrollment.id;
     const encodedId = encodeURIComponent(id);
-    return `<section class="panel room-assignment"><h2>Room</h2><p>Choose where this blind belongs. Choose Unassigned to remove it from a room.</p><form data-room-assignment="${esc(encodedId)}" novalidate>${renderRoomPicker({ id: `device-room-${encodedId}`, rooms: roomNamesFromDevices(state.managed, state.rooms), selectedRoom: device.enrollment.room || null })}<div class="room-assignment__actions">${renderButton({ label: 'Save room', type: 'submit' })}</div></form></section>`;
+    const originalRoomChoice = device.enrollment.room ? `existing:${encodeURIComponent(device.enrollment.room)}` : 'unassigned';
+    return `<section class="panel room-assignment"><h2>Room</h2><p>Choose where this blind belongs. Choose Unassigned to remove it from a room.</p><form data-room-assignment="${esc(encodedId)}" data-original-room-choice="${esc(originalRoomChoice)}" novalidate>${renderRoomPicker({ id: `device-room-${encodedId}`, rooms: roomNamesFromDevices(state.managed, state.rooms), selectedRoom: device.enrollment.room || null, helperText: '' })}<div class="room-assignment__actions">${renderButton({ label: 'Save room', type: 'submit', disabled: true, dataAttribute: 'data-room-assignment-save' })}</div></form></section>`;
 }
 function detailPage(id) {
     const device = state.managed.find(item => item.enrollment.id === id);
@@ -1056,7 +1065,7 @@ function detailPage(id) {
         : '';
     const calibration = calibrationSection(id, device, busy);
     const enrollment = enrollmentConfirmation(id, device);
-    return `${renderPageHeader({ title: device.enrollment.label ?? 'Blind', description: 'The latest observations reported by your blind.', backMarkup: back() })}${roomAssignmentSection(device)}${fields}<p class="message">Position is observed telemetry and may not reflect the current physical position.</p>${advanced}${motorSettings}${calibration}<section class="panel enrollment-actions"><h2>Manage enrollment</h2><p>Remove this blind from your Somaris dashboard. If it is still nearby, it will remain discoverable and can be added again.</p>${enrollment}</section>`;
+    return `${renderPageHeader({ title: device.enrollment.label ?? 'Blind', description: 'The latest observations reported by your blind.', backMarkup: back() })}${fields}<p class="message">Position is observed telemetry and may not reflect the current physical position.</p>${roomAssignmentSection(device)}${advanced}${motorSettings}${calibration}<section class="panel enrollment-actions"><h2>Manage enrollment</h2><p>Remove this blind from your Somaris dashboard. If it is still nearby, it will remain discoverable and can be added again.</p>${enrollment}</section>`;
 }
 export function pageRouteFromHash(hash) {
     const route = hash.replace(/^#/, '') || 'home';
@@ -3778,6 +3787,7 @@ function handleChangedRoomChoice(target) {
     const customField = picker?.querySelector('[data-room-custom-field]');
     if (customField)
         customField.hidden = room.value !== 'custom';
+    syncRoomAssignmentSaveButton(room.closest('[data-room-assignment]'));
     if (room.value === 'custom')
         return true;
     picker?.querySelector('[data-room-custom-input]')?.setAttribute('aria-invalid', 'false');
@@ -3787,6 +3797,17 @@ function handleChangedRoomChoice(target) {
         error.hidden = true;
     }
     return true;
+}
+function syncRoomAssignmentSaveButton(form) {
+    if (!form)
+        return;
+    const room = form.querySelector('[data-room-choice]');
+    const button = form.querySelector('[data-room-assignment-save]');
+    if (!room || !button)
+        return;
+    const custom = form.querySelector('[data-room-custom-input]')?.value.trim() || '';
+    const changed = room.value === 'custom' ? custom.length > 0 : room.value !== form.dataset.originalRoomChoice;
+    button.disabled = !changed;
 }
 function handleChangedPosition(target) {
     const control = closestHtmlElement(target, '[data-position-input]');
@@ -4009,6 +4030,7 @@ if (app) {
             }
             const customRoomInput = closestHtmlElement(event.target, '[data-room-custom-input]');
             if (customRoomInput instanceof HTMLInputElement) {
+                syncRoomAssignmentSaveButton(customRoomInput.closest('[data-room-assignment]'));
                 if (customRoomInput.getAttribute('aria-invalid') === 'true') {
                     const form = customRoomInput.closest('form');
                     if (form)
