@@ -30,7 +30,8 @@ test('rooms page lists room counts and keeps rename and remove actions together'
   assert.equal(page.querySelectorAll('[data-action^="room-rename:"]').length, 2);
   assert.equal(page.querySelectorAll('[data-action^="room-remove:"]').length, 2);
   assert.equal(page.querySelector('[data-action="room-rename:room-living"]')!==null,true);
-  assert.equal(page.querySelector('.back-navigation [data-action="home"]')?.getAttribute('aria-label'), 'Back to blinds');
+  assert.equal(page.querySelector('.back-navigation a')?.textContent, 'Back to blinds');
+  assert.equal(page.querySelector('.back-navigation a')?.getAttribute('href'), '#home');
 });
 
 test('room page reuses accessible rename forms and remove confirmations', () => {

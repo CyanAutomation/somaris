@@ -14,6 +14,7 @@ test('desktop navigation uses real links and compact Settings exits to a visible
   assert.equal(await nav.getByRole('link',{name:'Blinds'}).getAttribute('aria-current'),'page');
   await nav.getByRole('link',{name:'Activity'}).click();
   await page.waitForURL('**/#activity');
+  await page.waitForFunction(()=>document.querySelector('nav[aria-label="Main navigation"] a[href="#activity"]')?.getAttribute('aria-current')==='page');
   assert.equal(await nav.getByRole('link',{name:'Activity'}).getAttribute('aria-current'),'page');
   await nav.getByRole('link',{name:'Settings'}).click();
   await page.waitForURL('**/#settings');
