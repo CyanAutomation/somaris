@@ -1,7 +1,7 @@
 import {after,before,test} from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium,type Browser,type Route} from 'playwright';
-import {openDashboard} from './dashboard-browser.mjs';
+import {openDashboard,batchPreviewForDevices} from './dashboard-browser.mjs';
 
 const now=new Date().toISOString();
 let browser:Browser;
@@ -13,6 +13,50 @@ before(async()=>{
 });
 
 after(async()=>{await browser?.close();});
+
+test('blind status and command timeline use individual API resources',async()=>{
+ const reads:string[]=[];
+ const device={enrollment:{id:'main',logical_id:'main',label:'Main blind',is_simulated:true},availability:'stale',
+  position:{current_closed_percent:25},position_freshness:'fresh',position_observed_at:now,capabilities:{open:true,close:true,stop:true}};
+ const api=async(route:Route):Promise<boolean>=>{
+  const request=route.request(),path=new URL(request.url()).pathname;
+  if(request.method()!=='GET')return false;
+  if(path==='/api/control/v1/devices'){await route.fulfill({json:{data:[device]}});return true;}
+  if(path==='/api/control/v1/devices/main'){
+   reads.push(path);await route.fulfill({json:{data:{...device,availability:'ready'}}});return true;
+  }
+  if(path==='/api/control/v1/devices/main/commands'){
+   reads.push(path);await route.fulfill({json:{data:[{id:'cmd',action:'open',status:'write_acknowledged',accepted_at:now,started_at:now,completed_at:now}]}});return true;
+  }
+  return false;
+ };
+ const page=await openDashboard(browser,'Desktop Chrome',1280,900,api);
+ try{
+  await page.getByRole('button',{name:'Refresh blind status'}).click();
+  await page.getByText('Status refreshed for Main blind.').waitFor();
+  await page.getByRole('button',{name:'View details for Main blind'}).click();
+  await page.locator('.command-history-panel summary').click();
+  await page.getByText('Write acknowledged',{exact:true}).waitFor();
+  await page.getByText('75% open reported',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'Refresh timeline'}).click();
+  await page.waitForFunction(()=>!document.querySelector('.command-history-panel [role="status"]'));
+  assert.deepEqual(reads,['/api/control/v1/devices/main','/api/control/v1/devices/main/commands','/api/control/v1/devices/main/commands']);
+ }finally{await page.close();}
+});
+
+test('server-reported uncertainty locks movement after a dashboard reload while Stop remains available',async()=>{
+ const page=await openDashboard(browser,'Desktop Chrome',1280,900,async route=>{
+  if(route.request().method()!=='GET'||new URL(route.request().url()).pathname!=='/api/control/v1/devices')return false;
+  await route.fulfill({json:{data:[{enrollment:{id:'main',label:'Main blind',is_simulated:true},availability:'ready',movement_reconciliation_required:true,position:{current_closed_percent:50},position_freshness:'fresh',capabilities:{open:true,close:true,stop:true,set_position:true}}]}});
+  return true;
+ });
+ try{
+  const card=page.locator('[data-device-card="main"]');
+  assert.equal(await card.getByRole('button',{name:'Open Main blind',exact:true}).isDisabled(),true);
+  assert.equal(await card.getByRole('button',{name:'Stop Main blind',exact:true}).isEnabled(),true);
+  await card.locator('.card-messages').getByText(/outcome is uncertain/i).waitFor();
+ }finally{await page.close();}
+});
 
 function commandServer(terminalStatus:'write_acknowledged'|'outcome_unknown'='write_acknowledged'){
   let acknowledge=false;
@@ -215,8 +259,30 @@ test('whole-home Open and Close ask before batch requests are sent',async()=>{
    await confirmation.waitFor({state:'visible'});
    await confirmation.getByRole('button',{name:'Cancel',exact:true}).click();
    await confirmation.waitFor({state:'detached'});
+   assert.equal(await page.getByRole('button',{name:new RegExp(`${action} all blinds`)}).evaluate(element=>document.activeElement===element),true);
   }
   assert.deepEqual(requests,[]);
+ }finally{await page.close();}
+});
+
+test('a rejected scope returns to review without duplicate notifications or automatic resubmission',async()=>{
+ let posts=0;
+ const page=await openDashboard(browser,'Desktop Chrome',1280,900,async route=>{
+  const request=route.request();
+  if(request.method()!=='POST'||new URL(request.url()).pathname!=='/api/control/v1/batches')return false;
+  posts++;
+  await route.fulfill({status:409,json:{error:{code:'batch_scope_changed',message:'Blind readiness changed after confirmation.'}}});
+  return true;
+ });
+ try{
+  await page.getByRole('button',{name:/Open all blinds/}).click();
+  const review=page.getByRole('group',{name:'Open all blinds?',exact:true});
+  await review.getByRole('button',{name:'Open all',exact:true}).click();
+  await review.getByText(/membership or readiness changed/i).waitFor();
+  assert.equal(posts,1);
+  assert.equal(await page.locator('.snackbar').count(),0);
+  await review.getByRole('button',{name:'Cancel'}).click();
+  assert.equal(await review.count(),0);
  }finally{await page.close();}
 });
 
@@ -226,6 +292,13 @@ test('batch Cancel stays available when readiness disappears during review',asyn
  const api=async(route:Route):Promise<boolean>=>{
   const request=route.request();
   const path=new URL(request.url()).pathname;
+  if(request.method()==='POST'&&path==='/api/control/v1/batches/preview'){
+   const body=request.postDataJSON() as {action:'open'|'close';room_id?:string};
+   await route.fulfill({json:{data:batchPreviewForDevices(body.action,[{
+    enrollment:{id:'main',label:'Main',room_id:'room-a'},availability:unavailable?'stale':'ready',
+    position:{current_closed_percent:50},position_freshness:'fresh',capabilities:{open:true,close:true},
+   }],body.room_id)}});return true;
+  }
   if(request.method()==='POST'&&path==='/api/control/v1/batches'){
    batchPosts++;
    await route.fulfill({json:{data:{id:'unexpected-batch',action:'open',status:'queued',target_count:1}}});
@@ -251,6 +324,7 @@ test('batch Cancel stays available when readiness disappears during review',asyn
   await page.getByRole('button',{name:/Open all blinds/}).click();
   const confirmation=page.getByRole('group',{name:'Open all blinds?',exact:true});
   await confirmation.waitFor({state:'visible'});
+  assert.equal(await confirmation.getByRole('heading',{name:'Open all blinds?'}).evaluate(element=>document.activeElement===element),true);
   unavailable=true;
   await confirmation.getByRole('button',{name:'Open all',exact:true}).click();
   await page.locator('.batch-preview__members').filter({hasText:/0 ready/}).waitFor();
@@ -258,6 +332,7 @@ test('batch Cancel stays available when readiness disappears during review',asyn
   assert.equal(await cancel.isEnabled(),true);
   await cancel.click();
   assert.equal(await page.getByRole('group',{name:'Open all blinds?',exact:true}).count(),0);
+  assert.equal(await page.locator('.all-blinds-controls').evaluate(element=>document.activeElement===element),true);
   assert.equal(batchPosts,0);
  }finally{await page.close();}
 });

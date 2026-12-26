@@ -807,6 +807,16 @@
           "$ref": "#/components/parameters/DemoSessionCookie"
         }
       ],
+      "get": {
+        "operationId": "getManagedDevice",
+        "summary": "Refresh one enrolled blind's reported status",
+        "description": "Returns the latest observation and batch eligibility. Refreshes a LAN integration when applicable. Bluetooth status uses retained advertisements and command evidence without opening a GATT connection.",
+        "responses": {
+          "200": {"description": "Managed blind status.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ManagedDeviceEnvelope"}}}},
+          "304": {"$ref": "#/components/responses/NotModified"},
+          "404": {"$ref": "#/components/responses/Error"}
+        }
+      },
       "delete": {
         "operationId": "forgetManagedDevice",
         "summary": "Remove a managed-device enrollment",
@@ -953,6 +963,16 @@
           "$ref": "#/components/parameters/DemoSessionCookie"
         }
       ],
+      "get": {
+        "operationId": "listDeviceCommands",
+        "summary": "Read recent commands for one enrolled blind",
+        "description": "Returns up to 20 retained commands, newest first. Acknowledgement confirms a write response and does not confirm movement.",
+        "responses": {
+          "200": {"description": "Recent command records.", "content": {"application/json": {"schema": {"type": "object", "properties": {"data": {"type": "array", "items": {"$ref": "#/components/schemas/Command"}}}}}}},
+          "304": {"$ref": "#/components/responses/NotModified"},
+          "404": {"$ref": "#/components/responses/Error"}
+        }
+      },
       "post": {
         "operationId": "submitBlindCommand",
         "summary": "Queue an open, close, stop, or percentage-position command",
@@ -1225,6 +1245,21 @@
           "$ref": "#/components/parameters/DemoSessionCookie"
         }
       ]
+    },
+    "/api/control/v1/batches/preview": {
+      "parameters": [{"$ref": "#/components/parameters/DemoSessionCookie"}],
+      "post": {
+        "operationId": "previewBlindBatch",
+        "summary": "Review current batch membership and eligibility",
+        "description": "Read-only preview. Submit targets and ready_targets as expected_ready_targets with the same action and room_id to confirm. Submission rechecks both snapshots under the service lock. Fresh endpoints and uncertain writes are excluded from scoped movement batches.",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["action"], "properties": {"action": {"type": "string", "enum": ["open", "close", "stop"]}, "room_id": {"type": "string", "format": "uuid"}}}}}},
+        "responses": {
+          "200": {"description": "Current scope. Targets and ready_targets contain enrollment IDs. Skipped entries contain id, label and reason. Labels maps IDs to display names.", "content": {"application/json": {"schema": {"type": "object", "properties": {"data": {"type": "object", "properties": {"action": {"type": "string", "enum": ["open", "close", "stop"]}, "room_id": {"type": ["string", "null"]}, "targets": {"type": "array", "items": {"type": "string"}}, "ready_targets": {"type": "array", "items": {"type": "string"}}, "skipped": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}, "label": {"type": "string"}, "reason": {"type": "string"}}}}, "labels": {"type": "object", "additionalProperties": {"type": "string"}}}}}}}}},
+          "404": {"$ref": "#/components/responses/Error"},
+          "422": {"$ref": "#/components/responses/Error"}
+        }
+      },
+      "options": {"operationId": "preflightBatchPreview", "summary": "Browser CORS preflight", "responses": {"204": {"description": "Preflight accepted."}, "403": {"$ref": "#/components/responses/Error"}}}
     },
     "/api/control/v1/batches/{id}": {
       "parameters": [
@@ -2061,7 +2096,7 @@
       "put": {
         "operationId": "updateConfigSyncPolicy",
         "summary": "Enable or pause configuration sync",
-        "description": "Requires a same-origin administrator request and the current configuration sync ETag. Enabling requires the exact source and configuration digests, write scope, and settings revision from a fresh server preview; the source is fetched again before the policy is saved. The service never accepts credentials or non-raw GitHub URLs.",
+        "description": "Requires a same-origin administrator request and the current configuration sync ETag. Enabling requires the source and configuration digests and settings revision from a fresh server preview; the source is fetched again before the policy is saved. Sync covers all portable service settings and room configuration. The service never accepts credentials or non-raw GitHub URLs.",
         "parameters": [{"name": "If-Match", "in": "header", "required": true, "description": "ETag from GET /api/control/v1/config-sync.", "schema": {"type": "string"}}, {"$ref": "#/components/parameters/AdminSessionCookie"}],
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ConfigSyncUpdateRequest"}}}},
         "responses": {
@@ -2075,7 +2110,7 @@
       "post": {
         "operationId": "previewConfigSync",
         "summary": "Preview a raw portable configuration source",
-        "description": "Fetches one public raw.githubusercontent.com file using a bounded request, then validates it with the portable v1/v2/v3 parser. Returns source and service digests, the current full-settings/rooms digest and revision, write-scope effects, local drift, and conflicts. Requires same-origin administrator authentication. No state is changed.",
+        "description": "Fetches one public raw.githubusercontent.com file using a bounded request, then validates it with the portable v1/v2/v3 parser. Returns source and service digests, the current full-settings/rooms digest and revision, configuration changes, local drift, and conflicts. Requires same-origin administrator authentication. No state is changed.",
         "parameters": [{"$ref": "#/components/parameters/AdminSessionCookie"}],
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ConfigSyncPreviewRequest"}}}},
         "responses": {
@@ -3362,6 +3397,15 @@
           "capabilities": {
             "$ref": "#/components/schemas/DeviceCapabilities",
             "description": "Operations supported by Somaris for this managed device."
+          },
+          "batch_eligibility": {
+            "type": "object",
+            "description": "Current scoped batch exclusion reasons by action. A null value means eligible. Preview again before submitting.",
+            "additionalProperties": {"type": ["string", "null"]}
+          },
+          "movement_reconciliation_required": {
+            "type": "boolean",
+            "description": "A possibly sent command requires a newer fresh position observation before another movement. Stop remains available."
           },
           "calibration_mode_active": {
             "type": "boolean",
@@ -4792,10 +4836,10 @@
       "ConfigSyncPreviewRequest": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["source_url", "scope"],
+        "required": ["source_url"],
         "properties": {
           "source_url": {"type": "string", "format": "uri", "pattern": "^https://raw\\.githubusercontent\\.com/"},
-          "scope": {"$ref": "#/components/schemas/ConfigSyncWriteScope"}
+          "scope": {"$ref": "#/components/schemas/ConfigSyncWriteScope", "deprecated": true, "description": "Legacy clients may send only the complete portable scope."}
         }
       },
       "ConfigSyncUpdateRequest": {
@@ -4805,13 +4849,13 @@
         "properties": {
           "enabled": {"type": "boolean"},
           "source_url": {"type": "string", "format": "uri", "pattern": "^https://raw\\.githubusercontent\\.com/"},
-          "scope": {"$ref": "#/components/schemas/ConfigSyncWriteScope"},
+          "scope": {"$ref": "#/components/schemas/ConfigSyncWriteScope", "deprecated": true, "description": "Legacy clients may send only the complete portable scope when enabling."},
           "source_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
           "service_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
           "settings_revision": {"type": "integer", "minimum": 0},
           "configuration_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
         },
-        "description": "When enabled is true, source_url, scope, source_sha256, service_sha256, settings_revision, and configuration_sha256 must exactly match a fresh server preview. When disabled, source_url and scope are optional."
+        "description": "When enabled is true, source_url, source_sha256, service_sha256, settings_revision, and configuration_sha256 must exactly match a fresh server preview. Sync covers all portable service settings and room configuration. When disabled, source_url is optional."
       },
       "ConfigSyncStatus": {
         "type": "object",

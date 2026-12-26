@@ -18,7 +18,7 @@ const preview:ConfigSyncPreview={
 };
 
 function snapshot(overrides:Partial<ConfigSyncManagementSnapshot>={}):ConfigSyncManagementSnapshot {
- return {sourceUrl:'',scope:{settings:[],room_configuration:false},status,preview:null,previewReady:false,canEnable:false,pendingAction:null,error:null,...overrides};
+ return {sourceUrl:'',status,preview:null,previewReady:false,canEnable:false,pendingAction:null,error:null,...overrides};
 }
 
 function markup(value:ConfigSyncManagementSnapshot,demoMode=false,authenticated=true){
@@ -29,14 +29,13 @@ function textAt(root:ParentNode,selector:string):string {
  return root.querySelector(selector)!.textContent!;
 }
 
-test('sync controls start with no write scope and expose labels for source and scope',()=>{
+test('sync controls expose the source without individual write scopes',()=>{
  const section=markup(snapshot());
  assert.equal(section.querySelector('[data-config-sync-preview]')!==null,true);
  assert.equal(section.querySelector('#config-sync-source')?.getAttribute('aria-label'),null);
  assert.equal(section.querySelector('label[for="config-sync-source"]')?.textContent?.includes('Public raw GitHub file URL'),true);
- assert.equal(section.querySelector('fieldset legend')?.textContent,'Allowed write scope');
- assert.deepEqual([...section.querySelectorAll<HTMLInputElement>('[data-config-sync-setting], [data-config-sync-rooms]')].filter(input=>input.checked),[]);
- assert.equal(section.querySelector<HTMLButtonElement>('[data-config-sync-preview-submit]')?.disabled,true);
+ assert.equal(section.querySelector('fieldset'),null);
+ assert.equal(section.querySelector<HTMLButtonElement>('[data-config-sync-preview-submit]')?.disabled,false);
 });
 
 test('demo and unauthenticated views never expose sync write controls',()=>{

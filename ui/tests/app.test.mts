@@ -732,7 +732,7 @@ test('percent-open controls convert to the unchanged percent-closed command cont
  assert.equal(closedPercentFromOpenPercent(0),100);
  assert.equal(closedPercentFromOpenPercent(25),75);
  assert.equal(closedPercentFromOpenPercent(100),0);
- assert.equal(positionCommandMessage(50),'Moving to 50% open…');
+ assert.equal(positionCommandMessage(50),'Requested 50% open. Waiting for command status…');
 });
 test('command poll failure refreshes position before movement controls unlock', async()=>{
  const id='blind-1';

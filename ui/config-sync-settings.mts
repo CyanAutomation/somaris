@@ -1,13 +1,8 @@
-import type {ConfigSyncPreview, ConfigSyncSettingKey, ConfigSyncStatus, ConfigSyncWriteScope} from './types.mjs';
-
-const settingKeys:readonly ConfigSyncSettingKey[]=[
- 'simulator_enabled','log_level','history_api_enabled','history_retention','queue_max_outstanding',
- 'queue_max_queued_per_device','adapter_concurrency','adapter_scan_window_ms','queue_wait_timeout_seconds',
-];
+import type {ConfigSyncPreview, ConfigSyncStatus} from './types.mjs';
 
 export interface ConfigSyncManagementTransport {
  readStatus():Promise<{data:ConfigSyncStatus;etag:string|null}>;
- preview(request:{source_url:string;scope:ConfigSyncWriteScope}):Promise<{data:ConfigSyncPreview}>;
+ preview(request:{source_url:string}):Promise<{data:ConfigSyncPreview}>;
  updatePolicy(request:ConfigSyncPolicyUpdateRequest,etag:string):Promise<{data:ConfigSyncStatus;etag:string|null}>;
  checkNow(etag:string):Promise<{data:ConfigSyncStatus;etag:string|null}>;
 }
@@ -15,7 +10,6 @@ export interface ConfigSyncManagementTransport {
 export interface ConfigSyncPolicyUpdateRequest {
  enabled:boolean;
  source_url?:string;
- scope?:ConfigSyncWriteScope;
  source_sha256?:string;
  service_sha256?:string;
  settings_revision?:number;
@@ -24,7 +18,6 @@ export interface ConfigSyncPolicyUpdateRequest {
 
 export interface ConfigSyncManagementSnapshot {
  sourceUrl:string;
- scope:ConfigSyncWriteScope;
  status:ConfigSyncStatus|null;
  preview:ConfigSyncPreview|null;
  previewReady:boolean;
@@ -35,10 +28,6 @@ export interface ConfigSyncManagementSnapshot {
 
 type PreviewOutcome='ready'|'failed'|'stale';
 type ApiError=Error&{status?:number};
-
-function isSettingKey(value:string):value is ConfigSyncSettingKey {
- return settingKeys.includes(value as ConfigSyncSettingKey);
-}
 
 export function normalizeRawSyncSource(input:string):string {
  const value=input.trim();
@@ -60,16 +49,6 @@ export function normalizeRawSyncSource(input:string):string {
  return url.href;
 }
 
-function cloneScope(scope:ConfigSyncWriteScope):ConfigSyncWriteScope {
- const settings=[...new Set(scope.settings.filter(isSettingKey))].sort((left,right)=>settingKeys.indexOf(left)-settingKeys.indexOf(right));
- return {settings,room_configuration:scope.room_configuration===true};
-}
-
-function sameScope(left:ConfigSyncWriteScope,right:ConfigSyncWriteScope):boolean {
- return left.room_configuration===right.room_configuration&&left.settings.length===right.settings.length
-  &&left.settings.every((value,index)=>value===right.settings[index]);
-}
-
 function errorText(error:unknown):string {
  return error instanceof Error?error.message:String(error);
 }
@@ -78,7 +57,6 @@ export class ConfigSyncManagementSession {
  #generation=0;
  #statusGeneration=0;
  #sourceUrl='';
- #scope:ConfigSyncWriteScope={settings:[],room_configuration:false};
  #status:ConfigSyncStatus|null=null;
  #etag:string|null=null;
  #preview:ConfigSyncPreview|null=null;
@@ -92,8 +70,7 @@ export class ConfigSyncManagementSession {
    &&this.#preview!.management_revision===this.#status?.management_revision;
   return {
    sourceUrl:this.#sourceUrl,
-   scope:cloneScope(this.#scope),
-   status:this.#status?{...this.#status,scope:cloneScope(this.#status.scope)}:null,
+   status:this.#status?{...this.#status,scope:{...this.#status.scope,settings:[...this.#status.scope.settings]}}:null,
    preview:previewReady?this.#preview:null,
    previewReady,
    canEnable,
@@ -102,11 +79,9 @@ export class ConfigSyncManagementSession {
   };
  }
 
- setDraft(sourceUrl:string,scope:ConfigSyncWriteScope):void {
-  const nextScope=cloneScope(scope);
-  if(sourceUrl===this.#sourceUrl&&sameScope(nextScope,this.#scope))return;
+ setDraft(sourceUrl:string):void {
+  if(sourceUrl===this.#sourceUrl)return;
   this.#sourceUrl=sourceUrl;
-  this.#scope=nextScope;
   this.#generation++;
   this.#preview=null;
   this.#previewGeneration=null;
@@ -122,7 +97,6 @@ export class ConfigSyncManagementSession {
    this.#etag=response.etag;
    if(this.#generation===0&&!this.#sourceUrl&&response.data.source_url){
     this.#sourceUrl=response.data.source_url;
-    this.#scope=cloneScope(response.data.scope);
    }
    if(this.#preview&&this.#preview.management_revision!==response.data.management_revision){
     this.#preview=null;
@@ -145,13 +119,8 @@ export class ConfigSyncManagementSession {
   let sourceUrl:string;
   try{sourceUrl=normalizeRawSyncSource(this.#sourceUrl);}
   catch(error){this.#error=errorText(error);this.#pendingAction=null;return 'failed';}
-  if(this.#scope.settings.length===0&&!this.#scope.room_configuration){
-   this.#error='Choose at least one setting or room configuration before previewing.';
-   this.#pendingAction=null;
-   return 'failed';
-  }
   try{
-   const response=await transport.preview({source_url:sourceUrl,scope:cloneScope(this.#scope)});
+   const response=await transport.preview({source_url:sourceUrl});
    if(generation!==this.#generation)return 'stale';
    this.#preview=response.data;
    this.#previewGeneration=generation;
@@ -195,7 +164,7 @@ export class ConfigSyncManagementSession {
   this.#error=null;
   try{
    const response=await transport.updatePolicy({
-    enabled:true,source_url:preview.source_url,scope:cloneScope(preview.scope),source_sha256:preview.source_sha256,
+    enabled:true,source_url:preview.source_url,source_sha256:preview.source_sha256,
     service_sha256:preview.service_sha256,settings_revision:preview.settings_revision,configuration_sha256:preview.configuration_sha256,
    },this.#etag);
    this.#status=response.data;

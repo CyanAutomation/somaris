@@ -1,9 +1,33 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {buildBatchScopePreview,sameBatchScope} from '../batch-scope.mjs';
+import {buildBatchScopePreview,batchScopeFromServer,sameBatchScope} from '../batch-scope.mjs';
 import type {ManagedDevice} from '../types.mjs';
 
 const device=(id:string,overrides:Partial<ManagedDevice>={}):ManagedDevice=>({enrollment:{id,label:`Blind ${id}`},availability:'ready',...overrides});
+
+test('server preview supplies the exact confirmed membership and exclusions',()=>{
+ const preview=batchScopeFromServer({action:'open',room_id:'room',targets:['a','b'],ready_targets:['b'],
+  skipped:[{id:'a',label:'A',reason:'already_open'}],labels:{a:'A',b:'B'}},'Room');
+ assert.deepEqual(preview.targetIds,['a','b']);
+ assert.deepEqual(preview.readyTargets,[{id:'b',label:'B'}]);
+ assert.deepEqual(preview.excluded,[{id:'a',label:'A',reason:'already_open'}]);
+ assert.equal(preview.roomName,'Room');
+});
+
+test('server preview accepts Stop while preserving its scope',()=>{
+ const preview=batchScopeFromServer({action:'stop',targets:['a'],ready_targets:['a'],skipped:[],labels:{a:'A'}});
+ assert.equal(preview.action,'stop');
+ assert.deepEqual(preview.readyTargets,[{id:'a',label:'A'}]);
+});
+
+test('local movement previews exclude devices requiring position reconciliation',()=>{
+ const devices=[device('uncertain',{movement_reconciliation_required:true}),device('ready')];
+ for(const action of ['open','close'] as const){
+  const preview=buildBatchScopePreview({action,devices});
+  assert.deepEqual(preview.expectedReadyIds,['ready']);
+  assert.deepEqual(preview.excluded.map(item=>[item.id,item.reason]),[['uncertain','outcome_uncertain']]);
+ }
+});
 
 test('batch preview records exact membership, ready targets and exclusion reasons',()=>{
  const preview=buildBatchScopePreview({action:'open',devices:[

@@ -163,7 +163,7 @@ test('settings sections deep-link, update navigation state, and support browser 
  }finally{await page.close();}
 });
 
-test('configuration sync requires an explicit scope, shows the server preview, and enables with its digests',async()=>{
+test('configuration sync previews the complete configuration and enables with its digests',async()=>{
  const calls:Array<{method:string;path:string;body:unknown;etag:string|null}> = [];
  const syncStatus={enabled:false,source_url:null,scope:{settings:[],room_configuration:false},status:'disabled',management_revision:0,
   last_source_sha256:null,last_service_sha256:null,last_checked_at:null,last_successful_apply_at:null,next_check_at:null,last_error_code:null};
@@ -189,19 +189,19 @@ test('configuration sync requires an explicit scope, shows the server preview, a
   const source=page.getByLabel('Public raw GitHub file URL');
   await source.waitFor();
   assert.deepEqual(await page.locator('[data-config-sync-setting]:checked, [data-config-sync-rooms]:checked').count(),0);
-  assert.equal(await page.locator('[data-config-sync-preview-submit]').isDisabled(),true);
+  assert.equal(await page.locator('[data-config-sync-preview-submit]').isEnabled(),true);
   await source.fill(syncPreview.source_url);
-  await page.locator('[data-config-sync-setting][value="log_level"]').check();
   await page.getByRole('button',{name:'Preview source'}).click();
   await page.getByRole('heading',{name:'Server preview'}).waitFor();
+  await page.locator('.config-sync-preview .diagnostic-disclosure summary').click();
   assert.match(await page.locator('.config-sync-preview').innerText(),/Raw source SHA-256/);
   assert.match(await page.locator('.config-sync-preview').innerText(),/Log level: info → warn/);
   await page.getByRole('button',{name:'Enable automatic sync'}).click();
   await page.getByText('Automatic configuration sync enabled.').waitFor();
   const previewCall=calls.find(call=>call.path.endsWith('/preview'));
   const enableCall=calls.find(call=>call.method==='PUT');
-  assert.deepEqual(previewCall?.body,{source_url:syncPreview.source_url,scope:{settings:['log_level'],room_configuration:false}});
-  assert.deepEqual(enableCall?.body,{enabled:true,source_url:syncPreview.source_url,scope:syncPreview.scope,source_sha256:syncPreview.source_sha256,
+  assert.deepEqual(previewCall?.body,{source_url:syncPreview.source_url});
+  assert.deepEqual(enableCall?.body,{enabled:true,source_url:syncPreview.source_url,source_sha256:syncPreview.source_sha256,
    service_sha256:syncPreview.service_sha256,settings_revision:syncPreview.settings_revision,configuration_sha256:syncPreview.configuration_sha256});
   assert.equal(enableCall?.etag,'"config-sync-0"');
  }finally{await page.close();}

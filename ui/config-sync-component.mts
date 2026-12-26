@@ -1,18 +1,19 @@
 import {escapeHtml} from './escape.mjs';
 import {renderButton} from './components.mjs';
+import {renderDiagnosticDisclosure} from './primitives.mjs';
 import type {ConfigSyncManagementSnapshot} from './config-sync-settings.mjs';
 import type {ConfigSyncSettingKey, ConfigSyncStatus} from './types.mjs';
 
-const settingLabels:readonly {key:ConfigSyncSettingKey;label:string;note:string}[]=[
- {key:'simulator_enabled',label:'Simulators',note:'Changes simulated device availability.'},
- {key:'log_level',label:'Log level',note:'Controls service logging.'},
- {key:'history_api_enabled',label:'Blind history',note:'Enables or disables saved blind history.'},
- {key:'history_retention',label:'History retention',note:'Can prune older history when reduced.'},
- {key:'queue_max_outstanding',label:'Maximum outstanding commands',note:'Changes command queue capacity.'},
- {key:'queue_max_queued_per_device',label:'Queued commands per blind',note:'Changes per-device command queue capacity.'},
- {key:'adapter_concurrency',label:'Bluetooth concurrency',note:'Requires a service restart to take effect.'},
- {key:'adapter_scan_window_ms',label:'Bluetooth scan window',note:'Changes device discovery timing.'},
- {key:'queue_wait_timeout_seconds',label:'Queue wait timeout',note:'Changes how long commands can wait.'},
+const settingLabels:readonly {key:ConfigSyncSettingKey;label:string}[]=[
+ {key:'simulator_enabled',label:'Simulators'},
+ {key:'log_level',label:'Log level'},
+ {key:'history_api_enabled',label:'Blind history'},
+ {key:'history_retention',label:'History retention'},
+ {key:'queue_max_outstanding',label:'Maximum outstanding commands'},
+ {key:'queue_max_queued_per_device',label:'Queued commands per blind'},
+ {key:'adapter_concurrency',label:'Bluetooth concurrency'},
+ {key:'adapter_scan_window_ms',label:'Bluetooth scan window'},
+ {key:'queue_wait_timeout_seconds',label:'Queue wait timeout'},
 ];
 
 const statusLabels:Record<NonNullable<ConfigSyncManagementSnapshot['status']>['status'],string>={
@@ -28,6 +29,7 @@ const errorMessages:Record<string,string>={
  redirect_rejected:'The source redirected. Choose a direct raw file URL.',
  source_invalid_config:'The source is not a supported portable configuration.',
  commit_outcome_unknown:'A previous write has an unknown outcome. Sync is paused for manual reconciliation.',
+ scope_review_required:'The previous sync approval covered only selected settings. Review the complete configuration before enabling sync again.',
 };
 
 export function renderConfigSyncSection({snapshot,demoMode,authenticated,authError}: {
@@ -54,22 +56,18 @@ function renderAuthenticatedSyncSection(id:string,snapshot:ConfigSyncManagementS
  const preview=snapshot.preview?renderPreview(snapshot):'';
  return `<section class="panel config-sync" aria-labelledby="${id}">
   <h3 id="${id}">Git configuration sync</h3>
-  <p class="subtle">Preview a public raw GitHub file and explicitly choose the settings or room configuration Somaris may apply. Omitted source values keep their current local values. This never moves blinds or restarts the service.</p>
+  <p class="subtle">Preview a public raw GitHub file. Sync applies all supported service settings and room presentation together. Omitted values stay unchanged, and deployment settings take precedence. This never moves blinds or restarts the service.</p>
   ${status}${error}${renderConfigSyncForm(snapshot)}${preview}${renderConfigSyncActions(snapshot)}
  </section>`;
 }
 
 function renderConfigSyncForm(snapshot:ConfigSyncManagementSnapshot):string {
- const scope=snapshot.scope;
  const source=escapeHtml(snapshot.sourceUrl);
  const pending=snapshot.pendingAction!==null;
  const disabled=pending?' disabled':'';
- const scopeInputs=settingLabels.map(({key,label,note})=>`<label class="config-sync-scope-item"><input type="checkbox" name="settings" value="${key}" data-config-sync-setting${scope.settings.includes(key)?' checked':''}${disabled}><span><strong>${label}</strong><small>${note}</small></span></label>`).join('');
- const noScope=scope.settings.length===0&&!scope.room_configuration;
  return `<form data-config-sync-preview>
    <label class="field" for="config-sync-source"><span>Public raw GitHub file URL</span><input id="config-sync-source" name="source_url" type="url" maxlength="2048" autocomplete="off" spellcheck="false" placeholder="https://raw.githubusercontent.com/owner/repo/main/somaris.json" value="${source}" required data-config-sync-source${disabled}></label>
-   <fieldset class="config-sync-scope"${disabled}><legend>Allowed write scope</legend><p class="subtle">Nothing is selected by default. Deployment-managed settings are skipped by the server.</p><div class="config-sync-scope-grid">${scopeInputs}<label class="config-sync-scope-item"><input type="checkbox" name="room_configuration" value="true" data-config-sync-rooms${scope.room_configuration?' checked':''}${disabled}><span><strong>Room names and presentation</strong><small>Allows room creation, rename, color, icon, and display order. Existing assignments are unchanged.</small></span></label></div></fieldset>
-   ${renderButton({label:pending&&snapshot.pendingAction==='preview'?'Previewing…':'Preview source',type:'submit',disabled:pending||noScope,dataAttribute:'data-config-sync-preview-submit'})}
+   ${renderButton({label:pending&&snapshot.pendingAction==='preview'?'Previewing…':'Preview source',type:'submit',disabled:pending,dataAttribute:'data-config-sync-preview-submit'})}
   </form>`;
 }
 
@@ -94,7 +92,7 @@ function renderEnableSyncAction(canEnable:boolean,pending:boolean,action:ConfigS
 function renderStatus(snapshot:ConfigSyncManagementSnapshot):string {
  const status=snapshot.status;
  if(!status)return '<p class="subtle" role="status">Loading local sync status…</p>';
- return `<section class="config-sync-status" aria-label="Configuration sync status">${renderStatusLabel(status)}${renderStatusSource(status)}<p><strong>Allowed scope:</strong> ${escapeHtml(renderScopeLabel(status))}</p>${renderStatusTimes(status)}${renderStatusDigests(status)}${renderStatusNote(status)}</section>`;
+ return `<section class="config-sync-status" aria-label="Configuration sync status">${renderStatusLabel(status)}${renderStatusSource(status)}${renderStatusTimes(status)}${renderStatusDigests(status)}${renderStatusNote(status)}</section>`;
 }
 
 function renderStatusLabel(status:ConfigSyncStatus):string {
@@ -107,23 +105,15 @@ function renderStatusSource(status:ConfigSyncStatus):string {
  return `<p><strong>Saved source:</strong> <code>${escapeHtml(status.source_url)}</code></p>`;
 }
 
-function renderScopeLabel(status:ConfigSyncStatus):string {
- const settings=status.scope.settings.map(key=>settingLabels.find(item=>item.key===key)?.label||key).join(', ')||'No settings';
- const rooms=status.scope.room_configuration?`${status.scope.settings.length?', ':''}room configuration`:'';
- return `${settings}${rooms}`;
-}
-
 function renderStatusTimes(status:ConfigSyncStatus):string {
  return `${timeRow('Last check',status.last_checked_at)}${timeRow('Last applied',status.last_successful_apply_at)}${timeRow('Next check',status.next_check_at)}`;
 }
 
 function renderStatusDigests(status:ConfigSyncStatus):string {
- return `${digestRow('Last source SHA-256',status.last_source_sha256)}${digestRow('Last service SHA-256',status.last_service_sha256)}`;
-}
-
-function digestRow(label:string,digest:string|null):string {
- if(!digest)return '';
- return `<p><strong>${label}:</strong> <code>${escapeHtml(digest)}</code></p>`;
+ return renderDiagnosticDisclosure([
+  ...(status.last_source_sha256?[{id:'sync-last-source',label:'Last source SHA-256',value:status.last_source_sha256}]:[]),
+  ...(status.last_service_sha256?[{id:'sync-last-service',label:'Last service SHA-256',value:status.last_service_sha256}]:[]),
+ ]);
 }
 
 function renderStatusNote(status:ConfigSyncStatus):string {
@@ -147,13 +137,12 @@ function renderPreview(snapshot:ConfigSyncManagementSnapshot):string {
  ];
  const lists=[
   listSection('Skipped deployment-managed settings',preview.skipped_environment_settings),
-  listSection('Settings outside this write scope',preview.excluded_source_settings),
   listSection('Pending restart',preview.pending_restart),
   listSection('Local changes preserved',preview.local_changes),
   listSection('Conflicts',preview.conflicts,'warn'),
  ];
  const conflict=preview.conflicts.length>0;
- return `<section class="config-sync-preview" aria-labelledby="config-sync-preview-heading"><h4 id="config-sync-preview-heading">Server preview</h4><p><strong>Source schema:</strong> v${escapeHtml(String(preview.source_schema_version))}</p><p><strong>Raw source SHA-256:</strong> <code>${escapeHtml(preview.source_sha256)}</code></p><p><strong>Service SHA-256:</strong> <code>${escapeHtml(preview.service_sha256)}</code></p><p><strong>Configuration revision:</strong> ${escapeHtml(String(preview.settings_revision))}</p>${changes.length?`<h5>Changes (${changes.length})</h5><ul>${changes.join('')}</ul>`:'<p class="subtle">No service changes are needed for this scope.</p>'}${lists.join('')}${preview.ignored_browser_preferences?'<p class="subtle">Browser appearance preferences are ignored by service sync.</p>':''}${conflict?'<p class="message warn" role="status">Resolve local conflicts before enabling automatic sync.</p>':''}</section>`;
+ return `<section class="config-sync-preview" aria-labelledby="config-sync-preview-heading"><h4 id="config-sync-preview-heading">Server preview</h4>${changes.length?`<h5>Changes (${changes.length})</h5><ul>${changes.join('')}</ul>`:'<p class="subtle">No service changes are needed.</p>'}${lists.join('')}${preview.ignored_browser_preferences?'<p class="subtle">Browser appearance preferences are ignored by service sync.</p>':''}${conflict?'<p class="message warn" role="status">Resolve local conflicts before enabling automatic sync.</p>':''}${renderDiagnosticDisclosure([{id:'sync-preview-schema',label:'Source schema',value:`v${preview.source_schema_version}`},{id:'sync-preview-source',label:'Raw source SHA-256',value:preview.source_sha256},{id:'sync-preview-service',label:'Service SHA-256',value:preview.service_sha256},{id:'sync-preview-revision',label:'Configuration revision',value:String(preview.settings_revision)}])}</section>`;
 }
 
 function listSection(label:string,values:readonly string[],tone=''):string {

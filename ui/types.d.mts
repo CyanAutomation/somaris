@@ -53,6 +53,8 @@ export interface ManagedDevice {
   gatt_readiness?: GattReadiness | null;
   motion_feedback?: MotionFeedback | null;
   capabilities?: Record<string, boolean>;
+  batch_eligibility?: Partial<Record<'open'|'close'|'stop',string|null>>;
+  movement_reconciliation_required?: boolean;
   calibration_mode_active?: boolean;
   battery?: BatteryReading | null;
 }

@@ -1,6 +1,6 @@
 import { renderBackButton, renderButton, renderChoiceField, renderConfirmationPanel, renderEmptyState, renderNumberField, renderPageHeader, renderRoomBlindList, renderRoomIconPicker, renderRoomManagementCard, renderTextField, } from './components.mjs';
 import { escapeHtml } from './escape.mjs';
-export function renderRoomsPage({ rooms, devices = [], editingRoomName, editingRoomPresentationId = null, confirmingRoomRemoval, creatingRoom = false, selectedRoomName = null, mobileMode = false }) {
+export function renderRoomsPage({ rooms, devices = [], editingRoomName, editingRoomPresentationId = null, confirmingRoomRemoval, creatingRoom = false, selectedRoomName = null, mobileMode = false, batchMarkupForRoom }) {
     const createAction = renderButton({ label: 'Create room', action: 'room-create', variant: 'secondary' });
     const header = renderPageHeader({
         title: 'Rooms',
@@ -34,7 +34,7 @@ export function renderRoomsPage({ rooms, devices = [], editingRoomName, editingR
         ? manageableRooms.filter(room => room.name === selectedRoomName)
         : mobileMode ? manageableRooms.slice(0, 1) : manageableRooms;
     const cards = (creatingRoom ? [] : visibleRooms)
-        .map(room => renderRoomCard(room, devices, editingRoomName, editingRoomPresentationId, confirmingRoomRemoval))
+        .map(room => renderRoomCard(room, devices, editingRoomName, editingRoomPresentationId, confirmingRoomRemoval, batchMarkupForRoom))
         .join('');
     const roomPicker = mobileMode && !creatingRoom && manageableRooms.length > 1 ? renderChoiceField({
         id: 'mobile-room-picker', label: 'Choose a room', name: 'room', selectedValue: visibleRooms[0]?.name || '',
@@ -53,7 +53,7 @@ const roomColorOptions = [
     { value: 'rose', label: 'Rose' },
     { value: 'violet', label: 'Violet' },
 ];
-function renderRoomCard(room, devices, editingRoomName, editingPresentationId, confirmingRoomRemoval) {
+function renderRoomCard(room, devices, editingRoomName, editingPresentationId, confirmingRoomRemoval, batchMarkupForRoom) {
     const identifier = room.id || room.name;
     const encoded = encodeURIComponent(identifier);
     const editing = editingRoomName === identifier;
@@ -67,7 +67,7 @@ function renderRoomCard(room, devices, editingRoomName, editingPresentationId, c
         blindCount: room.blind_count,
         presentation: room.presentation,
         actionsMarkup: renderRoomActions(encoded, editing || editingPresentation || confirming),
-        managementMarkup: `${renderRoomEditor(room, encoded, editing, editingPresentation, confirming)}${renderRoomBlindList({ roomName: room.name, labels: assignedBlinds })}`,
+        managementMarkup: `${!editing && !editingPresentation && !confirming && room.id ? batchMarkupForRoom?.(room.id) || '' : ''}${renderRoomEditor(room, encoded, editing, editingPresentation, confirming)}${renderRoomBlindList({ roomName: room.name, labels: assignedBlinds })}`,
     });
 }
 function renderRoomActions(encoded, editing) {

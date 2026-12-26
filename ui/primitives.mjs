@@ -1,4 +1,16 @@
 import { escapeHtml } from './escape.mjs';
+export function renderEvidenceTimeline(items) {
+    if (!items.length)
+        return '<p class="subtle">No command history is available.</p>';
+    return `<ol class="evidence-timeline">${items.map(item => {
+        const time = item.at && Number.isFinite(Date.parse(item.at)) ? new Date(item.at) : null;
+        return `<li><strong>${escapeHtml(item.label)}</strong>${item.detail ? `<span>${escapeHtml(item.detail)}</span>` : ''}${time ? `<time datetime="${time.toISOString()}">${escapeHtml(time.toLocaleString())}</time>` : ''}</li>`;
+    }).join('')}</ol>`;
+}
+export function renderDiagnosticDisclosure(items) {
+    const rows = items.filter(item => /^[a-z][a-z0-9-]*$/.test(item.id)).map(item => `<div class="diagnostic-row"><span>${escapeHtml(item.label)}</span><code id="${item.id}">${escapeHtml(item.value)}</code><button type="button" class="button secondary" data-action="copy-diagnostic:${item.id}" aria-label="Copy ${escapeHtml(item.label)}">Copy</button></div>`);
+    return rows.length ? `<details class="disclosure diagnostic-disclosure"><summary class="disclosure__trigger">Technical identifiers</summary><div class="disclosure__content">${rows.join('')}</div></details>` : '';
+}
 export function renderStatusMessage({ message, role = 'status', tone = '', dataAttribute }) {
     const safeDataAttribute = dataAttribute && /^data-[a-z0-9-]+$/.test(dataAttribute) ? ` ${dataAttribute}=""` : '';
     const safeTone = tone ? ` message ${escapeHtml(tone)}` : '';
