@@ -18,13 +18,14 @@ test('empty Activity filters explain the result and offer a clear action',async(
  const page=await openDashboard(browser,'Desktop Chrome',1280,900,onlyMovement);
  try{
   await page.goto('http://somaris.test/#activity');
+  await page.locator('.activity-item').first().waitFor({state:'visible'});
   await page.getByRole('button',{name:'Setup & rooms'}).click();
   assert.match(await page.locator('.activity-empty').innerText(),/No setup or room activity/);
   const clear=page.getByRole('button',{name:'Clear filters'});
   assert.ok(await clear.isVisible());
+  assert.equal(await clear.isEnabled(),true);
+  assert.equal(await page.getByRole('button',{name:'Setup & rooms'}).getAttribute('aria-pressed'),'true');
   assert.equal(await page.locator('.activity-item').count(),0);
-  assert.equal(await page.getByRole('button',{name:'Setup & rooms'}).evaluate(button=>getComputedStyle(button).borderTopStyle),'double');
-  assert.equal(await page.getByRole('button',{name:'Setup & rooms'}).evaluate(button=>getComputedStyle(button).borderTopWidth),'2px');
   await clear.click();
   assert.equal(await page.locator('.activity-item').count(),1);
   assert.equal(await page.getByRole('button',{name:'All activity'}).getAttribute('aria-pressed'),'true');
