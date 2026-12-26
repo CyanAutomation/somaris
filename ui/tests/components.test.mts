@@ -29,6 +29,8 @@ import {
   renderRoomSection,
   renderThemePreferenceControl,
   renderDemoBanner,
+  renderDesktopTabs,
+  blindLabelWithoutRoom,
   renderPositionPreset,
   renderServiceSummary,
   renderConfirmationPanel,
@@ -40,6 +42,7 @@ import {
   renderDisclosure,
   renderDeviceList,
   renderPageHeader,
+  renderBackButton,
   renderEnrollmentConfirmation,
   renderRoomManagementCard,
   renderRoomIconPicker,
@@ -269,8 +272,8 @@ test('percentage-position control consistently uses percent open while preservin
   assert.match(controls, /type="range" min="0" max="100" step="1" value="53"/);
   assert.match(controls, /aria-label="Target position for Hallway in percent open"/);
   assert.match(controls, /data-position-output="blind-1">53%/);
-  assert.match(controls, /<span class="position-end position-end--closed">Closed<\/span>/);
-  assert.match(controls, /<span class="position-end position-end--open">Open<\/span>/);
+  assert.match(controls, /<span class="position-end position-end--closed">Closed · 0%<\/span>/);
+  assert.match(controls, /<span class="position-end position-end--open">Open · 100%<\/span>/);
   assert.match(controls, /data-position-preset="blind-1:50"/);
   assert.match(controls, /aria-label="Move Hallway to 50% open"/);
   assert.doesNotMatch(controls, /position-submit|Move to selected position/);
@@ -466,6 +469,13 @@ test('page header and room management card compose shared accessible primitives'
   assert.equal(room.querySelector('[data-room-management-count]')?.textContent, '2 blinds');
   assert.equal(room.querySelector('.room-management-card__actions button')?.textContent, 'Rename');
   assert.equal(room.querySelector('[aria-labelledby]')?.getAttribute('aria-labelledby'), room.querySelector('h2')?.getAttribute('id'));
+});
+
+test('back navigation keeps its visible label in a regular link layout', () => {
+  const back = parseMarkup(renderBackButton()).querySelector('a');
+  assert.equal(back?.textContent?.trim(), 'Back to blinds');
+  assert.equal(back?.getAttribute('href'), '#home');
+  assert.doesNotMatch(back?.getAttribute('class') || '', /icon-link-button/);
 });
 
 test('file input and portable configuration preview reuse accessible UI primitives',()=>{
@@ -1043,8 +1053,8 @@ test('theme control stays in the topbar and display preference lives in Settings
  assert.deepEqual([...theme?.options||[]].map(option=>option.value),['auto','dark','light','high-contrast']);
  assert.equal(root.querySelector('#theme-menu-toggle'),null);
  assert.equal(root.querySelector('#theme-menu'),null);
- assert.equal(root.querySelector('[data-action="settings"]')?.getAttribute('aria-label'),'Settings');
- assert.equal(root.querySelector('[data-action="settings"]')?.querySelector('svg')?.getAttribute('data-icon'),'settings');
+ assert.equal(root.querySelector('[data-action="settings"]'),null);
+ assert.equal(parseMarkup(renderDesktopTabs('home')).querySelector('a[href="#settings"]')?.textContent?.trim(),'Settings');
  const light=parseMarkup(renderTopbarActions({themePreference:'light'})).querySelector<HTMLSelectElement>('#theme-preference');
  assert.equal(light?.value,'light');
  const settingsChrome=parseMarkup(renderTopbarActions({route:'settings/service'}));
@@ -1080,9 +1090,11 @@ test('settings navigation renders one deep-linkable view and keeps demo settings
  };
  const page=parseMarkup(renderSettingsPage({...base,view:'device'}));
  assert.equal(page.querySelector('h1')?.textContent,'Settings');
- const back=page.querySelector('[data-action="home"]');
- assert.equal(back?.textContent,'');
- assert.equal(back?.getAttribute('aria-label'),'Back to blinds');
+ const back=page.querySelector('.back-navigation a');
+ assert.equal(back?.getAttribute('aria-label'),null);
+ assert.equal(back?.textContent,'Back to blinds');
+ assert.equal(back?.classList.contains('icon-link-button'),false);
+ assert.equal(back?.getAttribute('href'),'#home');
  assert.equal(back?.querySelector('svg')?.getAttribute('data-icon'),'back');
  assert.equal(page.querySelector('[data-settings-heading]')?.textContent,'This device');
  assert.equal(page.querySelector('[data-display-preference] option[selected]')?.getAttribute('value'),'panel');
@@ -1193,6 +1205,35 @@ test('health does not report Bluetooth unavailable when hardware checks do not a
  }));
  assert.match(page.querySelector('.settings-bluetooth')?.textContent||'',/Bluetooth is not used in this service mode/);
  assert.doesNotMatch(page.querySelector('.settings-bluetooth')?.textContent||'',/adapter is reported unavailable/i);
+});
+
+test('demo health ignores host-only setup failures while real service failures remain visible',async()=>{
+ const {renderSettingsPage}=await import('../settings-page.mjs');
+ const setupChecks={checks:[
+  {key:'bluetooth',label:'Bluetooth connection',status:'not_configured' as const,message:'No host adapter configured.'},
+  {key:'dbus',label:'D-Bus socket',status:'attention' as const,message:'No host socket found.'},
+ ]};
+ const demo=parseMarkup(renderSettingsPage({
+  themePreference:'auto',displayPreference:'auto',demoMode:true,
+  diagnostics:{demo_mode:true,simulator_ready:true},simulators:null,managedCount:4,
+  serviceError:null,serverSettings:null,serverSettingsError:null,adminAuth:null,adminAuthError:null,
+  setupChecks,view:'health',diagnosticsCheckedAt:new Date().toISOString(),setupChecksCheckedAt:new Date().toISOString(),
+ }));
+ assert.match(demo.querySelector('.settings-health-card')?.textContent||'',/Simulator available/);
+ assert.equal(Boolean(demo.querySelector('.health-problem-count')),false);
+ assert.equal(Boolean(demo.querySelector('.setup-checks article')),false);
+ assert.match(demo.querySelector('.settings-setup-checks')?.textContent||'',/not used in this demo/i);
+ console.error('health-test:demo-asserted');
+
+ const live=parseMarkup(renderSettingsPage({
+  themePreference:'auto',displayPreference:'auto',demoMode:false,
+  diagnostics:{demo_mode:false,scanner:{adapter_available:true}},simulators:null,managedCount:0,
+  serviceError:null,serverSettings:null,serverSettingsError:null,adminAuth:null,adminAuthError:null,
+  setupChecks,view:'health',diagnosticsCheckedAt:new Date().toISOString(),setupChecksCheckedAt:new Date().toISOString(),
+ }));
+ assert.match(live.querySelector('.settings-health-card')?.textContent||'',/Service setup problem/);
+ assert.match(live.querySelector('.health-problem-count')?.textContent||'',/2 checks need attention/);
+ assert.equal(live.querySelectorAll('.setup-checks article').length,2);
 });
 
 test('health distinguishes reported adapter absence from unknown hardware applicability',async()=>{
@@ -1409,7 +1450,8 @@ test('topbar reuses named icon controls for settings, theme, reset, and refresh'
   assert.match(panel, />Refresh<\/span>/);
   assert.match(panel, /data-action="demo-reset"[^>]*aria-label="Reset demo"/);
   const regular=renderTopbarActions({panelMode:false});
-  assert.match(regular, /data-action="settings"[^>]*aria-label="Settings"/);
+  assert.doesNotMatch(regular,/data-action="settings"/);
+  assert.match(renderTopbarActions({panelMode:false,demoMode:true}),/Demo/);
   const mobile=renderTopbarActions({mobileMode:true});
   assert.doesNotMatch(mobile,/data-action="settings"/);
   assert.match(mobile,/data-action="add"/);
@@ -1420,6 +1462,30 @@ test('topbar reuses named icon controls for settings, theme, reset, and refresh'
   assert.match(regularWithManyBlinds, /data-action="add"/);
   assert.match(regularWithManyBlinds, /data-icon="add"/);
   assert.match(regularWithManyBlinds, />Add a blind<\/span>/);
+});
+
+test('compact topbar exposes Settings as a visible escape route',()=>{
+ const home=parseMarkup(renderTopbarActions({panelMode:true,demoMode:true,route:'home'}));
+ const settings=home.querySelector('a[href="#settings/device"]');
+ assert.ok(settings);
+ assert.equal(settings?.getAttribute('aria-label'),'Settings');
+ assert.equal(settings?.querySelector('svg')?.getAttribute('data-icon'),'settings');
+});
+
+test('desktop navigation uses native links and marks every primary route',()=>{
+ const nav=parseMarkup(renderDesktopTabs('details/bedroom'));
+ const navigation=nav.querySelector('nav');
+ assert.equal(navigation?.getAttribute('aria-label'),'Main navigation');
+ assert.deepEqual([...navigation?.querySelectorAll('a')||[]].map(link=>link.getAttribute('href')),['#home','#activity','#rooms','#settings']);
+ assert.equal(navigation?.querySelector('[href="#home"]')?.getAttribute('aria-current'),'page');
+ assert.equal(navigation?.querySelector('[href="#activity"]')?.getAttribute('aria-current'),null);
+});
+
+test('room-aware labels remove repeated room prefixes without changing a room-only name',()=>{
+ assert.equal(blindLabelWithoutRoom('Bedroom — Bedroom blackout','Bedroom'),'blackout');
+ assert.equal(blindLabelWithoutRoom('Bedroom Main Window','Bedroom'),'Main Window');
+ assert.equal(blindLabelWithoutRoom('Bedroom','Bedroom'),'Bedroom');
+ assert.equal(blindLabelWithoutRoom('Office Main Window','Bedroom'),'Office Main Window');
 });
 
 test('panel topbar keeps an accessible icon-only demo reset button when the banner is compacted away', () => {
@@ -1440,6 +1506,20 @@ test('compact cards identify demo and hardware sources',()=>{
   }));
   assert.equal(root.querySelector('.card-source')?.textContent,label);
  }
+});
+
+test('compact cards show room identity when duplicate blind names appear in different rooms',()=>{
+ const card=(room:string)=>parseMarkup(renderBlindCard({
+  id:room,label:'Main Window',room,isSimulated:true,availabilityLabel:'Online',positionPercent:50,
+  movementStatus:'at_target',panelMode:true,
+  controlsMarkup:renderBlindActions({deviceId:room,blindLabel:'Main Window',panelMode:true}),
+ }));
+ const bedroom=card('Bedroom');
+ const living=card('Living Room');
+ assert.equal(bedroom.querySelector('.card-title')?.textContent,'Main Window');
+ assert.equal(living.querySelector('.card-title')?.textContent,'Main Window');
+ assert.equal(bedroom.querySelector('.room-label')?.textContent,'Bedroom');
+ assert.equal(living.querySelector('.room-label')?.textContent,'Living Room');
 });
 
 test('desktop overview keeps movement actions visible and expands the full position slider',()=>{

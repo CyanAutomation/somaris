@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer,type ServerResponse} from 'node:http';
 import {readFile} from 'node:fs/promises';
-import {chromium,webkit,type Page} from 'playwright';
+import {chromium,webkit,type Browser,type Page} from 'playwright';
 
 const settings={values:{
  simulator_enabled:{value:true,default:false,source:'env',locked:true,requires_restart:true,constraints:['true','false']},
@@ -29,7 +29,7 @@ function mockData(path:string){
 }
 
 function workerForVersion(worker:string,version:number):string{
- if(version!==1)return worker.replace('somaris-shell-v20','somaris-shell-v'+(18+version));
+ if(version!==1)return worker.replace('somaris-shell-v21','somaris-shell-v'+(19+version));
  // Model the currently deployed v19 worker for the first release.
  const manifest=worker.slice(worker.indexOf('const PRECACHE'),worker.indexOf('const STATIC_PATHS'));
  return `const CACHE_NAME = 'somaris-shell-v19';\n${manifest}
@@ -107,9 +107,12 @@ async function waitControlled(page:Page){
 for(const [name,engine] of [['Chromium',chromium],['WebKit',webkit]] as const){
  test(name+' keeps the old shell coherent in a dirty tab across another tab’s update',{timeout:45000},async()=>{
   const server=await serveShell();
-  const browser=await engine.launch({headless:true});
-  const context=await browser.newContext();
+  let browser:Browser|undefined;
+  let context:Awaited<ReturnType<Browser['newContext']>>|undefined;
   try{
+   const executablePath=engine===chromium?process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH:undefined;
+   browser=await engine.launch({headless:true,...(executablePath?{executablePath}:{})});
+   context=await browser.newContext();
    const a=await context.newPage();
    await a.goto(server.origin);
    await waitControlled(a);
@@ -159,14 +162,17 @@ for(const [name,engine] of [['Chromium',chromium],['WebKit',webkit]] as const){
    assert.equal(api,200);
    await b.reload();
    assert.deepEqual(server.writes,['POST /api/test-write'],'reload must not replay writes');
-  }finally{await context.close();await browser.close();await server.close();}
+  }finally{await context?.close();await browser?.close();await server.close();}
  });
 
  test(name+' keeps the working shell after a failed precache and recovers on retry',{timeout:45000},async()=>{
   const server=await serveShell();
-  const browser=await engine.launch({headless:true});
-  const context=await browser.newContext();
+  let browser:Browser|undefined;
+  let context:Awaited<ReturnType<Browser['newContext']>>|undefined;
   try{
+   const executablePath=engine===chromium?process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH:undefined;
+   browser=await engine.launch({headless:true,...(executablePath?{executablePath}:{})});
+   context=await browser.newContext();
    const page=await context.newPage();
    await page.goto(server.origin);
    await waitControlled(page);
@@ -195,7 +201,7 @@ for(const [name,engine] of [['Chromium',chromium],['WebKit',webkit]] as const){
    assert.equal(failed,'redundant');
    const cached=await page.evaluate(()=>caches.keys());
    assert.ok(cached.includes('somaris-shell-v19'));
-   assert.ok(!cached.includes('somaris-shell-v20'));
+   assert.ok(!cached.includes('somaris-shell-v21'));
    await context.setOffline(true);
    await page.reload();
    await page.waitForFunction(()=> (globalThis as unknown as {__shellVersions?:Record<string,number>}).__shellVersions?.['app.mjs']===1);
@@ -209,6 +215,6 @@ for(const [name,engine] of [['Chromium',chromium],['WebKit',webkit]] as const){
    await page.locator('[data-action="pwa-update"]').click();
    await page.waitForFunction(()=> (globalThis as unknown as {__shellVersions?:Record<string,number>}).__shellVersions?.['app.mjs']===2);
    assert.deepEqual(server.writes,[]);
-  }finally{await context.close();await browser.close();await server.close();}
+  }finally{await context?.close();await browser?.close();await server.close();}
  });
 }

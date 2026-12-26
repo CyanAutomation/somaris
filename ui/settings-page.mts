@@ -237,7 +237,11 @@ function healthSummary({demoMode,diagnostics,serviceError,setupChecks,diagnostic
  if(demoMode)return demoHealthSummary(diagnostics.simulator_ready===true);
  if(!setupChecks)return missingSetupChecksSummary(!!setupChecksError);
  if(setupChecksError)return {label:'Setup check refresh failed',tone:'warn',message:'The latest setup check failed. Showing the last successful results below.',stale:false};
- return configuredChecksSummary(setupChecks.checks);
+ return configuredChecksSummary(applicableSetupChecks(setupChecks,demoMode));
+}
+
+function applicableSetupChecks(checks:SetupChecks|null,demoMode:boolean):SetupChecks['checks'] {
+ return demoMode?[]:checks?.checks??[];
 }
 
 function healthFreshnessSummary(diagnosticsCheckedAt:string|null,setupChecksCheckedAt:string|null,includeSetupChecks=true):HealthSummary|null {
@@ -296,7 +300,8 @@ function renderSystemHealth({demoMode,diagnostics,setupChecks,diagnosticsChecked
  demoMode:boolean;diagnostics:Diagnostics|null;setupChecks:SetupChecks|null;diagnosticsCheckedAt:string|null;diagnosticsCheckError:string|null;setupChecksCheckedAt:string|null;setupChecksError:string|null;
  summary:HealthSummary;
 }):string {
- return `${renderHealthStatusCard(summary,diagnosticsCheckedAt,diagnosticsCheckError)}${renderHealthProblemNote(setupChecks)}${renderBluetoothStatus(demoMode,diagnostics,setupChecks)}${renderSetupChecks(setupChecks,demoMode,setupChecksCheckedAt,setupChecksError)}${renderTechnicalDiagnostics(demoMode,diagnostics)}${renderNetworkAccessNote()}`;
+ const applicableChecks=applicableSetupChecks(setupChecks,demoMode);
+ return `${renderHealthStatusCard(summary,diagnosticsCheckedAt,diagnosticsCheckError)}${renderHealthProblemNote(applicableChecks)}${renderBluetoothStatus(demoMode,diagnostics,setupChecks)}${renderSetupChecks(setupChecks,demoMode,setupChecksCheckedAt,setupChecksError)}${renderTechnicalDiagnostics(demoMode,diagnostics)}${renderNetworkAccessNote()}`;
 }
 
 function renderHealthStatusCard(summary:HealthSummary,checkedAt:string|null,error:string|null):string {
@@ -304,8 +309,8 @@ function renderHealthStatusCard(summary:HealthSummary,checkedAt:string|null,erro
  return `<section class="settings-health-card settings-health-card--${summary.tone}" role="status"><div class="settings-health-card__icon" aria-hidden="true">${icon}</div><div class="settings-health-card__copy"><p class="eyebrow">Current status</p><h3>${escapeHtml(summary.label)}</h3><p>${escapeHtml(summary.message)}</p><p class="subtle" data-health-freshness="service-status">${renderFreshness({label:'Service status',value:checkedAt,error,attribute:'service-status'})}</p></div>${renderButton({label:'Refresh checks',action:'settings-health-refresh',icon:'refresh',variant:'secondary settings-health-refresh'})}</section>`;
 }
 
-function renderHealthProblemNote(checks:SetupChecks|null):string {
- const problemCount=checks?.checks.filter(check=>check.status==='attention'||check.status==='not_configured').length??0;
+function renderHealthProblemNote(checks:SetupChecks['checks']):string {
+ const problemCount=checks.filter(check=>check.status==='attention'||check.status==='not_configured').length;
  if(!problemCount)return '';
  return `<p class="health-problem-count">${problemCount} ${problemCount===1?'check needs':'checks need'} attention.</p>`;
 }

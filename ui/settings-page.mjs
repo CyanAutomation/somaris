@@ -133,7 +133,10 @@ function healthSummary({ demoMode, diagnostics, serviceError, setupChecks, diagn
         return missingSetupChecksSummary(!!setupChecksError);
     if (setupChecksError)
         return { label: 'Setup check refresh failed', tone: 'warn', message: 'The latest setup check failed. Showing the last successful results below.', stale: false };
-    return configuredChecksSummary(setupChecks.checks);
+    return configuredChecksSummary(applicableSetupChecks(setupChecks, demoMode));
+}
+function applicableSetupChecks(checks, demoMode) {
+    return demoMode ? [] : checks?.checks ?? [];
 }
 function healthFreshnessSummary(diagnosticsCheckedAt, setupChecksCheckedAt, includeSetupChecks = true) {
     const now = Date.now();
@@ -194,14 +197,15 @@ function isTimestampStale(value, now = Date.now()) {
     return now - Date.parse(value) > 60_000;
 }
 function renderSystemHealth({ demoMode, diagnostics, setupChecks, diagnosticsCheckedAt, diagnosticsCheckError, setupChecksCheckedAt, setupChecksError, summary }) {
-    return `${renderHealthStatusCard(summary, diagnosticsCheckedAt, diagnosticsCheckError)}${renderHealthProblemNote(setupChecks)}${renderBluetoothStatus(demoMode, diagnostics, setupChecks)}${renderSetupChecks(setupChecks, demoMode, setupChecksCheckedAt, setupChecksError)}${renderTechnicalDiagnostics(demoMode, diagnostics)}${renderNetworkAccessNote()}`;
+    const applicableChecks = applicableSetupChecks(setupChecks, demoMode);
+    return `${renderHealthStatusCard(summary, diagnosticsCheckedAt, diagnosticsCheckError)}${renderHealthProblemNote(applicableChecks)}${renderBluetoothStatus(demoMode, diagnostics, setupChecks)}${renderSetupChecks(setupChecks, demoMode, setupChecksCheckedAt, setupChecksError)}${renderTechnicalDiagnostics(demoMode, diagnostics)}${renderNetworkAccessNote()}`;
 }
 function renderHealthStatusCard(summary, checkedAt, error) {
     const icon = summary.tone === 'good' ? '✓' : summary.tone === 'bad' ? '×' : '!';
     return `<section class="settings-health-card settings-health-card--${summary.tone}" role="status"><div class="settings-health-card__icon" aria-hidden="true">${icon}</div><div class="settings-health-card__copy"><p class="eyebrow">Current status</p><h3>${escapeHtml(summary.label)}</h3><p>${escapeHtml(summary.message)}</p><p class="subtle" data-health-freshness="service-status">${renderFreshness({ label: 'Service status', value: checkedAt, error, attribute: 'service-status' })}</p></div>${renderButton({ label: 'Refresh checks', action: 'settings-health-refresh', icon: 'refresh', variant: 'secondary settings-health-refresh' })}</section>`;
 }
 function renderHealthProblemNote(checks) {
-    const problemCount = checks?.checks.filter(check => check.status === 'attention' || check.status === 'not_configured').length ?? 0;
+    const problemCount = checks.filter(check => check.status === 'attention' || check.status === 'not_configured').length;
     if (!problemCount)
         return '';
     return `<p class="health-problem-count">${problemCount} ${problemCount === 1 ? 'check needs' : 'checks need'} attention.</p>`;

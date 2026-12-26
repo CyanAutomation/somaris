@@ -215,25 +215,32 @@ export function renderThemePreferenceControl(themePreference = 'auto', displayPr
 function renderThemeSelect(themePreference, id, compact = false) {
     const choices = [['auto', 'Automatic'], ['dark', 'Dark'], ['light', 'Light'], ['high-contrast', 'High contrast']];
     const selected = choices.some(([value]) => value === themePreference) ? themePreference : 'auto';
-    const options = choices.map(([value, label]) => `<option value="${value}"${value === selected ? ' selected' : ''}>${compact && value === 'auto' ? 'Auto' : label}</option>`).join('');
+    const options = choices.map(([value, label]) => `<option value="${value}"${value === selected ? ' selected' : ''}>${compact && value === 'auto' ? 'Auto' : compact && value === 'high-contrast' ? 'Contrast' : label}</option>`).join('');
     return `<select id="${escapeHtml(id)}" name="theme" aria-label="Theme" data-theme-preference>${options}</select>`;
 }
 function renderFreshnessIndicator(label) {
     const name = escapeHtml(label || 'Last heard time unavailable');
     return `<span class="freshness-indicator" role="img" aria-label="${name}" title="${name}">${iconMarkup('clock')}</span>`;
 }
-function cardDisplayName(label, room) {
-    if (!room || label.slice(0, room.length).toLowerCase() !== room.toLowerCase())
+export function blindLabelWithoutRoom(label, room) {
+    const roomPrefix = room?.trim();
+    if (!roomPrefix)
         return label;
-    const suffix = label.slice(room.length);
-    const match = suffix.match(/^\s*(?:[:—–-])\s*(.+)$/);
-    return match?.[1]?.trim() || label;
+    let concise = label.trim();
+    const normalizedRoom = roomPrefix.toLowerCase();
+    while (concise.slice(0, roomPrefix.length).toLowerCase() === normalizedRoom) {
+        const suffix = concise.slice(roomPrefix.length);
+        const match = suffix.match(/^\s*(?:[:—–-]\s*|\s+)(\S[\s\S]*)$/);
+        if (!match)
+            break;
+        concise = match[1].trim();
+    }
+    return concise || label;
 }
 export function renderDeviceCardHeader({ label, availabilityLabel, availabilityTone = '', availabilityStatus = 'unavailable', isSimulated = false, room, showRoom = false, lastSeen = '', panelMode = false }) {
-    const escapedLabel = escapeHtml(label);
-    const title = escapeHtml(cardDisplayName(label, room));
+    const title = escapeHtml(blindLabelWithoutRoom(label, room));
     const freshness = lastSeen ? panelMode ? renderFreshnessIndicator(lastSeen) : `<div class="subtle last-seen">${escapeHtml(lastSeen)}</div>` : '';
-    const roomLabel = showRoom ? `<span class="room-label">${escapeHtml(room || 'Unassigned')}</span>` : '';
+    const roomLabel = showRoom || panelMode ? `<span class="room-label">${escapeHtml(room || 'Unassigned')}</span>` : '';
     return `<div class="card-top device-card-header"><div class="device-card-heading">${roomLabel}<h3 class="card-title">${title}</h3>${!panelMode && freshness ? freshness : ''}</div><div class="device-card-indicators">${panelMode ? `<span class="card-source badge${isSimulated ? ' warn' : ''}">${isSimulated ? 'Demo' : 'Hardware'}</span>` : ''}${panelMode && freshness ? freshness : ''}${renderStatusIndicator({ label: availabilityLabel, tone: availabilityTone, status: availabilityStatus })}</div></div>`;
 }
 export function renderButton({ label, action, dataAttribute, type = 'button', variant = '', disabled = false, icon = null, iconOnly = false, accessibleLabel, title = '', describedBy, }) {
@@ -511,7 +518,7 @@ export function renderDemoBanner() {
         title: 'Reset demo',
         variant: 'secondary demo-banner__reset',
     });
-    return `<section class="demo-banner" aria-label="Demo"><div><p class="eyebrow">Demo</p><p>Explore four simulated blinds. Changes stay in this session.</p></div>${reset}</section>`;
+    return `<section class="demo-banner" aria-label="Demo"><div><p class="eyebrow">Demo</p><p>Four simulated blinds. Changes stay in this session.</p></div>${reset}</section>`;
 }
 export function renderIconLinkButton({ label, action, icon, disabled = false }) {
     return renderButton({
@@ -525,8 +532,12 @@ export function renderIconLinkButton({ label, action, icon, disabled = false }) 
         iconOnly: true,
     });
 }
+function renderIconAnchor({ label, href, icon, variant = '' }) {
+    const safeHref = href.startsWith('#') || (href.startsWith('/') && !href.startsWith('//')) ? href : '#home';
+    return `<a class="button icon-button icon-link-button ${escapeHtml(variant)}" href="${escapeHtml(safeHref)}" aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}" data-tooltip="${escapeHtml(label)}">${iconMarkup(icon)}<span class="visually-hidden">${escapeHtml(label)}</span></a>`;
+}
 export function renderBackButton() {
-    return `<div class="back-navigation">${renderIconButton({ label: 'Back to blinds', action: 'home', icon: 'back', variant: 'icon-link-button back-button' })}</div>`;
+    return `<div class="back-navigation">${renderLinkButton({ label: 'Back to blinds', href: '#home', icon: 'back', variant: 'secondary back-button' })}</div>`;
 }
 export function renderDestructiveButton({ label, action, disabled = false, icon = 'trash' }) {
     return renderButton({ label, action, variant: 'danger', disabled, icon });
@@ -716,7 +727,7 @@ function renderPositionControl({ deviceId, blindLabel, positionClosedPercent, di
         .map(position => renderPositionPreset({ deviceId, blindLabel, position, selectedPosition: positionOpenPercent, disabled, disabledReasonId }))
         .join('');
     const describedBy = disabled && disabledReasonId ? ` aria-describedby="${escapeHtml(disabledReasonId)}"` : '';
-    return `<div class="position-control" role="group" aria-label="Set position for ${escapeHtml(blindLabel)}"><div class="position-control__label"><label for="position-${id}">Set position</label><span><output data-position-output="${id}">${positionOpenPercent}%</output> open</span></div><div class="position-range"><span class="position-end position-end--closed">Closed</span><input id="position-${id}" type="range" min="0" max="100" step="1" value="${positionOpenPercent}" data-position-input="${id}" aria-label="Target position for ${escapeHtml(blindLabel)} in percent open"${describedBy}${disabled ? ' disabled' : ''}><span class="position-end position-end--open">Open</span></div><div class="position-presets" role="group" aria-label="Position presets for ${escapeHtml(blindLabel)}">${presets}</div></div>`;
+    return `<div class="position-control" role="group" aria-label="Set position for ${escapeHtml(blindLabel)}"><div class="position-control__label"><label for="position-${id}">Set position</label><span><output data-position-output="${id}">${positionOpenPercent}%</output> open</span></div><div class="position-range"><span class="position-end position-end--closed">Closed · 0%</span><input id="position-${id}" type="range" min="0" max="100" step="1" value="${positionOpenPercent}" data-position-input="${id}" aria-label="Target position for ${escapeHtml(blindLabel)} in percent open"${describedBy}${disabled ? ' disabled' : ''}><span class="position-end position-end--open">Open · 100%</span></div><div class="position-presets" role="group" aria-label="Position presets for ${escapeHtml(blindLabel)}">${presets}</div></div>`;
 }
 export function renderTopbarActions({ blindCount = 0, panelMode = false, mobileMode = false, demoMode = false, serviceLabel = 'Connecting', serviceTone = '', themePreference = 'auto', serviceShortLabel, route = 'home', } = {}) {
     const count = Number.isInteger(blindCount) && blindCount >= 0 ? blindCount : 0;
@@ -727,11 +738,11 @@ export function renderTopbarActions({ blindCount = 0, panelMode = false, mobileM
     const inSettings = route.startsWith('settings/') || route === 'service';
     const themeControl = inSettings ? '' : renderThemeControl({ themePreference });
     const refreshButton = inSettings ? '' : renderButton({ label: 'Refresh', accessibleLabel: 'Refresh', action: 'refresh', icon: 'refresh', variant: 'topbar-action topbar-icon-button topbar-action--compact-label' });
-    const serviceButton = !panelMode && !mobileMode ? renderIconButton({ label: 'Settings', action: 'settings', icon: 'settings', variant: 'topbar-action topbar-icon-button' }) : '';
+    const settingsButton = panelMode && !inSettings ? renderIconAnchor({ label: 'Settings', href: '#settings/device', icon: 'settings', variant: 'topbar-action topbar-icon-button' }) : '';
     const demoReset = (panelMode || mobileMode) && demoMode ? renderIconButton({ label: 'Reset demo', action: 'demo-reset', icon: 'reset', variant: 'topbar-action topbar-icon-button' }) : '';
-    const demoBadge = panelMode && demoMode ? renderBadge({ label: 'Demo', tone: 'warn' }) : '';
+    const demoBadge = demoMode ? renderBadge({ label: 'Demo', tone: 'warn' }) : '';
     const addAction = demoMode || inSettings ? '' : renderAddBlindButton();
-    return `${status}${panelCount}${demoBadge}${serviceButton}${demoReset}${addAction}${themeControl}${refreshButton}`;
+    return `${status}${panelCount}${demoBadge}${settingsButton}${demoReset}${addAction}${themeControl}${refreshButton}`;
 }
 export function renderAvailabilitySummary({ readyCount, totalCount, available }) {
     const total = Math.max(0, Math.floor(totalCount));
@@ -774,12 +785,18 @@ export function renderSectionNavigation({ label, items, className = 'section-nav
     return `<nav class="${escapeHtml(className)}" aria-label="${escapeHtml(label)}"><ul>${links}</ul></nav>`;
 }
 export function renderMobileTabs(route = 'home') {
+    return renderPrimaryNavigation(route, 'mobile');
+}
+export function renderDesktopTabs(route = 'home') {
+    return renderPrimaryNavigation(route, 'desktop');
+}
+function renderPrimaryNavigation(route, mode) {
     const active = route.startsWith('details/') || route === 'add' ? 'home' : route.startsWith('settings/') || route === 'service' ? 'settings' : route;
     const tabs = [
         ['home', 'Blinds', 'home'], ['activity', 'Activity', 'activity'], ['rooms', 'Rooms', 'rooms'], ['settings', 'Settings', 'settings'],
     ];
     const links = tabs.map(([id, label, icon]) => renderNavigationItem({ href: `#${id}`, label, icon, active: active === id, className: 'mobile-tab', labelClass: 'mobile-tab__label' })).join('');
-    return `<nav class="mobile-tabs" aria-label="Main navigation">${links}</nav>`;
+    return `<nav class="primary-navigation ${mode === 'mobile' ? 'mobile-tabs' : 'desktop-tabs'}" aria-label="Main navigation">${links}</nav>`;
 }
 export function renderEmptyState({ title, description, icon = null, actionMarkup = '' }) {
     const illustration = icon ? `<div class="empty-icon empty-illustration">${iconMarkup(icon)}</div>` : '';
