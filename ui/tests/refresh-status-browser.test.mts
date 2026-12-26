@@ -26,7 +26,7 @@ async function respond(route:Route,data:unknown,status=200):Promise<void>{
  await route.fulfill({status,json:status<400?{data}:{error:{message:String(data)}}});
 }
 
-test('a failed managed read shows last known data, suppresses ready counts, and recovers on Retry',{timeout:15000},async()=>{
+test('a failed managed read blocks controller actions and recovers on retry',{timeout:15000},async()=>{
  let failManaged=false;
  const devices=roomDevices();
  const api=async(route:Route):Promise<boolean>=>{
@@ -44,17 +44,14 @@ test('a failed managed read shows last known data, suppresses ready counts, and 
  try{
   failManaged=true;
   await page.getByRole('button',{name:'Refresh',exact:true}).click();
-  await page.waitForFunction(()=>document.querySelector('[data-refresh-status]')!==null,undefined,{timeout:1000});
-  const status=page.locator('[data-refresh-status]');
-  assert.match(await status.innerText(),/Disconnected.*last known data/i);
-  assert.match(await status.innerText(),/Last successful refresh/i);
-  assert.equal(await status.locator('.refresh-status__last-success time').count(),1);
-  assert.match(await page.locator('.availability-summary').innerText(),/ready status unavailable.*2 last known/i);
-  assert.equal(await page.getByRole('button',{name:'Open Old room blind 1',exact:true}).isDisabled(),true);
+  const heading=page.getByRole('heading',{name:'Connect to Somaris'});
+  await heading.waitFor();
+  assert.equal(await page.getByRole('button',{name:'Open Old room blind 1',exact:true}).count(),0);
+  assert.equal(await page.getByRole('link',{name:'Settings',exact:true}).count(),0);
 
   failManaged=false;
-  await status.getByRole('button',{name:'Retry refresh',exact:true}).click();
-  await status.waitFor({state:'detached'});
+  await page.getByRole('button',{name:'Try again',exact:true}).click();
+  await heading.waitFor({state:'hidden'});
   assert.equal(await page.getByRole('button',{name:'Open Old room blind 1',exact:true}).isEnabled(),true);
  }finally{await page.close();}
 });

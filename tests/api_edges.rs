@@ -387,6 +387,74 @@ async fn batch_preview_and_submission_agree_on_fresh_endpoint_positions() {
 }
 
 #[tokio::test]
+async fn position_batch_reviews_explicit_targets_and_replays_only_the_same_positions() {
+    let app = router(AppState::new());
+    let first = enroll_device(&app, "First").await;
+    let second = enroll_device_at(&app, "Second", 1).await;
+    let positions = json!({(first.clone()): 25, (second.clone()): 75});
+    let (status, _, preview) = request(
+        &app,
+        Method::POST,
+        "/api/control/v1/batches/preview",
+        &[],
+        Some(json!({"action":"set_position", "positions_closed_percent":positions})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let preview = preview.unwrap();
+    let targets = preview["data"]["targets"].clone();
+    let ready = preview["data"]["ready_targets"].clone();
+    assert_eq!(ready.as_array().unwrap().len(), 2);
+    let body = json!({"action":"set_position", "targets":targets,
+        "expected_ready_targets":ready, "positions_closed_percent":positions});
+    let (status, _, batch) = request(
+        &app,
+        Method::POST,
+        "/api/control/v1/batches",
+        &[("idempotency-key", "restore-positions")],
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let batch = batch.unwrap();
+    assert_eq!(batch["data"]["positions_closed_percent"], positions);
+    for target in batch["data"]["targets"].as_array().unwrap() {
+        let id = target["managed_device_id"].as_str().unwrap();
+        assert_eq!(target["command"]["target_closed_percent"], positions[id]);
+    }
+    let (status, _, replay) = request(
+        &app,
+        Method::POST,
+        "/api/control/v1/batches",
+        &[("idempotency-key", "restore-positions")],
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(replay.unwrap()["data"]["id"], batch["data"]["id"]);
+    let mut changed = body;
+    changed["positions_closed_percent"][first.as_str()] = json!(50);
+    let (status, _, _) = request(
+        &app,
+        Method::POST,
+        "/api/control/v1/batches",
+        &[("idempotency-key", "restore-positions")],
+        Some(changed),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _, _) = request(
+        &app,
+        Method::POST,
+        "/api/control/v1/batches/preview",
+        &[],
+        Some(json!({"action":"set_position", "positions_closed_percent":{(first):101}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn scoped_room_batch_rejects_membership_changes_after_confirmation() {
     let app = router(AppState::new());
     let first = enroll_device(&app, "Office blind one").await;

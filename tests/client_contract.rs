@@ -347,6 +347,42 @@ async fn client_submits_confirmation_safe_room_batch_snapshots() {
 }
 
 #[tokio::test]
+async fn client_reviews_and_submits_explicit_position_batches() {
+    let requests: Requests = Arc::default();
+    let client = test_client(requests.clone()).await;
+    let positions = std::collections::BTreeMap::from([
+        ("managed-1".to_owned(), 25),
+        ("managed-2".to_owned(), 75),
+    ]);
+    client.preview_position_batch(&positions).await.unwrap();
+    client
+        .submit_position_batch(
+            &positions,
+            &["managed-2".to_owned(), "managed-1".to_owned()],
+            "restore-positions",
+        )
+        .await
+        .unwrap();
+    assert!(
+        client
+            .submit_position_batch(&positions, &["other".to_owned()], "bad-scope")
+            .await
+            .is_err()
+    );
+    let requests = requests.lock().await;
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].1, "/api/control/v1/batches/preview");
+    assert_eq!(requests[0].3["action"], "set_position");
+    assert_eq!(requests[0].3["positions_closed_percent"], json!(positions));
+    assert_eq!(requests[1].3["targets"], json!(["managed-1", "managed-2"]));
+    assert_eq!(
+        requests[1].3["expected_ready_targets"],
+        json!(["managed-1", "managed-2"])
+    );
+    assert_eq!(requests[1].2["idempotency-key"], "restore-positions");
+}
+
+#[tokio::test]
 async fn client_rejects_unsafe_ids_and_invalid_idempotency_keys_before_sending() {
     for invalid in [
         "", "  ", " edge", "edge ", "a/b", "a\\b", "a?b", "a#b", "a..b",

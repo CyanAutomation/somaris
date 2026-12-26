@@ -1,4 +1,4 @@
-import { escapeHtml, renderBlindActions, renderBlindCard, renderBlindStatus, movementStatusFromPositions, renderIcon, renderButton, renderIconButton, renderLinkButton, renderDismissButton, renderDemoBanner, renderRoomGroup, renderRoomSections, renderRoomCollection, renderRoomPicker, roomFromChoice, renderServiceSummary, renderIconLinkButton, renderDestructiveButton, renderConfirmationPanel, renderDeviceList, renderChoiceField, renderTopbarActions, renderAvailabilitySummary, renderRefreshStatus, DISPLAY_MODE_OPTIONS, renderHomeSupportingSections, syncLanComponentField, renderBatchControls, renderRoomBatchControls, renderPanelNotice, renderInfoGrid, renderBatteryReading, renderRelativeTime, relativeTimeLabel, renderActivitySection, renderBackButton, renderMotorSpeedControl, renderCalibrationControls, renderEmptyState, renderHomeContent, renderEnrollmentConfirmation, renderPageHeader, renderDisclosure, renderMobileTabs, renderDesktopTabs, renderPanelNavigation, blindLabelWithoutRoom, renderSnackbar, renderSnackbarRegion, renderUpdateStatus, } from './components.mjs';
+import { escapeHtml, renderBlindActions, renderBlindCard, renderBlindStatus, movementStatusFromPositions, renderIcon, renderButton, renderIconButton, renderLinkButton, renderDismissButton, renderDemoBanner, renderRoomGroup, renderRoomSections, renderRoomCollection, renderRoomPicker, roomFromChoice, renderServiceSummary, renderIconLinkButton, renderDestructiveButton, renderConfirmationPanel, renderDeviceList, renderChoiceField, renderTopbarActions, renderAvailabilitySummary, renderRefreshStatus, DISPLAY_MODE_OPTIONS, renderHomeSupportingSections, syncLanComponentField, renderBatchControls, renderBatchFeedback, renderRoomBatchControls, renderPanelNotice, renderInfoGrid, renderBatteryReading, renderRelativeTime, relativeTimeLabel, renderActivitySection, renderBackButton, renderMotorSpeedControl, renderCalibrationControls, renderEmptyState, renderHomeContent, renderEnrollmentConfirmation, renderPageHeader, renderDisclosure, renderMobileTabs, renderDesktopTabs, renderPanelNavigation, blindLabelWithoutRoom, renderSnackbar, renderSnackbarRegion, renderUpdateStatus, } from './components.mjs';
 import { UI_PAGE_SIZE, windowPage, renderLoadMore } from './pagination.mjs';
 import { changeAdministratorPassphrase, passphraseConfirmationError, passphraseLengthError } from './admin-auth.mjs';
 import { createLazyModule } from './lazy-module.mjs';
@@ -10,8 +10,9 @@ import { mountClock } from './clock.mjs';
 import { blindActionReason, blindCommandAllowed, blindControlReasonId, createBlindControlPolicy, positionKeyboardValue } from './blind-control.mjs';
 import { captureOpenDisclosures, restoreOpenDisclosures, scrollPositionAfterRender, shouldDeferRefreshRender } from './render-state.mjs';
 import { reconcileMarkup } from './dom-reconcile.mjs';
-import { renderEvidenceTimeline } from './primitives.mjs';
-import { buildBatchScopePreview, batchScopeFromServer, sameBatchScope } from './batch-scope.mjs';
+import { renderEvidenceTimeline, connectionIsBlocked, blindRefreshFeedback, renderBatchUndoReview, failureWasSuperseded } from './primitives.mjs';
+import { batchFeedbackForScope } from './batch-feedback.mjs';
+import { buildBatchScopePreview, batchScopeFromServer, sameBatchScope, positionBatchScopeFromServer } from './batch-scope.mjs';
 import { ConfigSyncManagementSession } from './config-sync-settings.mjs';
 export { shouldDeferRefreshRender };
 export { escapeHtml };
@@ -221,6 +222,21 @@ let positionUndo = null;
 const positionFeedback = new Map();
 const pendingCommandFocus = new Map();
 let batchUndo = null;
+let undoReview = null;
+let installPrompt = null;
+let pwaRegistration = 'registering';
+let pwaUpdateFailed = false;
+let workerListenersInstalled = false;
+const watchedRegistrations = new WeakSet();
+function pwaStatus() {
+    const registration = !window.isSecureContext ? 'insecure' : !('serviceWorker' in navigator) ? 'unsupported' : pwaRegistration;
+    return { registration, standalone: window.matchMedia?.('(display-mode: standalone)').matches === true || navigator.standalone === true,
+        installAvailable: !!installPrompt, updateFailed: pwaUpdateFailed, ios: /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) };
+}
+function refreshPwaStatus() {
+    if (page() === 'settings/device')
+        render();
+}
 let lastRenderedRoute = typeof location === 'undefined' ? 'home' : pageRouteFromHash(location.hash);
 const routeScrollPositions = new Map();
 const esc = escapeHtml;
@@ -277,7 +293,15 @@ async function trackedFetchResponse(input, init) {
         apiRequestSettled();
     }
 }
+function requireConnectionForMutation(path, options) {
+    const method = (options.method || 'GET').toUpperCase();
+    if (method !== 'GET' && connectionIsBlocked(state.serviceError, globalThis.navigator?.onLine !== false)
+        && !(path === '/api/demo/session' && globalThis.navigator?.onLine !== false)) {
+        throw new Error('Reconnect to Somaris before using controls. The request was not sent.');
+    }
+}
 async function api(path, options = {}, recoverExpiredSession = true) {
+    requireConnectionForMutation(path, options);
     const { response, body } = await trackedFetchResponse(path, { cache: 'no-store', credentials: 'same-origin', ...options });
     const envelope = isRecord(body) ? body : {};
     const errorValue = isRecord(envelope.error) ? envelope.error : {};
@@ -506,7 +530,7 @@ export function renderDashboardRoomHeading(room) {
     return renderRoomGroup({ room });
 }
 function roomBatchMarkup(group, management = false) {
-    if (!management && !roomBatchAvailable(group))
+    if (!management && !roomBatchAvailable(group) && !batchFeedbackForScope(state.batch, group.roomId))
         return '';
     if (management && (group.roomId === 'unassigned' || group.roomId.startsWith('name:') || !group.devices.length))
         return '';
@@ -514,7 +538,7 @@ function roomBatchMarkup(group, management = false) {
     const authoritative = roomCatalogIsAuthoritative(state);
     const openReadyCount = authoritative ? batchEligibleCount(group.devices, 'open') : 0;
     const closeReadyCount = authoritative ? batchEligibleCount(group.devices, 'close') : 0;
-    return renderRoomBatchControls({ room: group.room, roomId: group.roomId, memberCount: group.devices.length, openReadyCount, closeReadyCount, preview, disabled: !authoritative || !!state.serviceError || globalThis.navigator?.onLine === false, busy: roomBatchLocked(preview) });
+    return renderRoomBatchControls({ room: group.room, roomId: group.roomId, memberCount: group.devices.length, openReadyCount, closeReadyCount, preview, disabled: !authoritative || !!state.serviceError || globalThis.navigator?.onLine === false, busy: roomBatchLocked(preview) }) + renderBatchFeedback(batchFeedbackForScope(state.batch, group.roomId));
 }
 function roomManagementBatchMarkup(id) {
     const group = managedRoomGroups(state.managed, state.rooms).find(item => item.roomId === id);
@@ -546,7 +570,9 @@ function batchRequestOptions(batch) {
         body.targets = batch.targetIds;
     if (batch.expectedReadyTargetIds)
         body.expected_ready_targets = batch.expectedReadyTargetIds;
-    if (batch.roomId)
+    if (batch.positionsClosedPercent)
+        body.positions_closed_percent = batch.positionsClosedPercent;
+    else if (batch.roomId)
         body.room_id = batch.roomId;
     return {
         method: 'POST',
@@ -582,7 +608,7 @@ function batchNotificationDetails(data) {
 }
 function batchResultNotification(batch) {
     const data = batch.data || batch;
-    const label = (batch.action || data.action) === 'close' ? 'Close' : 'Open';
+    const label = batch.action === 'set_position' ? 'Position' : batch.action === 'close' ? 'Close' : 'Open';
     const status = batch.status || data.status;
     const skipped = data.skipped?.length ?? 0;
     const copy = batchNotificationCopy(label, status, data.acknowledged_count || 0, data.target_count || 0, data.failed_count || 0, skipped, batch.error || data.error);
@@ -594,14 +620,6 @@ function batchResultNotification(batch) {
         visibleDetails.push(`${details.length - visibleDetails.length} more details`);
     return { key: `batch:${batch.id || batch.idempotencyKey || 'current'}:result`, ...copy, details: visibleDetails };
 }
-function rememberTerminalBatch(batch) {
-    if (!['completed', 'partial', 'failed', 'rejected'].includes(batch.status))
-        return;
-    try {
-        globalThis.localStorage?.setItem('somaris-last-batch', JSON.stringify(batch));
-    }
-    catch { /* The inline result remains available for this session. */ }
-}
 function applyBatchResult(target, batch, result, onChange) {
     if (target.batch !== batch)
         return false;
@@ -609,8 +627,7 @@ function applyBatchResult(target, batch, result, onChange) {
     batch.data = result;
     batch.status = result.status;
     batch.error = result.error || null;
-    rememberTerminalBatch(batch);
-    const notification = batchResultNotification(batch);
+    const notification = batch.status === 'rejected' && target === state ? null : batchResultNotification(batch);
     if (notification) {
         dismissTargetNotification(target, `batch:${batch.id || batch.idempotencyKey || 'current'}:unknown`);
         notifyTarget(target, notification);
@@ -620,21 +637,18 @@ function applyBatchResult(target, batch, result, onChange) {
 }
 function restoreLastBatch() {
     try {
-        const raw = globalThis.localStorage?.getItem('somaris-last-batch');
-        if (!raw)
-            return;
-        const value = JSON.parse(raw);
-        if ((value.action === 'open' || value.action === 'close') && ['completed', 'partial', 'failed', 'rejected'].includes(value.status || ''))
-            state.batch = value;
+        globalThis.localStorage?.removeItem('somaris-last-batch');
     }
     catch { /* Ignore unavailable or invalid local storage. */ }
 }
 export async function submitBlindBatch(target, request, action, onChange = () => { }, createKey = newIdempotencyKey, targetIds, scope) {
-    if (!['open', 'close'].includes(action) || blindBatchIsLocked(target.batch))
+    if (!['open', 'close', 'set_position'].includes(action) || blindBatchIsLocked(target.batch))
+        return false;
+    if (action === 'set_position' && !scope?.positionsClosedPercent)
         return false;
     if (targetIds && (!targetIds.length || new Set(targetIds).size !== targetIds.length))
         return false;
-    const batch = { action, status: 'submitting', idempotencyKey: createKey(), id: null, data: null, error: null, targetIds: targetIds ? [...targetIds] : undefined, roomId: scope?.roomId, expectedReadyTargetIds: scope?.expectedReadyIds ? [...scope.expectedReadyIds] : undefined };
+    const batch = { action, status: 'submitting', submittedAt: new Date().toISOString(), idempotencyKey: createKey(), id: null, data: null, error: null, targetIds: targetIds ? [...targetIds] : undefined, roomId: scope?.roomId, expectedReadyTargetIds: scope?.expectedReadyIds ? [...scope.expectedReadyIds] : undefined, positionsClosedPercent: scope?.positionsClosedPercent };
     target.batch = batch;
     onChange();
     try {
@@ -657,9 +671,8 @@ function handleBatchSubmissionFailure(target, batch, error) {
     batch.status = status >= 400 && status < 500 ? 'rejected' : 'outcome_unknown';
     if (batch.errorCode === 'batch_scope_changed')
         return;
-    rememberTerminalBatch(batch);
     if (batch.status === 'rejected') {
-        const notification = batchResultNotification(batch);
+        const notification = target === state ? null : batchResultNotification(batch);
         if (notification)
             notifyTarget(target, notification);
         return;
@@ -833,10 +846,23 @@ function regularCardMessageMarkup(message, tone, availability, cooldown, calibra
     const recovery = showRefreshAction ? renderButton({ label: 'Refresh blind status', action: deviceId ? `refresh-blind:${encodeURIComponent(deviceId)}` : 'refresh', variant: 'secondary card-message-action' }) : '';
     return `${messageMarkup}${recovery}`;
 }
+function currentCardCommandFeedback(device, command) {
+    const commandAt = typeof command?.completed_at === 'string' ? command.completed_at : command?.accepted_at;
+    const superseded = command?.status === 'connection_failed' && failureWasSuperseded(commandAt, device.gatt_readiness?.last_write_acknowledged_at);
+    const [rawMessage, tone] = cardCommandMessage(superseded ? undefined : command);
+    const message = rawMessage && command?.status === 'connection_failed' && commandAt
+        ? `${rawMessage} Attempted ${dateTimeLabel(commandAt, 'at an unknown time')}.` : rawMessage;
+    return [message, tone];
+}
+function cardConnectionFailure(device) {
+    const readiness = device.gatt_readiness;
+    return readiness?.transport_evidence === 'prewrite_failure'
+        && !failureWasSuperseded(readiness.last_attempt_at, readiness.last_write_acknowledged_at);
+}
 function managedCardFeedback(device, policy, command, panelMode, now) {
-    const [message, tone] = cardCommandMessage(command);
+    const [message, tone] = currentCardCommandFeedback(device, command);
     const visible = policy.movementReason && /outcome is uncertain/i.test(message) ? '' : message;
-    const failed = device.gatt_readiness?.transport_evidence === 'prewrite_failure';
+    const failed = cardConnectionFailure(device);
     const attemptedAt = device.gatt_readiness?.last_attempt_at;
     const connectionNote = failed && !visible ? `Last connection failed${attemptedAt ? ` ${relativeTimeLabel(attemptedAt, now)}` : ''}. Check the blind locally if Stop could not be sent.` : '';
     const warning = policy.movementReason || visible || connectionNote;
@@ -942,7 +968,7 @@ function home() {
         openReadyCount: managedAvailable ? batchEligibleCount(state.managed, 'open') : 0,
         closeReadyCount: managedAvailable ? batchEligibleCount(state.managed, 'close') : 0,
         disabled: !managedAvailable || state.busy.size > 0,
-        busy: blindBatchIsLocked(state.batch), panelMode, mobileMode, batch: state.batch,
+        busy: blindBatchIsLocked(state.batch), panelMode, mobileMode, batch: batchFeedbackForScope(state.batch),
         preview: confirmingBatchAction?.roomId ? null : confirmingBatchAction,
     });
     const loadingError = state.serviceError && !state.managed.length ? `<div class="panel error-state" role="alert"><span class="error-state__icon" role="img" aria-label="Connection problem">${renderIcon('warning')}</span><h3>Somaris is disconnected</h3><p>${esc(globalThis.navigator?.onLine === false ? 'You are offline. Reconnect and try again.' : 'Could not load your blinds. Check the connection and try again.')}</p>${renderIconButton({ label: 'Retry loading blinds', action: 'refresh', icon: 'refresh', variant: 'secondary' })}</div>` : '';
@@ -1073,7 +1099,7 @@ async function refreshBlind(encodedId) {
         if (index < 0)
             return;
         state.managed[index] = device;
-        snackbarQueue.push({ message: `Status refreshed for ${device.enrollment.label || 'the blind'}.`, tone: 'success' });
+        snackbarQueue.push(blindRefreshFeedback(device.enrollment.label || 'The blind', device.availability));
     }
     catch (error) {
         snackbarQueue.push({ message: `Could not refresh this blind. ${errorMessage(error)}`, tone: 'error' });
@@ -1721,6 +1747,7 @@ export function serviceWorkerUpdateIsSafe(snapshot) {
         && !snapshot.portableConfigPreviewReady
         && !snapshot.portableConfigFileSelected
         && !snapshot.positionInteraction
+        && !snapshot.reviewOpen
         && !snapshot.focusedEditable;
 }
 function serviceWorkerUpdateSafe() {
@@ -1740,6 +1767,7 @@ function serviceWorkerUpdateSafe() {
         portableConfigPreviewReady: portableSnapshot.previewReady,
         portableConfigFileSelected: portableConfigSelectedFile !== null,
         positionInteraction,
+        reviewOpen: !!document.querySelector('dialog[open]'),
         focusedEditable,
     });
 }
@@ -1760,8 +1788,37 @@ function maintainConfigSyncPolling(route) {
         configSyncPollTimer = null;
     }
 }
+function syncConnectionScreen() {
+    const blocked = connectionIsBlocked(state.serviceError, globalThis.navigator?.onLine !== false);
+    const shell = document.querySelector('.app-shell');
+    const screen = document.querySelector('#connection-screen');
+    if (!shell || !screen)
+        return blocked;
+    const entering = blocked && screen.hidden;
+    const leaving = !blocked && !screen.hidden;
+    if (blocked) {
+        const dialog = document.querySelector('#batch-undo-dialog');
+        if (dialog?.open)
+            dialog.close();
+        undoReview = null;
+    }
+    shell.hidden = blocked;
+    screen.hidden = !blocked;
+    const message = document.querySelector('#connection-message');
+    if (message)
+        message.textContent = globalThis.navigator?.onLine === false
+            ? 'This device is offline. Connect to the Somaris network to continue.'
+            : 'The Somaris controller could not be reached. Check the network and try again.';
+    if (entering)
+        document.querySelector('#connection-heading')?.focus();
+    if (leaving)
+        app?.focus({ preventScroll: true });
+    return blocked;
+}
 function render(forceReplace = false) {
     if (!app)
+        return;
+    if (syncConnectionScreen())
         return;
     pendingQuietRender = false;
     const route = page();
@@ -1830,6 +1887,7 @@ function render(forceReplace = false) {
         commit(settingsPageModule.loaded.renderSettingsPage({
             themePreference,
             displayPreference,
+            pwaStatus: pwaStatus(),
             demoMode: state.demoMode,
             diagnostics: state.diagnostics,
             simulators: state.simulators,
@@ -1903,6 +1961,7 @@ function render(forceReplace = false) {
                 : settingsPageModule.load().then(({ renderSettingsPage }) => renderSettingsPage({
                     themePreference,
                     displayPreference,
+                    pwaStatus: pwaStatus(),
                     demoMode: state.demoMode,
                     diagnostics: state.diagnostics,
                     simulators: state.simulators,
@@ -2251,7 +2310,18 @@ function flushPendingQuietRender() {
     pendingQuietRender = false;
 }
 async function refresh(quiet = false) {
-    await refreshService(state, api);
+    const wasBlocked = connectionIsBlocked(state.serviceError, globalThis.navigator?.onLine !== false);
+    try {
+        await ensureDashboardSession();
+        await refreshService(state, api);
+    }
+    catch (error) {
+        serviceFailure(state, error);
+    }
+    if (wasBlocked || connectionIsBlocked(state.serviceError, globalThis.navigator?.onLine !== false)) {
+        render();
+        return;
+    }
     if (quiet && quietRefreshShouldWait()) {
         pendingQuietRender = true;
         cancelLockedPositionInteraction();
@@ -2263,6 +2333,22 @@ async function refresh(quiet = false) {
     updatePositionFeedback();
     render();
     pendingQuietRender = false;
+}
+let dashboardSessionReady = false;
+let dashboardSessionPending = null;
+function ensureDashboardSession() {
+    if (dashboardSessionReady)
+        return Promise.resolve();
+    if (!dashboardSessionPending) {
+        dashboardSessionPending = (async () => {
+            const mode = await api('/api/v1/demo');
+            state.demoMode = mode.demo_mode === true;
+            if (state.demoMode)
+                await api('/api/demo/session', { method: 'POST' });
+            dashboardSessionReady = true;
+        })().finally(() => { dashboardSessionPending = null; });
+    }
+    return dashboardSessionPending;
 }
 function cancelLockedPositionInteraction() {
     if (!positionInteractionId)
@@ -2354,7 +2440,9 @@ function invalidateUndoFor(id) {
             button.disabled = true;
     }
     if (batchUndo?.previous.has(id)) {
+        snackbarQueue.dismissByKey(`batch-undo:${batchUndo.id}`);
         batchUndo = null;
+        closeBatchUndoReview();
         const button = document.querySelector('[data-action="undo-batch"]');
         if (button)
             button.disabled = true;
@@ -2362,18 +2450,78 @@ function invalidateUndoFor(id) {
 }
 async function undoBatchTargets() {
     const snapshot = batchUndo;
-    if (!snapshot || snapshot.expires < Date.now())
+    if (!snapshot || snapshot.expires < Date.now() || connectionIsBlocked(state.serviceError, navigator.onLine))
         return;
-    batchUndo = null;
-    for (const [id, position] of snapshot.previous) {
-        const device = state.managed.find(item => item.enrollment.id === id);
-        if (!device)
-            continue;
-        if (device.capabilities?.set_position === true)
-            await sendCommand(id, 'set_position', position);
-        else if (position === 0 || position === 100)
-            await sendCommand(id, position === 0 ? 'open' : 'close');
+    const dialog = document.querySelector('#batch-undo-dialog');
+    if (!dialog)
+        return;
+    undoReview = null;
+    dialog.innerHTML = renderBatchUndoReview(snapshot.scope, [], true);
+    if (!dialog.open)
+        dialog.showModal();
+    dialog.querySelector('#batch-undo-heading')?.focus();
+    await refreshUndoReview(snapshot);
+}
+async function refreshUndoReview(snapshot, confirm = false) {
+    const dialog = document.querySelector('#batch-undo-dialog');
+    if (!dialog?.open || batchUndo !== snapshot)
+        return;
+    const previous = undoReview;
+    dialog.innerHTML = renderBatchUndoReview(snapshot.scope, [], true);
+    try {
+        const scope = await loadUndoScope(snapshot);
+        if (!dialog.open || batchUndo !== snapshot)
+            return;
+        if (snapshot.expires < Date.now()) {
+            dialog.close();
+            batchUndo = null;
+            return;
+        }
+        const unchanged = previous?.snapshot === snapshot && JSON.stringify(previous.ready) === JSON.stringify(scope.ready);
+        undoReview = { snapshot, ...scope };
+        if (confirm && unchanged && scope.ready.length && !blindBatchIsLocked(state.batch)) {
+            await submitUndoReview(dialog, snapshot, scope);
+            return;
+        }
+        showUndoReview(dialog, snapshot, scope, confirm);
     }
+    catch (error) {
+        if (dialog.open) {
+            dialog.innerHTML = renderBatchUndoReview(snapshot.scope, [], false, `Could not check targets. ${errorMessage(error)}`);
+            dialog.querySelector('#batch-undo-heading')?.focus();
+        }
+    }
+}
+async function loadUndoScope(snapshot) {
+    const positions = Object.fromEntries(snapshot.previous);
+    const result = await api('/api/control/v1/batches/preview', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'set_position', positions_closed_percent: positions }),
+    });
+    return positionBatchScopeFromServer(result, [...snapshot.previous.keys()]);
+}
+function showUndoReview(dialog, snapshot, scope, confirm) {
+    const rows = [...snapshot.previous].map(([id, position]) => ({
+        label: state.managed.find(device => device.enrollment.id === id)?.enrollment.label || id, position,
+        reason: scope.skipped.find(item => item.id === id)?.reason,
+    }));
+    dialog.innerHTML = renderBatchUndoReview(snapshot.scope, rows, false, confirm ? 'Availability changed. Review the updated targets before restoring.' : '');
+    dialog.querySelector('#batch-undo-heading')?.focus();
+}
+async function submitUndoReview(dialog, snapshot, scope) {
+    dialog.close();
+    batchUndo = null;
+    snackbarQueue.dismissByKey(`batch-undo:${snapshot.id}`);
+    const accepted = await submitBlindBatch(state, api, 'set_position', render, newIdempotencyKey, [...snapshot.previous.keys()].sort(), {
+        roomId: snapshot.roomId, expectedReadyIds: scope.ready, positionsClosedPercent: Object.fromEntries(snapshot.previous),
+    });
+    if (accepted && state.batch?.id && blindBatchIsLocked(state.batch))
+        pollBlindBatch(state.batch);
+    else if (accepted)
+        await refresh();
+}
+function closeBatchUndoReview() {
+    document.querySelector('#batch-undo-dialog')?.close();
+    undoReview = null;
 }
 export function createServiceWorkerUpdateHandler(reload, isSafeToReload = () => true) {
     let pendingWorker = null;
@@ -2432,21 +2580,51 @@ async function activateWaitingWorker() {
     render();
 }
 async function registerServiceWorker() {
-    if (!('serviceWorker' in navigator))
+    if (!window.isSecureContext || !('serviceWorker' in navigator)) {
+        refreshPwaStatus();
         return;
+    }
     const updateHandler = serviceWorkerUpdateHandler;
     if (!updateHandler)
         return;
     try {
         const registration = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+        pwaRegistration = registration.active || registration.waiting ? 'ready' : 'registering';
+        refreshPwaStatus();
         const announce = () => { serviceWorkerUpdateAvailable = true; render(); };
         if (registration.waiting && navigator.serviceWorker.controller)
             announce();
-        registration.addEventListener('updatefound', () => {
+        const watchWorker = () => {
             const worker = registration.installing;
-            worker?.addEventListener('statechange', () => { if (worker.state === 'installed' && navigator.serviceWorker.controller)
-                announce(); });
-        });
+            if (!worker)
+                return;
+            const changed = () => {
+                if (worker.state === 'installed' || worker.state === 'activated') {
+                    pwaRegistration = 'ready';
+                    pwaUpdateFailed = false;
+                    refreshPwaStatus();
+                    if (worker.state === 'installed' && navigator.serviceWorker.controller)
+                        announce();
+                }
+                else if (worker.state === 'redundant') {
+                    if (registration.active)
+                        pwaUpdateFailed = true;
+                    else
+                        pwaRegistration = 'failed';
+                    refreshPwaStatus();
+                }
+            };
+            worker.addEventListener('statechange', changed);
+            changed();
+        };
+        if (!watchedRegistrations.has(registration)) {
+            watchedRegistrations.add(registration);
+            registration.addEventListener('updatefound', watchWorker);
+            watchWorker();
+        }
+        if (workerListenersInstalled)
+            return;
+        workerListenersInstalled = true;
         navigator.serviceWorker.addEventListener('controllerchange', updateHandler.onControllerChange);
         navigator.serviceWorker.addEventListener('message', event => {
             if (event.data?.type !== 'SHELL_UPDATED')
@@ -2491,7 +2669,37 @@ async function registerServiceWorker() {
         });
         app?.addEventListener('change', updateSafetyChanged);
     }
-    catch { /* Offline or unsupported browser: the app continues without installation support. */ }
+    catch {
+        pwaRegistration = 'failed';
+        refreshPwaStatus();
+    }
+}
+async function installSomaris() {
+    const prompt = installPrompt;
+    if (!prompt || connectionIsBlocked(state.serviceError, navigator.onLine))
+        return;
+    installPrompt = null;
+    try {
+        await prompt.prompt();
+        await prompt.userChoice;
+    }
+    catch {
+        snackbarQueue.push({ message: 'Installation could not be started. Use the browser install menu if available.', tone: 'warning' });
+    }
+    refreshPwaStatus();
+}
+async function retryPwaSetup() {
+    await registerServiceWorker();
+    if (pwaRegistration !== 'ready')
+        return;
+    try {
+        await (await navigator.serviceWorker.getRegistration('/'))?.update();
+        pwaUpdateFailed = false;
+    }
+    catch {
+        pwaUpdateFailed = true;
+    }
+    refreshPwaStatus();
 }
 function reconcileCommandFeedback() {
     // Use the keyed renderer so every command-dependent card field stays in sync.
@@ -2677,7 +2885,10 @@ function pollBlindBatch(batch) {
     }, 1500);
 }
 async function startBlindBatch(preview) {
-    batchUndo = { id: 'pending', previous: captureBatchUndoTargets(preview), expires: Date.now() + 120000 };
+    if (batchUndo)
+        snackbarQueue.dismissByKey(`batch-undo:${batchUndo.id}`);
+    closeBatchUndoReview();
+    batchUndo = { id: 'pending', previous: captureBatchUndoTargets(preview), expires: Date.now() + 120000, scope: preview.roomName || 'all blinds', roomId: preview.roomId };
     const accepted = await submitBlindBatch(state, api, preview.action, render, newIdempotencyKey, preview.targetIds, { roomId: preview.roomId, expectedReadyIds: preview.expectedReadyIds });
     if (!accepted) {
         await recoverRejectedBatchStart(preview);
@@ -2705,7 +2916,7 @@ function captureBatchUndoTargets(preview) {
     return previous;
 }
 function batchUndoPosition(device) {
-    if (device.availability !== 'ready' || device.calibration_mode_active === true)
+    if (device.availability !== 'ready' || device.calibration_mode_active === true || device.capabilities?.set_position !== true || device.position_freshness !== 'fresh')
         return null;
     const position = device.position?.target_closed_percent ?? device.position?.current_closed_percent;
     return isValidBatchUndoPosition(position) ? position : null;
@@ -2748,8 +2959,8 @@ function completeBatchUndo(batch) {
     if (!previous.size)
         return;
     const expires = Date.now() + 120000;
-    batchUndo = { id: batch.id || 'batch', previous, expires };
-    state.notify({ key: `batch-undo:${batch.id || 'last'}`, message: `${batch.action === 'open' ? 'Open' : 'Close'} commands were acknowledged. Movement may continue while position feedback catches up. Restore the previous targets?`, tone: 'success', duration: 120000, action: { label: 'Undo all-blinds command', action: 'undo-batch', icon: 'undo' } });
+    batchUndo = { ...batchUndo, id: batch.id || 'last', previous, expires };
+    state.notify({ key: `batch-undo:${batchUndo.id}`, message: `${batch.action === 'open' ? 'Open' : 'Close'} commands for ${batchUndo.scope} were acknowledged. Movement may continue. Review previous targets?`, tone: 'success', duration: 120000, action: { label: `Review ${batchUndo.scope} targets`, action: 'undo-batch', icon: 'undo' } });
 }
 async function simulatorReset(id) { try {
     await api(`/api/dev/simulators/${encodeURIComponent(id)}/reset`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ position_closed_percent: 100 }) });
@@ -2844,6 +3055,8 @@ async function fetchBatchPreview(action, roomId, roomName) {
     return batchScopeFromServer(result, roomName);
 }
 async function openBatchPreview(action, roomId, roomName, notice) {
+    if (state.batch && ['rejected', 'failed'].includes(state.batch.status) && state.batch.roomId === roomId)
+        state.batch = null;
     const pending = { action, roomId, roomName, targetIds: [], expectedReadyIds: [], readyTargets: [], excluded: [], checking: true };
     confirmingBatchAction = pending;
     render();
@@ -3032,6 +3245,17 @@ const clickActionHandlers = {
     'undo-position': (_argument, id, deviceId) => { const position = Number(id); if (positionUndo && positionUndo.id === deviceId && positionUndo.expires > Date.now() && state.tokens[deviceId] === positionUndo.commandToken)
         void sendCommand(deviceId, 'set_position', position); return true; },
     'undo-batch': () => { void undoBatchTargets(); return true; },
+    'batch-undo-cancel': () => { closeBatchUndoReview(); return true; },
+    'batch-undo-recheck': () => { if (batchUndo)
+        void refreshUndoReview(batchUndo); return true; },
+    'batch-undo-confirm': () => { if (batchUndo)
+        void refreshUndoReview(batchUndo, true); return true; },
+    'dismiss-batch': () => { if (state.batch && ['rejected', 'failed'].includes(state.batch.status)) {
+        state.batch = null;
+        render();
+    } return true; },
+    'pwa-install': () => { void installSomaris(); return true; },
+    'pwa-retry': () => { void retryPwaSetup(); return true; },
     'pwa-update': () => { void activateWaitingWorker(); return true; },
     details: argument => {
         if (!argument)
@@ -3993,6 +4217,32 @@ function handleChangedPosition(target) {
 if (app) {
     const actionRoot = document.querySelector('.app-shell');
     if (actionRoot) {
+        document.querySelector('#batch-undo-dialog')?.addEventListener('close', () => {
+            undoReview = null;
+            if (document.activeElement === document.body)
+                app?.focus({ preventScroll: true });
+            serviceWorkerUpdateHandler?.onSafeStateChange();
+        });
+        window.addEventListener('beforeinstallprompt', event => {
+            event.preventDefault();
+            installPrompt = event;
+            refreshPwaStatus();
+        });
+        window.addEventListener('appinstalled', () => { installPrompt = null; refreshPwaStatus(); });
+        document.querySelector('#connection-retry')?.addEventListener('click', async () => {
+            const button = document.querySelector('#connection-retry');
+            if (!button || button.disabled)
+                return;
+            button.disabled = true;
+            button.textContent = 'Connecting…';
+            try {
+                await refresh();
+            }
+            finally {
+                button.disabled = false;
+                button.textContent = 'Try again';
+            }
+        });
         const skipLink = document.querySelector('.skip-link');
         skipLink?.addEventListener('click', event => { event.preventDefault(); app?.focus(); });
         const clockSlot = document.querySelector('#header-clock-slot');
@@ -4313,16 +4563,9 @@ if (app) {
         app.addEventListener('submit', (event) => void handleFormSubmit(event));
         const initializeDashboard = async () => {
             restoreLastBatch();
+            render();
             try {
-                const mode = await api('/api/v1/demo');
-                state.demoMode = mode.demo_mode === true;
-                if (state.demoMode)
-                    await api('/api/demo/session', { method: 'POST' });
                 await refresh();
-            }
-            catch (error) {
-                serviceFailure(state, error);
-                render();
             }
             finally {
                 initialized = true;

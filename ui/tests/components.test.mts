@@ -928,7 +928,7 @@ test('all-blinds batch controls are reusable, accessible, and disabled while una
   assert.deepEqual([...panelControls.querySelectorAll('.all-blinds-actions button')].map(button => button.getAttribute('title')),
     ['Open all blinds · 2 ready', 'Close all blinds · 2 ready']);
   const regularControls = parseMarkup(renderBatchControls({blindCount:3, eligibleCount:2}));
-  assert.deepEqual([...regularControls.querySelectorAll('.all-blinds-actions button')].map(button => button.textContent), ['Open all', 'Close all']);
+  assert.deepEqual([...regularControls.querySelectorAll('.all-blinds-actions button')].map(button => button.textContent), ['Open all · 2 ready', 'Close all · 2 ready']);
   assert.match(renderBatchControls({blindCount:1, eligibleCount:1}), /Open: 1 ready · Close: 1 ready/);
 
   const panelList = renderDeviceList({count:3, panelMode:true, toolbarMarkup:controls, cardsMarkup:'<article>Blind</article>'});

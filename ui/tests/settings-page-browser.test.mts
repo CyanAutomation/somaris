@@ -68,6 +68,7 @@ async function openSettings(width=1280,height=900,device='Desktop Chrome',route=
 
 async function installWaitingWorkerMock(page:Page):Promise<void>{
  await page.addInitScript(()=>{
+  Object.defineProperty(window,'isSecureContext',{configurable:true,value:true});
   const messages:unknown[]=[];
   const listeners:Record<string,((event:unknown)=>void)|undefined>={};
   const waiting={postMessage:(message:unknown)=>messages.push(message)};

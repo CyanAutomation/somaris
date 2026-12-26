@@ -13,7 +13,7 @@ import {
   renderThemePreferenceControl,
 } from './components.mjs';
 import {escapeHtml} from './escape.mjs';
-import {renderFreshness} from './primitives.mjs';
+import {renderFreshness,renderPwaStatus,type PwaStatus} from './primitives.mjs';
 import {renderConfigSyncSection} from './config-sync-component.mjs';
 import type {ConfigSyncManagementSnapshot} from './config-sync-settings.mjs';
 import type {AdminAuthStatus, Diagnostics, PortableConfigPreview, SettingsSnapshot, SetupChecks, Simulator} from './types.mjs';
@@ -33,6 +33,7 @@ const sectionItems:readonly {view:SettingsView;label:string}[]=[
 export function renderSettingsPage({
   themePreference,
   displayPreference,
+  pwaStatus=null,
   demoMode,
   diagnostics,
   simulators,
@@ -70,6 +71,7 @@ export function renderSettingsPage({
 }: {
   themePreference: string;
   displayPreference: string;
+  pwaStatus?:PwaStatus|null;
   demoMode: boolean;
   diagnostics: Diagnostics | null;
   simulators: Simulator[] | null;
@@ -119,7 +121,7 @@ export function renderSettingsPage({
     })),
   });
   const views:Record<SettingsView,{title:string;description:string;content:string}>={
-   device:{title:'This device',description:'Choose a theme and display layout for this screen.',content:renderThemePreferenceControl(themePreference,displayPreference,false)},
+   device:{title:'This device',description:'Choose a theme and display layout for this screen.',content:renderThemePreferenceControl(themePreference,displayPreference,false)+(pwaStatus?renderPwaStatus(pwaStatus):'')},
    service:{title:'Service',description:'Review effective settings. Deployment-managed values are read-only here.',content:renderServiceSettings({settings:serverSettings,demoMode,adminAuth,serverSettingsError,draft:serviceDraft,hasChanges:serviceHasChanges,invalid:serviceFormInvalid,saveStatus:serviceSaveStatus,saving:serviceSaving,advancedExpanded})},
    health:{title:'System health',description:'Review recent service responses and host setup checks. Passing checks do not prove that a blind control path is reachable.',content:renderSystemHealth({demoMode,diagnostics,setupChecks,diagnosticsCheckedAt:serviceStatusCheckedAt,diagnosticsCheckError,setupChecksCheckedAt,setupChecksError,summary:health})},
    backup:{title:'Backup & restore',description:'Export or preview portable settings and room names. Physical assignments are not included.',content:renderBackup({demoMode,adminAuth,adminAuthError,portableConfigPreview,portableConfigPreviewReady,portableConfigFileName,portableConfigSourceUrl,portableConfigSourceMode,portableConfigError,portableConfigPreviewPending,portableConfigCanApply,portableConfigImporting,portableConfigState,portableConfigResult,configSyncSnapshot})},

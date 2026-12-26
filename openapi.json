@@ -1169,13 +1169,13 @@
       "post": {
         "operationId": "submitBlindBatch",
         "summary": "Queue an action for all ready enrolled blinds or an explicit enrollment-ID subset",
-        "description": "The service snapshots enrolled blinds with a unique, fresh supported observation at acceptance. Enrollments that are not seen, stale, ambiguous, unsupported, busy, or in a movement cooldown are returned in skipped and do not count as failures; Stop batches bypass cooldown and queued-command restrictions. The durable batch processes targets sequentially in label order. Stop batches cancel queued movement and preempt in-flight movement before its GATT write on every accepted target, reserve adapter access for the batch, make one attempt for each blind, then retry eligible confirmed pre-write failures. Each target rechecks identity and freshness before connecting and reports its ordinary child command status. A failed target does not prevent later targets from running. A batch is idempotent by its required Idempotency-Key; repeating that key with different action, targets, room, or expected-ready targets returns 409. For a reviewed room or global batch, clients can send the complete target membership, the exact expected_ready_targets list, and an optional room_id; the service rechecks membership and readiness under its state lock and returns 409 batch_scope_changed if either snapshot changed. Explicit targets are captured in the durable batch record. A write_acknowledged child does not confirm physical movement. If no enrolled blind is eligible for the requested action, the request returns 409 no_available_blinds.",
+        "description": "The service snapshots enrolled blinds with a unique, fresh supported observation at acceptance. Enrollments that are not seen, stale, ambiguous, unsupported, busy, or in a movement cooldown are returned in skipped and do not count as failures; Stop batches bypass cooldown and queued-command restrictions. The durable batch processes targets sequentially in label order. Stop batches cancel queued movement and preempt in-flight movement before its GATT write on every accepted target, reserve adapter access for the batch, make one attempt for each blind, then retry eligible confirmed pre-write failures. Each target rechecks identity and freshness before connecting and reports its ordinary child command status. A failed target does not prevent later targets from running. A batch is idempotent by its required Idempotency-Key; repeating that key with different action, targets, room, positions, or expected-ready targets returns 409. For a reviewed room or global batch, clients can send the complete target membership, the exact expected_ready_targets list, and an optional room_id; the service rechecks membership and readiness under its state lock and returns 409 batch_scope_changed if either snapshot changed. Explicit targets are captured in the durable batch record. A write_acknowledged child does not confirm physical movement. If no enrolled blind is eligible for the requested action, the request returns 409 no_available_blinds.",
         "parameters": [
           {
             "name": "Idempotency-Key",
             "in": "header",
             "required": true,
-            "description": "Client-generated key for this batch. Repeating the same key with identical action, targets, room_id, and expected_ready_targets returns the original batch record.",
+            "description": "Client-generated key for this batch. Repeating the same key with identical action, targets, room_id, positions_closed_percent, and expected_ready_targets returns the original batch record.",
             "schema": {
               "type": "string",
               "minLength": 1,
@@ -1251,10 +1251,11 @@
       "post": {
         "operationId": "previewBlindBatch",
         "summary": "Review current batch membership and eligibility",
-        "description": "Read-only preview. Submit targets and ready_targets as expected_ready_targets with the same action and room_id to confirm. Submission rechecks both snapshots under the service lock. Fresh endpoints and uncertain writes are excluded from scoped movement batches.",
-        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["action"], "properties": {"action": {"type": "string", "enum": ["open", "close", "stop"]}, "room_id": {"type": "string", "format": "uuid"}}}}}},
+        "description": "Read-only preview. Submit targets and ready_targets as expected_ready_targets with the same action and room_id or positions_closed_percent to confirm. For set_position, supply explicit positions and omit room_id. Submission rechecks both snapshots under the service lock. Fresh endpoints and uncertain writes are excluded from scoped movement batches.",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["action"], "properties": {"action": {"type": "string", "enum": ["open", "close", "stop", "set_position"]}, "room_id": {"type": "string", "format": "uuid"}, "positions_closed_percent": {"$ref": "#/components/schemas/BatchPositions"}}}}}},
         "responses": {
-          "200": {"description": "Current scope. Targets and ready_targets contain enrollment IDs. Skipped entries contain id, label and reason. Labels maps IDs to display names.", "content": {"application/json": {"schema": {"type": "object", "properties": {"data": {"type": "object", "properties": {"action": {"type": "string", "enum": ["open", "close", "stop"]}, "room_id": {"type": ["string", "null"]}, "targets": {"type": "array", "items": {"type": "string"}}, "ready_targets": {"type": "array", "items": {"type": "string"}}, "skipped": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}, "label": {"type": "string"}, "reason": {"type": "string"}}}}, "labels": {"type": "object", "additionalProperties": {"type": "string"}}}}}}}}},
+          "200": {"description": "Current scope. Targets and ready_targets contain enrollment IDs. Skipped entries contain id, label and reason. Labels maps IDs to display names.", "content": {"application/json": {"schema": {"type": "object", "properties": {"data": {"type": "object", "properties": {"action": {"type": "string", "enum": ["open", "close", "stop", "set_position"]}, "room_id": {"type": ["string", "null"]}, "targets": {"type": "array", "items": {"type": "string"}}, "ready_targets": {"type": "array", "items": {"type": "string"}}, "skipped": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}, "label": {"type": "string"}, "reason": {"type": "string"}}}}, "labels": {"type": "object", "additionalProperties": {"type": "string"}}}}}}}}},
+          "400": {"$ref": "#/components/responses/Error"},
           "404": {"$ref": "#/components/responses/Error"},
           "422": {"$ref": "#/components/responses/Error"}
         }
@@ -3805,7 +3806,8 @@
             "enum": [
               "open",
               "close",
-              "stop"
+              "stop",
+              "set_position"
             ]
           },
           "targets": {
@@ -3831,8 +3833,18 @@
             "type": "string",
             "format": "uuid",
             "description": "Optional stable room ID that constrains targets to that room. Requires complete targets and expected_ready_targets snapshots."
+          },
+          "positions_closed_percent": {
+            "$ref": "#/components/schemas/BatchPositions"
           }
         }
+      },
+      "BatchPositions": {
+        "type": "object",
+        "minProperties": 1,
+        "maxProperties": 1000,
+        "additionalProperties": {"type": "integer", "minimum": 0, "maximum": 100},
+        "description": "Explicit enrollment-ID to closed-percent targets for set_position only. Supply matching targets and expected_ready_targets on submission. Room IDs are not accepted with position maps."
       },
       "BatchTarget": {
         "type": "object",
@@ -3915,7 +3927,8 @@
             "enum": [
               "open",
               "close",
-              "stop"
+              "stop",
+              "set_position"
             ]
           },
           "status": {
@@ -3993,6 +4006,9 @@
             "type": "string",
             "format": "uuid",
             "description": "Stable room record ID used to constrain a scoped batch."
+          },
+          "positions_closed_percent": {
+            "$ref": "#/components/schemas/BatchPositions"
           }
         }
       },
