@@ -44,6 +44,8 @@ import {
   renderPageHeader,
   renderDisclosure,
   renderMobileTabs,
+  renderDesktopTabs,
+  blindLabelWithoutRoom,
   renderSnackbar,
   renderSnackbarRegion,
   renderUpdateStatus,
@@ -950,6 +952,10 @@ function activityPanel(expandedOverride?:boolean) {
 }
 type HomeDevicePage={items:ManagedDevice[];total:number};
 
+function desktopDemoHintText(desktopOverview:boolean):string {
+ return desktopOverview?'Expand Set position to choose a target. Open, Stop, and Close stay available for quick moves.':'Drag a blind graphic to set its position, or use Open, Stop, and Close for quick moves.';
+}
+
 function home():string {
  const panelMode=document.documentElement.dataset.displayMode==='panel';
  const mobileMode=document.documentElement.dataset.displayMode==='mobile';
@@ -981,7 +987,8 @@ function home():string {
   headingActionsMarkup:state.managed.length&&!panelMode?renderLinkButton({label:'Manage rooms',href:'#rooms',variant:'secondary'}):'',
   statusSummaryMarkup,groupsMarkup,
  });
- const demoHint=state.demoMode&&!hintDismissed&&!panelMode&&!mobileMode?`<aside class="demo-hint"><span>${renderIcon('target')} Drag a blind graphic to set its position, or use Open, Stop, and Close for quick moves.</span>${renderDismissButton({label:'Dismiss demo hint',action:'demo-hint-dismiss',variant:'demo-hint-dismiss'})}</aside>`:'';
+ const demoHintText=desktopDemoHintText(desktopOverview);
+ const demoHint=state.demoMode&&!hintDismissed&&!panelMode&&!mobileMode?`<aside class="demo-hint"><span>${renderIcon('target')} ${demoHintText}</span>${renderDismissButton({label:'Dismiss demo hint',action:'demo-hint-dismiss',variant:'demo-hint-dismiss'})}</aside>`:'';
  const supportingSections=renderHomeSupportingSections({panelMode,mobileMode,activityMarkup:panelMode?'':activityPanel(),serviceMarkup:panelMode?'':renderServiceSummary(scannerSummary())});
  return renderHomeContent({deviceListMarkup:listMarkup,demoHintMarkup:demoHint,enrollmentConfirmationMarkup:recentEnrollmentMarkup(),supportingMarkup:supportingSections});
 }
@@ -1000,7 +1007,7 @@ function renderHomeRoomGroups({panelMode,desktopOverview,page}:{panelMode:boolea
 function renderMobileHomeGroups({mobileDevice,empty,loadingError,batchControls}: {mobileDevice:ManagedDevice|null;empty:string;loadingError:string;batchControls:string}):string {
  const mobilePicker=state.managed.length>1?renderChoiceField({
   id:'mobile-blind-picker',label:'Choose a blind',name:'blind',selectedValue:mobileDevice?.enrollment.id||'',
-  options:state.managed.map(device=>({value:device.enrollment.id,label:`${device.enrollment.room||'Unassigned'} · ${device.enrollment.label||'Blind'}`})),
+  options:state.managed.map(device=>({value:device.enrollment.id,label:`${device.enrollment.room||'Unassigned'} · ${blindLabelWithoutRoom(device.enrollment.label||'Blind',device.enrollment.room)}`})),
   dataAttribute:'data-mobile-blind-picker',
  }):'';
  const mobileContent=mobileDevice?`<div class="mobile-focus-device">${card(mobileDevice,true,true)}</div>`:`<div class="mobile-focus-empty">${loadingError||empty}</div>`;
@@ -1162,13 +1169,23 @@ function topbarStatus(): {serviceLabel: string; serviceShortLabel:string;service
  if(diagnostics.scanner?.adapter_available)return {serviceLabel:'Connected',serviceShortLabel:'Somaris Ready',serviceTone:'good'};
  return {serviceLabel:'Service degraded',serviceShortLabel:'Degraded',serviceTone:''};
 }
+function updatePrimaryNavigation():void {
+ const navigation=document.querySelector<HTMLElement>('#primary-navigation-slot');
+ if(!navigation)return;
+ const displayMode=document.documentElement.dataset.displayMode;
+ const navigationMarkup=displayMode==='panel'?'':displayMode==='mobile'?renderMobileTabs(page()):renderDesktopTabs(page());
+ if(navigation.innerHTML!==navigationMarkup)navigation.innerHTML=navigationMarkup;
+}
+
 function updateTopbar(): void {
+ updatePrimaryNavigation();
+ const displayMode=document.documentElement.dataset.displayMode;
  const topActions=document.querySelector<HTMLElement>('#top-actions');
  if(!topActions)return;
  const markup=renderTopbarActions({
   blindCount:state.managed.length,
-  panelMode:document.documentElement.dataset.displayMode==='panel',
-  mobileMode:document.documentElement.dataset.displayMode==='mobile',
+  panelMode:displayMode==='panel',
+  mobileMode:displayMode==='mobile',
   demoMode:state.demoMode,
   themePreference,
   route:page(),
@@ -1616,7 +1633,7 @@ function render(forceReplace=false): void {
   if(!app||revision!==pageRenderRevision||route!==page())return;
   app.removeAttribute('aria-busy');
   app.removeAttribute('aria-label');
-  const markup=`${updateStatusMarkup()}${state.demoMode?renderDemoBanner():''}${refreshStatusMarkup()}${content}${document.documentElement.dataset.displayMode==='panel'?'':renderMobileTabs(route)}`;
+  const markup=`${updateStatusMarkup()}${state.demoMode?renderDemoBanner():''}${refreshStatusMarkup()}${content}`;
   commitMarkup(app,markup,forceReplace,routeChanged);
   restoreOpenDisclosures(app,openDisclosures);
   for(const input of app.querySelectorAll<HTMLInputElement>('[data-codepoint-min], [data-codepoint-max]'))syncPassphraseLengthValidity(input);
@@ -2232,11 +2249,32 @@ async function registerServiceWorker(): Promise<void> {
    serviceWorkerUpdateHandler?.onUpdateActivated();
    render();
   });
+  let submitGesturePending=false;
   const updateSafetyChanged=()=>{
+   if(submitGesturePending)return;
    serviceWorkerUpdateHandler?.onSafeStateChange();
    if(serviceWorkerUpdateAvailable||serviceWorkerUpdateHandler?.activationPending||serviceWorkerUpdateHandler?.reloadPending)render();
   };
-  app?.addEventListener('focusout',updateSafetyChanged);
+  const isSubmitControl=(target:EventTarget|null):boolean=>target instanceof Element&&target.closest('button[type="submit"],input[type="submit"]')!==null;
+  app?.addEventListener('pointerdown',event=>{if(isSubmitControl(event.target))submitGesturePending=true;});
+  app?.addEventListener('click',event=>{
+   if(!submitGesturePending||!isSubmitControl(event.target))return;
+   setTimeout(()=>{submitGesturePending=false;updateSafetyChanged();},0);
+  });
+  app?.addEventListener('submit',()=>{
+   submitGesturePending=false;
+   setTimeout(updateSafetyChanged,0);
+  });
+  app?.addEventListener('pointercancel',()=>{
+   if(!submitGesturePending)return;
+   submitGesturePending=false;
+   setTimeout(updateSafetyChanged,0);
+  });
+  app?.addEventListener('focusout',event=>{
+   if(isSubmitControl(event.relatedTarget))submitGesturePending=true;
+   else if(isSubmitControl(event.target))submitGesturePending=false;
+   if(!submitGesturePending)setTimeout(updateSafetyChanged,0);
+  });
   app?.addEventListener('change',updateSafetyChanged);
  }catch{/* Offline or unsupported browser: the app continues without installation support. */}
 }

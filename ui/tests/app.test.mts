@@ -116,7 +116,7 @@ test('service worker safety blocks unsaved input and each active operation',()=>
 
 test('static app changes advance the offline shell cache version',()=>{
  const worker=readFileSync(new URL('../sw.js',import.meta.url),'utf8');
- assert.match(worker,/const CACHE_NAME = 'somaris-shell-v20'/);
+ assert.match(worker,/const CACHE_NAME = 'somaris-shell-v21'/);
  assert.match(worker,/cache\.addAll\(PRECACHE\)/);
  assert.match(worker,/url\.pathname\.startsWith\('\/api\/'\)\) return/);
  assert.doesNotMatch(worker,/const update = fetch\(request\)/);
@@ -146,7 +146,7 @@ test('service worker retains pinned shells, isolates navigation and bypasses API
  const handlers=new Map<string,WorkerEvent>();
  const origin='https://somaris.test';
  const stores=new Map<string,Map<string,Response>>([
-  ['somaris-shell-v19',new Map([[origin+'/ui/app.mjs',new Response('old app')]])],
+  ['somaris-shell-v20',new Map([[origin+'/ui/app.mjs',new Response('old app')]])],
   ['other-cache',new Map()],
  ]);
  const messages:unknown[]=[];
@@ -182,11 +182,11 @@ test('service worker retains pinned shells, isolates navigation and bypasses API
   await work;
  };
  await lifecycle('install');
- assert.ok(stores.has('somaris-shell-v19'));
+ assert.ok(stores.has('somaris-shell-v20'));
  await lifecycle('activate');
- assert.ok(stores.has('somaris-shell-v19'),'a live client still needs the old shell');
+ assert.ok(stores.has('somaris-shell-v20'),'a live client still needs the old shell');
  assert.ok(stores.has('other-cache'));
- assert.deepEqual(JSON.parse(JSON.stringify(messages)),[{type:'SHELL_UPDATED',cacheName:'somaris-shell-v20'}]);
+ assert.deepEqual(JSON.parse(JSON.stringify(messages)),[{type:'SHELL_UPDATED',cacheName:'somaris-shell-v21'}]);
  const request=async(path:string,clientId:string,mode='cors',resultingClientId='')=>{
   let response:Promise<unknown>|undefined;
   handlers.get('fetch')?.({request:{method:'GET',url:origin+path,mode},clientId,resultingClientId,respondWith:promise=>{response=promise;}});

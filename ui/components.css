@@ -17,7 +17,7 @@
 .button.icon-link-button{display:grid;place-items:center;padding:4px;border:0;border-radius:8px;background:transparent;color:var(--token-accent-soft)}
 .button.icon-link-button:hover{background:var(--color-raised);color:var(--color-text)}
 .button.icon-link-button .ui-icon{width:21px;height:21px}
-.back-navigation .icon-link-button{margin-top:36px}
+.back-navigation .back-button{margin-top:36px}
 .topbar-device-count{color:var(--color-muted);font-size:13px;font-weight:700;white-space:nowrap}
 .refresh-status{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;margin:0 0 16px;padding:14px 16px;border:1px solid var(--color-border);border-radius:16px;background:var(--color-surface)}
 .refresh-status__copy{min-width:0}

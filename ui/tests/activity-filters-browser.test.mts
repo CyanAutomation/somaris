@@ -145,7 +145,7 @@ test('dashboard stays legible from one to six blinds across desktop phone and wa
     await page.locator('[data-device-card]').first().waitFor();
     assert.equal(await page.locator('.availability-summary').innerText(),`${count-1} ready · 1 blind needs attention`);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,`${count} blinds fit ${view.width}px without horizontal overflow`);
-    assert.match(await page.locator('[data-device-card]').first().innerText(),/Bedroom window with a long descriptive label/);
+    assert.match(await page.locator('[data-device-card]').first().innerText(),/window with a long descriptive label/);
    }finally{await page.close();}
   }
  }

@@ -169,6 +169,16 @@ html[data-display-mode="panel"] .device-card-header h3 {
   line-height: 1.15;
 }
 
+html[data-display-mode="panel"] .device-card-heading .room-label {
+  max-width: 100%;
+  margin-bottom: 2px;
+  font-size: 10px;
+  line-height: 1.2;
+  letter-spacing: 0.02em;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 html[data-display-mode="panel"] .device-card-header .card-title {
   display: block;
   max-width: 100%;
@@ -280,6 +290,14 @@ html[data-display-mode="panel"] #app > .subtle {
 
   html[data-display-mode="panel"] .top-actions {
     gap: 4px;
+  }
+
+  html[data-display-mode="panel"] .topbar-theme-control select {
+    width: 92px;
+    max-width: 92px;
+    padding-right: 5px;
+    padding-left: 5px;
+    font-size: 12px;
   }
 
   html[data-display-mode="panel"] #app {
