@@ -701,8 +701,8 @@ test('room icon picker exposes every icon as an accessible named choice',()=>{
  const root=parseMarkup(renderRoomIconPicker({name:'icon',selectedValue:'bedroom'}));
  const radios=[...root.querySelectorAll<HTMLInputElement>('input[type="radio"]')];
  assert.deepEqual(radios.map(radio=>radio.value),[
-  '', 'home', 'rooms', 'activity', 'service', 'display',
-  'bedroom', 'living_room', 'kitchen', 'bathroom', 'office', 'entryway',
+  '', 'bedroom', 'living_room', 'kitchen', 'bathroom', 'office', 'entryway',
+  'home', 'rooms', 'activity', 'service', 'display',
  ]);
  assert.equal(root.querySelector('legend')?.textContent,'Room icon');
  assert.equal(radios.find(radio=>radio.value==='bedroom')?.hasAttribute('checked'),true);
