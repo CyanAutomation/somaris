@@ -816,6 +816,13 @@ test('compact device headers show an icon-only freshness cue without hiding its 
   assert.equal(freshness?.textContent, '');
   assert.doesNotMatch(panel.textContent || '', /Last heard from 3 min ago/);
 
+  const unavailable = parseMarkup(renderDeviceCardHeader({
+    id:'blind-1', label:'Hallway', availabilityLabel:'Bluetooth unavailable', availabilityStatus:'unavailable',
+    panelMode:true, lastSeen:'Last heard from 3 min ago',
+  }));
+  assert.equal(unavailable.querySelector('.freshness-indicator')?.getAttribute('aria-label'), 'Last heard from 3 min ago');
+  assert.equal(unavailable.querySelector('.status-indicator')?.getAttribute('aria-label'), 'Bluetooth unavailable');
+
   const wide = parseMarkup(renderDeviceCardHeader({
     id:'blind-1', label:'Hallway', availabilityLabel:'Online', availabilityStatus:'ready',
     lastSeen:'Last heard from 3 min ago',
@@ -885,7 +892,9 @@ test('device cards expose blind identity, reported status, and named actions in 
     assert.equal(card.querySelectorAll('[data-action="details:blind-1"]').length,1);
     assert.equal(card.querySelector('.blind-state__label')?.textContent, 'Opening… 0%');
     assert.equal(card.querySelector('.blind-state__percent')?.textContent, '0% open');
-    assert.equal(card.querySelector('.status-indicator[role="img"]')?.getAttribute('aria-label'), 'Online');
+    const statusIndicator=card.querySelector('.status-indicator[role="img"]');
+    if(panelMode)assert.equal(statusIndicator,null);
+    else assert.equal(statusIndicator?.getAttribute('aria-label'),'Online');
     assert.deepEqual([...card.querySelectorAll('.controls button')]
       .map(button => button.getAttribute('aria-label')),
     ['Open Bedroom Left', 'Stop Bedroom Left', 'Close Bedroom Left']);
@@ -1439,18 +1448,13 @@ test('shared control tokens replace invalid slider CSS and panel size patches',(
 
 test('topbar reuses named icon controls for settings, theme, reset, and refresh', () => {
   const panel = renderTopbarActions({blindCount:3, panelMode:true, demoMode:true});
-  assert.match(panel, /class="topbar-device-count">3 blinds<\/span>/);
+  assert.doesNotMatch(panel, /topbar-device-count/);
   assert.doesNotMatch(panel,/data-action="add"/);
-  assert.match(panel,/Demo/);
+  assert.doesNotMatch(panel,/Demo/);
   assert.doesNotMatch(panel, /layout-mode-toggle|layout-cycle/);
-  assert.match(panel, /data-theme-preference/);
-  assert.match(panel, /value="high-contrast"/);
+  assert.doesNotMatch(panel, /data-theme-preference/);
   assert.doesNotMatch(panel, /id="layout-menu"|id="theme-menu"|More themes/);
-  assert.match(panel, /data-action="refresh"[^>]*aria-label="Refresh"/);
-  assert.match(panel, /data-icon="refresh"/);
-  assert.doesNotMatch(panel,/>Add a blind<\/span>/);
-  assert.match(panel, />Refresh<\/span>/);
-  assert.match(panel, /data-action="demo-reset"[^>]*aria-label="Reset demo"/);
+  assert.doesNotMatch(panel, /data-action="refresh"|data-action="demo-reset"/);
   const regular=renderTopbarActions({panelMode:false});
   assert.doesNotMatch(regular,/data-action="settings"/);
   assert.match(renderTopbarActions({panelMode:false,demoMode:true}),/Demo/);
@@ -1468,8 +1472,13 @@ test('topbar reuses named icon controls for settings, theme, reset, and refresh'
 
 test('compact navigation exposes all primary routes through a labelled disclosure',()=>{
  const home=parseMarkup(renderPanelNavigation('home'));
- assert.equal(home.querySelector('summary')?.textContent,'Navigation');
+ assert.equal(home.querySelector('summary')?.textContent,'Menu');
+ assert.equal(home.querySelector('summary')?.getAttribute('role'),'button');
+ assert.equal(home.querySelector('summary')?.getAttribute('aria-label'),'Menu');
  assert.deepEqual([...home.querySelectorAll('nav a')].map(link=>link.getAttribute('href')),['#home','#activity','#rooms','#settings']);
+ assert.ok(home.querySelector('[data-action="add"]'));
+ assert.ok(home.querySelector('[data-action="refresh"]'));
+ assert.ok(home.querySelector('[data-theme-preference]'));
 });
 
 test('desktop navigation uses native links and marks every primary route',()=>{
@@ -1488,23 +1497,23 @@ test('room-aware labels remove repeated room prefixes without changing a room-on
  assert.equal(blindLabelWithoutRoom('Office Main Window','Bedroom'),'Office Main Window');
 });
 
-test('panel topbar keeps an accessible icon-only demo reset button when the banner is compacted away', () => {
-  const panel = renderTopbarActions({panelMode:true, demoMode:true});
+test('panel menu keeps an accessible demo reset button when the banner is compacted away', () => {
+  const panel = renderPanelNavigation('home',{demoMode:true});
   const reset = parseMarkup(panel).querySelector('[data-action="demo-reset"]');
   assert.ok(reset);
-  assert.equal(reset.getAttribute('aria-label'),'Reset demo');
-  assert.equal(reset.textContent,'');
+  assert.equal(reset.textContent?.trim(),'Reset demo');
   assert.equal(reset.querySelector('svg')?.getAttribute('data-icon'),'reset');
   assert.equal(reset.getAttribute('title'),'Reset demo');
 });
 
-test('compact cards identify demo and hardware sources',()=>{
+test('compact cards avoid a redundant source badge and ready checkmark',()=>{
  for(const [isSimulated,label] of [[true,'Demo'],[false,'Hardware']] as const){
   const root=parseMarkup(renderBlindCard({
-   id:'blind-1',label:'Hallway',isSimulated,availabilityLabel:'Online',positionPercent:50,movementStatus:'at_target',panelMode:true,
+   id:'blind-1',label:'Hallway',isSimulated,availabilityLabel:'Online',availabilityStatus:'ready',positionPercent:50,movementStatus:'at_target',panelMode:true,
    controlsMarkup:renderBlindActions({deviceId:'blind-1',blindLabel:'Hallway',panelMode:true}),
   }));
-  assert.equal(root.querySelector('.card-source')?.textContent,label);
+  assert.equal(root.querySelector('.card-source'),null);
+  assert.equal(root.querySelector('.status-indicator'),null);
  }
 });
 

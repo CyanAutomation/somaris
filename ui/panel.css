@@ -475,6 +475,22 @@ html[data-display-mode="panel"] .card--panel .panel-notice__label{position:absol
 html[data-display-mode="panel"] .card--panel .panel-notice__marker{width:18px;height:18px;font-size:10px}
 html[data-display-mode="panel"] .app-shell{height:100vh;height:100dvh}
 html[data-display-mode="panel"] .demo-banner{display:none}
+
+/* The panel header keeps navigation and administration in one touch sized menu. */
+html[data-display-mode="panel"] .panel-navigation > summary{list-style:none;justify-content:center;min-inline-size:64px;font-size:13px;font-weight:700}
+html[data-display-mode="panel"] .panel-navigation > summary::-webkit-details-marker{display:none}
+html[data-display-mode="panel"] .panel-menu{position:absolute;z-index:950;inset-block-start:calc(100% + 4px);inset-inline-start:0;width:min(290px,calc(100vw - 24px));max-block-size:calc(100dvh - var(--panel-header-size) - 8px);overflow:auto;overscroll-behavior:contain;padding:6px;background:var(--color-surface);border:1px solid var(--color-border);border-radius:14px;box-shadow:0 8px 20px #0005}
+html[data-display-mode="panel"] .panel-navigation:not([open]) > .panel-menu{display:none}
+html[data-display-mode="panel"] .panel-menu .desktop-tabs{position:static;display:grid;min-inline-size:0;padding:0;background:transparent;border:0;border-radius:0;box-shadow:none}
+html[data-display-mode="panel"] .panel-menu-actions{display:grid;gap:6px;margin-block-start:6px;padding-block-start:6px;border-block-start:1px solid var(--color-border)}
+html[data-display-mode="panel"] .panel-menu-actions > .button{display:flex;justify-content:flex-start;min-block-size:44px;padding-inline:12px;border-radius:12px}
+html[data-display-mode="panel"] .panel-menu-actions .topbar-theme-control{display:block}
+html[data-display-mode="panel"] .panel-menu-actions .topbar-theme-control select{width:100%;max-width:none;min-height:44px;padding-inline:12px 32px}
+html[data-display-mode="panel"] .topbar{gap:4px 8px}
+html[data-display-mode="panel"] .top-actions{margin-inline-start:auto;min-width:0}
+html[data-display-mode="panel"] .service-status{min-width:0;gap:5px;font-size:12px;letter-spacing:0;text-transform:none}
+html[data-display-mode="panel"] .service-status__short{max-width:180px;overflow-wrap:anywhere;line-height:1.15}
+
 @media(max-width:700px){
   html[data-display-mode="panel"] .topbar-device-count{display:none}
   html[data-display-mode="panel"] #header-clock-slot{display:none}
@@ -483,5 +499,8 @@ html[data-display-mode="panel"] .demo-banner{display:none}
   html[data-display-mode="panel"] .brand-mark{width:23px;height:23px;padding:4px}
   html[data-display-mode="panel"] .topbar{flex-wrap:nowrap}
   html[data-display-mode="panel"] .topbar-brand{flex:0 1 auto}
+  html[data-display-mode="panel"] .brand > span:not(.brand-mark){display:inline}
   html[data-display-mode="panel"] .top-actions{flex:0 1 auto;flex-wrap:nowrap;gap:2px}
+  html[data-display-mode="panel"] .panel-navigation .panel-menu{position:fixed;inset-block-start:calc(var(--panel-header-size) + 4px);inset-inline-start:auto;inset-inline-end:12px}
+  html[data-display-mode="panel"] .service-status__short{max-width:min(150px,42vw)}
 }

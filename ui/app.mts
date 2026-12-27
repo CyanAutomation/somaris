@@ -941,7 +941,7 @@ export function renderManagedDeviceCard(
  const command=dashboard.commands[e.id];
  const policy=controlPolicyFor(device,dashboard,now);
  const controlsMarkup=renderBlindActions({
-  deviceId:e.id, blindLabel,
+  deviceId:e.id, blindLabel:panelMode&&e.room?`${e.room} · ${blindLabelWithoutRoom(blindLabel,e.room)}`:blindLabel,
   panelMode,
   disabled, busy:dashboard.busy.has(e.id),
   movementDisabled:!!cooldownDetail||device.calibration_mode_active===true||blindBatchIsLocked(dashboard.batch),
@@ -1034,7 +1034,7 @@ function home():string {
  const mobileDevice=mobileMode?state.managed.find(device=>device.enrollment.id===selectedMobileBlindId)||state.managed[0]||null:null;
  if(mobileDevice)selectedMobileBlindId=mobileDevice.enrollment.id;
  const groupsMarkup=mobileMode?renderMobileHomeGroups({mobileDevice,empty,loadingError,batchControls}):renderHomeRoomGroups({panelMode,desktopOverview,page});
- const statusSummaryMarkup=state.managed.length?renderAvailabilitySummary({readyCount:state.managed.filter(device=>device.availability==='ready').length,totalCount:state.managed.length,available:managedAvailable}):'';
+ const statusSummaryMarkup=state.managed.length&&!panelMode?renderAvailabilitySummary({readyCount:state.managed.filter(device=>device.availability==='ready').length,totalCount:state.managed.length,available:managedAvailable}):'';
  const listMarkup=renderDeviceList({
   count:state.managed.length,panelMode,mobileMode,headingLevel:1,
   cardsMarkup:panelMode?page.items.map(device=>card(device)).join(''):'',emptyMarkup:loadingError||empty,toolbarMarkup:mobileMode?'':batchControls,
@@ -1287,26 +1287,44 @@ function pageContent(route: string): string {
  if(route==='activity')return `${renderPageHeader({title:'Activity',description:'Recent changes across your blinds.'})}${activityPanel(true)}`;
  return home();
 }
-function topbarStatus(): {serviceLabel: string; serviceShortLabel:string;serviceTone: VisualTone} {
+function topbarStatus(panelMode=false): {serviceLabel: string; serviceShortLabel:string;serviceTone: VisualTone} {
+ const status=serviceConnectionStatus();
+ return panelMode?panelReadinessStatus(status):status;
+}
+function serviceConnectionStatus(): {serviceLabel: string; serviceShortLabel:string;serviceTone: VisualTone} {
  const diagnostics=state.diagnostics;
- if(globalThis.navigator?.onLine===false)return {serviceLabel:'Disconnected',serviceShortLabel:'Offline',serviceTone:'bad'};
- if(state.serviceError)return {serviceLabel:'Disconnected',serviceShortLabel:'Offline',serviceTone:'bad'};
+ if(globalThis.navigator?.onLine===false||state.serviceError)return {serviceLabel:'Disconnected',serviceShortLabel:'Offline',serviceTone:'bad'};
  if(Object.values(state.refreshSections).some(section=>section.error))return {serviceLabel:'Partial data',serviceShortLabel:'Partial',serviceTone:'warn'};
  if(!diagnostics)return {serviceLabel:'Connecting',serviceShortLabel:'Loading',serviceTone:''};
- if(diagnostics.demo_mode && diagnostics.simulator_ready) {
-  return {serviceLabel:'Service responding',serviceShortLabel:'Service online',serviceTone:'good'};
- }
- if(diagnostics.scanner?.adapter_available)return {serviceLabel:'Service responding',serviceShortLabel:'Service online',serviceTone:'good'};
- return {serviceLabel:'Service responding · Bluetooth unavailable',serviceShortLabel:'Bluetooth unavailable',serviceTone:'warn'};
+ const bluetoothAvailable=(diagnostics.demo_mode&&diagnostics.simulator_ready)||diagnostics.scanner?.adapter_available;
+ return bluetoothAvailable
+  ?{serviceLabel:'Service responding',serviceShortLabel:'Online',serviceTone:'good'}
+  :{serviceLabel:'Service responding · Bluetooth unavailable',serviceShortLabel:'Bluetooth unavailable',serviceTone:'warn'};
+}
+function panelReadinessStatus(status:{serviceLabel:string;serviceShortLabel:string;serviceTone:VisualTone}): {serviceLabel:string;serviceShortLabel:string;serviceTone:VisualTone} {
+ const total=state.managed.length;
+ const ready=state.managed.filter(device=>device.availability==='ready').length;
+ const attention=total-ready;
+ const offline=globalThis.navigator?.onLine===false||Boolean(state.serviceError);
+ const readiness=panelReadinessLabel(total,ready,attention,offline);
+ const label=`${state.demoMode?'Demo · ':''}${status.serviceShortLabel} · ${readiness}`;
+ return {serviceLabel:label,serviceShortLabel:label,serviceTone:attention>0&&status.serviceTone==='good'?'warn':status.serviceTone};
+}
+function panelReadinessLabel(total:number,ready:number,attention:number,offline:boolean):string {
+ if(offline)return `${total} ${total===1?'blind':'blinds'} last known`;
+ return `${ready} ready${attention>0?` · ${attention} ${attention===1?'needs':'need'} attention`:''}`;
 }
 function updatePrimaryNavigation():void {
  const navigation=document.querySelector<HTMLElement>('#primary-navigation-slot');
  if(!navigation)return;
  const displayMode=document.documentElement.dataset.displayMode;
- const navigationMarkup=displayMode==='panel'?renderPanelNavigation(page()):displayMode==='mobile'?renderMobileTabs(page()):renderDesktopTabs(page());
- const key=`${displayMode}:${page()}`;
+ const navigationMarkup=displayMode==='panel'?renderPanelNavigation(page(),{demoMode:state.demoMode,themePreference}):displayMode==='mobile'?renderMobileTabs(page()):renderDesktopTabs(page());
+ const key=`${displayMode}:${page()}:${displayMode==='panel'?`${state.demoMode}:${themePreference}`:''}`;
  if(navigation.dataset.navigationKey!==key){
+  const menuWasOpen=navigation.querySelector<HTMLDetailsElement>('.panel-navigation')?.open||false;
   navigation.innerHTML=navigationMarkup;
+  const menu=navigation.querySelector<HTMLDetailsElement>('.panel-navigation');
+  if(menu)menu.open=menuWasOpen;
   navigation.dataset.navigationKey=key;
  }
 }
@@ -1323,7 +1341,7 @@ function updateTopbar(): void {
   demoMode:state.demoMode,
   themePreference,
   route:page(),
-  ...topbarStatus(),
+  ...topbarStatus(displayMode==='panel'),
  });
  if(topActions.innerHTML===markup)return;
  const activeElement=document.activeElement;
