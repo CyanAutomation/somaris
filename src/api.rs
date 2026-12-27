@@ -220,7 +220,7 @@ pub struct AppState {
     inner: Arc<Mutex<Inner>>,
     device_locks: Arc<Mutex<HashMap<String, Arc<Semaphore>>>>,
     command_controls: Arc<Mutex<HashMap<String, BleCommandControl>>>,
-    background_read_controls: Arc<Mutex<HashMap<String, Vec<BleCommandControl>>>>,
+    background_read_controls: Arc<Mutex<HashMap<String, Vec<BackgroundReadControl>>>>,
     adapter_slots: Arc<Semaphore>,
     pending_adapter_commands: watch::Sender<usize>,
     scan_window_generation: watch::Sender<u64>,
@@ -255,6 +255,17 @@ pub struct AppState {
     retained_command_limit: usize,
     retained_batch_limit: usize,
     history_limit: Arc<std::sync::RwLock<usize>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BackgroundReadKind {
+    Battery,
+    MotorSettings,
+}
+
+struct BackgroundReadControl {
+    kind: BackgroundReadKind,
+    control: BleCommandControl,
 }
 
 #[derive(Default)]
@@ -1942,7 +1953,24 @@ impl AppState {
         adapter: Arc<dyn BleAdapter>,
     ) -> bool {
         let control = BleCommandControl::new();
-        self.register_background_read(&managed_id, &control).await;
+        {
+            let inner = self.inner.lock().await;
+            if inner.commands.values().any(|command| {
+                matches!(
+                    command.status,
+                    CommandStatus::Queued | CommandStatus::Connecting
+                ) && inner
+                    .enrollments
+                    .get(&command.managed_device_id)
+                    .is_some_and(|enrollment| {
+                        !enrollment.is_simulated && enrollment.driver_id.is_none()
+                    })
+            }) {
+                return true;
+            }
+            self.register_background_read(&managed_id, &control, BackgroundReadKind::Battery)
+                .await;
+        }
         let lock = {
             let mut locks = self.device_locks.lock().await;
             locks
@@ -1994,6 +2022,12 @@ impl AppState {
         let response = adapter
             .read_battery_with_control(peripheral_id, &expected_name, control)
             .await;
+        if response
+            .as_ref()
+            .is_err_and(|failure| failure.stage == BleFailureStage::CommandPreempted)
+        {
+            return;
+        }
         let mut inner = self.inner.lock().await;
         let Some(device) = inner.devices.get_mut(peripheral_id) else {
             return;
@@ -2038,18 +2072,35 @@ impl AppState {
         let reads = self.background_read_controls.lock().await;
         if let Some(controls) = reads.get(managed_device_id) {
             for control in controls {
-                control.request_prewrite_cancel();
+                control.control.request_prewrite_cancel();
             }
         }
     }
 
-    async fn register_background_read(&self, managed_device_id: &str, control: &BleCommandControl) {
+    async fn preempt_battery_reads(&self) {
+        let reads = self.background_read_controls.lock().await;
+        for read in reads.values().flatten() {
+            if read.kind == BackgroundReadKind::Battery {
+                read.control.request_prewrite_cancel();
+            }
+        }
+    }
+
+    async fn register_background_read(
+        &self,
+        managed_device_id: &str,
+        control: &BleCommandControl,
+        kind: BackgroundReadKind,
+    ) {
         self.background_read_controls
             .lock()
             .await
             .entry(managed_device_id.to_owned())
             .or_default()
-            .push(control.clone());
+            .push(BackgroundReadControl {
+                kind,
+                control: control.clone(),
+            });
     }
 
     async fn unregister_background_read(
@@ -2059,7 +2110,7 @@ impl AppState {
     ) {
         let mut controls = self.background_read_controls.lock().await;
         if let Some(registered) = controls.get_mut(managed_device_id) {
-            registered.retain(|candidate| !candidate.same_instance(control));
+            registered.retain(|candidate| !candidate.control.same_instance(control));
             if registered.is_empty() {
                 controls.remove(managed_device_id);
             }
@@ -6067,7 +6118,11 @@ async fn get_motor_settings(
 
     let control = BleCommandControl::new();
     state
-        .register_background_read(&managed_device_id, &control)
+        .register_background_read(
+            &managed_device_id,
+            &control,
+            BackgroundReadKind::MotorSettings,
+        )
         .await;
     let lock = {
         let mut locks = state.device_locks.lock().await;
@@ -9347,17 +9402,27 @@ async fn process_command_with_retry_budget(
         .entry(command_id.clone())
         .or_default()
         .clone();
-    let managed_device_id = {
+    let target = {
         let inner = state.inner.lock().await;
-        inner
-            .commands
-            .get(&command_id)
-            .map(|command| command.managed_device_id.clone())
+        inner.commands.get(&command_id).map(|command| {
+            let physical = inner
+                .enrollments
+                .get(&command.managed_device_id)
+                .is_some_and(|enrollment| {
+                    !enrollment.is_simulated && enrollment.driver_id.is_none()
+                });
+            (command.managed_device_id.clone(), physical)
+        })
     };
-    let Some(managed_device_id) = managed_device_id else {
+    let Some((managed_device_id, physical)) = target else {
         state.command_controls.lock().await.remove(&command_id);
         return;
     };
+    if physical {
+        // Battery polling must never hold the adapter ahead of a foreground command,
+        // including commands for a different blind.
+        state.preempt_battery_reads().await;
+    }
     let driver_target = {
         let inner = state.inner.lock().await;
         inner
@@ -10728,7 +10793,7 @@ async fn complete_physical_failure(
 }
 
 async fn process_batch(state: AppState, batch_id: String) {
-    let (action, command_ids) = {
+    let (action, command_ids, has_physical_target) = {
         let mut inner = state.inner.lock().await;
         let Some(batch) = inner.batches.get_mut(&batch_id) else {
             return;
@@ -10741,11 +10806,23 @@ async fn process_batch(state: AppState, batch_id: String) {
             .iter()
             .filter_map(|target| target.command_id.clone())
             .collect::<Vec<_>>();
+        let has_physical_target = ids.iter().any(|id| {
+            inner
+                .commands
+                .get(id)
+                .and_then(|command| inner.enrollments.get(&command.managed_device_id))
+                .is_some_and(|enrollment| {
+                    !enrollment.is_simulated && enrollment.driver_id.is_none()
+                })
+        });
         set_activity_status(&mut inner, &batch_id, "running", None);
         let _ = state.persist(&inner).await;
-        (action, ids)
+        (action, ids, has_physical_target)
     };
     let _stop_batch_adapter_permits = if action == Action::Stop {
+        if has_physical_target {
+            state.preempt_battery_reads().await;
+        }
         let command_waiter = AdapterCommandWaiter::new(state.pending_adapter_commands.clone());
         let mut permits = Vec::with_capacity(state.queue_config_snapshot().adapter_concurrency);
         for _ in 0..state.queue_config_snapshot().adapter_concurrency {
