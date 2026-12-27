@@ -312,7 +312,7 @@ for(const engine of ['Chromium','WebKit'] as const)test(`${engine}: square desk 
         menuBounds:{left:menuRect.left,right:menuRect.right,top:menuRect.top,bottom:menuRect.bottom},
         menuControls,
         demoBannerHeight:document.querySelector('.demo-banner')!.getBoundingClientRect().height,
-        demoResetLabel:document.querySelector('.panel-menu [data-action="demo-reset"]')?.getAttribute('aria-label'),
+        demoResetLabel:document.querySelector('.panel-menu [data-action="demo-reset"]')?.getAttribute('title'),
         documentCanScroll:document.documentElement.scrollHeight > window.innerHeight,
       };
     });
@@ -443,7 +443,7 @@ test('narrow panel view stacks blind cards and batch controls without horizontal
         actionButtons,
         scrollWidth:document.documentElement.scrollWidth,
         topbarRight:document.querySelector('.topbar')!.getBoundingClientRect().right,
-        resetLabel:document.querySelector('.panel-menu [data-action="demo-reset"]')?.getAttribute('aria-label'),
+        resetLabel:document.querySelector('.panel-menu [data-action="demo-reset"]')?.getAttribute('title'),
         menuBounds:(()=>{const rect=document.querySelector('.panel-menu')!.getBoundingClientRect();return {left:rect.left,right:rect.right,top:rect.top,bottom:rect.bottom};})(),
       };
     });
