@@ -142,7 +142,7 @@ export function renderBlindStatus({ positionPercent, movementStatus, compact = f
     const progress = percentOpen !== null && moving ? `<div class="blind-progress" role="progressbar" aria-label="${escapeHtml(label)} ${percentOpen}% open" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percentOpen}"><span style="--progress:${percentOpen}%"></span></div>` : '';
     const percent = percentOpen === null ? '' : `<span class="blind-state__percent">${percentOpen}% open</span>`;
     const statusLabel = stale ? `Last reported · ${label}` : label;
-    const age = renderBlindFreshness(stale, positionObservedAt, now);
+    const age = panelMode && !stale ? '' : renderBlindFreshness(stale, positionObservedAt, now);
     return `<div class="blind-state${variants ? ` ${variants}` : ''}"><strong class="blind-state__label">${escapeHtml(statusLabel)}${moving && percentOpen !== null ? ` ${percentOpen}%` : ''}</strong>${percent}${age}${progress}</div>`;
 }
 export function renderPanelNotice({ label, details, tone = 'warn' }) {
@@ -205,8 +205,8 @@ export function renderNumberField({ id, name, label, value, min, max, step = 1, 
     const valueAttribute = Number.isInteger(value) ? ` value="${value}"` : '';
     return `<label class="field" for="${safeId}"><span>${escapeHtml(label)}</span><input id="${safeId}" name="${escapeHtml(name)}" type="number" inputmode="numeric" min="${min}" max="${max}" step="${step}"${valueAttribute}${safeDataAttribute}${describedBy}>${hintMarkup}</label>`;
 }
-function renderThemeControl({ themePreference = 'auto' } = {}) {
-    return `<label class="topbar-theme-control" for="theme-preference"><span class="visually-hidden topbar-theme-label">Theme</span>${renderThemeSelect(themePreference, 'theme-preference', true)}</label>`;
+function renderThemeControl({ themePreference = 'auto', id = 'theme-preference' } = {}) {
+    return `<label class="topbar-theme-control" for="${escapeHtml(id)}"><span class="visually-hidden topbar-theme-label">Theme</span>${renderThemeSelect(themePreference, id, true)}</label>`;
 }
 export function renderThemePreferenceControl(themePreference = 'auto', displayPreference, includeHeading = true) {
     const displayOptions = DISPLAY_MODE_OPTIONS.map(([value, label]) => `<option value="${value}"${value === displayPreference ? ' selected' : ''}>${label}</option>`).join('');
@@ -243,7 +243,10 @@ export function renderDeviceCardHeader({ label, availabilityLabel, availabilityT
     const title = escapeHtml(blindLabelWithoutRoom(label, room));
     const freshness = lastSeen ? panelMode ? renderFreshnessIndicator(lastSeen) : `<div class="subtle last-seen">${escapeHtml(lastSeen)}</div>` : '';
     const roomLabel = showRoom || panelMode ? `<span class="room-label">${escapeHtml(room || 'Unassigned')}</span>` : '';
-    return `<div class="card-top device-card-header"><div class="device-card-heading">${roomLabel}<h3 class="card-title">${title}</h3>${!panelMode && freshness ? freshness : ''}</div><div class="device-card-indicators">${panelMode ? `<span class="card-source badge${isSimulated ? ' warn' : ''}">${isSimulated ? 'Demo' : 'Hardware'}</span>` : ''}${panelMode && freshness ? freshness : ''}${renderStatusIndicator({ label: availabilityLabel, tone: availabilityTone, status: availabilityStatus })}</div></div>`;
+    const indicators = panelMode
+        ? availabilityStatus === 'ready' ? '' : renderStatusIndicator({ label: availabilityLabel, tone: availabilityTone, status: availabilityStatus })
+        : renderStatusIndicator({ label: availabilityLabel, tone: availabilityTone, status: availabilityStatus });
+    return `<div class="card-top device-card-header"><div class="device-card-heading">${roomLabel}<h3 class="card-title">${title}</h3>${!panelMode && freshness ? freshness : ''}</div><div class="device-card-indicators">${indicators}</div></div>`;
 }
 export function renderButton({ label, action, dataAttribute, type = 'button', variant = '', disabled = false, icon = null, iconOnly = false, accessibleLabel, title = '', describedBy, }) {
     const classes = ['button', variant, iconOnly ? 'icon-action' : ''].filter(Boolean).map(escapeHtml).join(' ');
@@ -736,6 +739,8 @@ export function renderTopbarActions({ blindCount = 0, panelMode = false, mobileM
     const countLabel = `${count} ${count === 1 ? 'blind' : 'blinds'}`;
     const shortLabel = serviceShortLabel || (serviceTone === 'good' ? 'Somaris Ready' : serviceTone === 'bad' ? 'Offline' : 'Check');
     const status = `<span id="service-status" class="service-status"><span class="status-dot${serviceTone ? ` ${escapeHtml(serviceTone)}` : ''}" aria-hidden="true"></span><span class="service-status__full">${escapeHtml(serviceLabel)}</span><span class="service-status__short">${escapeHtml(shortLabel)}</span></span>`;
+    if (panelMode)
+        return status;
     const panelCount = panelMode ? `<span class="topbar-device-count">${escapeHtml(countLabel)}</span>` : '';
     const inSettings = route.startsWith('settings/') || route === 'service';
     const themeControl = inSettings ? '' : renderThemeControl({ themePreference });
@@ -792,8 +797,12 @@ export function renderMobileTabs(route = 'home') {
 export function renderDesktopTabs(route = 'home') {
     return renderPrimaryNavigation(route, 'desktop');
 }
-export function renderPanelNavigation(route = 'home') {
-    return `<details class="panel-navigation" data-preserve-open="panel-navigation"><summary>Navigation</summary>${renderDesktopTabs(route)}</details>`;
+export function renderPanelNavigation(route = 'home', options = {}) {
+    const addAction = options.demoMode ? '' : renderAddBlindButton({ variant: 'panel-menu-action' });
+    const demoReset = options.demoMode ? renderButton({ label: 'Reset demo', action: 'demo-reset', icon: 'reset', variant: 'secondary panel-menu-action' }) : '';
+    const themeControl = renderThemeControl({ themePreference: options.themePreference, id: 'panel-theme-preference' });
+    const tools = `<div class="panel-menu-actions" role="group" aria-label="Somaris tools">${addAction}${themeControl}${renderButton({ label: 'Refresh', action: 'refresh', icon: 'refresh', variant: 'secondary panel-menu-action' })}${demoReset}</div>`;
+    return `<details class="panel-navigation" data-preserve-open="panel-navigation"><summary aria-label="Menu">Menu</summary><div class="panel-menu">${renderDesktopTabs(route)}${tools}</div></details>`;
 }
 function renderPrimaryNavigation(route, mode) {
     const active = route.startsWith('details/') || route === 'add' ? 'home' : route.startsWith('settings/') || route === 'service' ? 'settings' : route;

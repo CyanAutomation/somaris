@@ -5,6 +5,7 @@ import {
   renderActivitySection,
   renderBlindCard,
   renderRoomSection,
+  renderPanelNavigation,
   renderServiceSummary,
   renderTopbarActions,
   relativeTimeLabel,
@@ -101,7 +102,9 @@ test('service summary links to system health as its contextual destination',()=>
 
 test('topbar theme shortcut keeps all four appearance choices available',()=>{
   for(const panelMode of [false,true]){
-    const topbar=parseMarkup(renderTopbarActions({panelMode,themePreference:'high-contrast'}));
+    const topbar=parseMarkup(panelMode
+      ?renderPanelNavigation('home',{themePreference:'high-contrast'})
+      :renderTopbarActions({panelMode,themePreference:'high-contrast'}));
     const select=topbar.querySelector<HTMLSelectElement>('[data-theme-preference]');
     assert.ok(select);
     assert.equal(select.getAttribute('aria-label'),'Theme');

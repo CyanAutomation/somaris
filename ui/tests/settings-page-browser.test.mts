@@ -515,7 +515,7 @@ for(const viewport of responsiveCases)for(const theme of ['light','dark'] as con
  test(`settings ${viewport.name} layout has no overflow in ${theme} theme`,async()=>{
   const page=await openSettings(viewport.width,viewport.height,viewport.device,'device');
   try{
-   await page.locator('[data-theme-preference]').selectOption(theme);
+   await page.locator('.appearance-settings [data-theme-preference]').selectOption(theme);
    await page.locator('.settings-section-nav').waitFor();
    assert.equal(await page.locator('html').getAttribute('data-theme'),theme);
    const geometry=await page.evaluate(()=>({

@@ -104,12 +104,19 @@ test('dashboard header reports ready and attention counts on desktop, phone and 
   try{
    page.setDefaultTimeout(5000);
    assert.equal(await page.locator('html').getAttribute('data-display-mode'),view.mode,`${view.name} uses its expected layout`);
-   const summary=page.locator('.availability-summary');
-   await summary.waitFor();
-   assert.equal(await summary.innerText(),'1 ready · 1 blind needs attention');
-   assert.match(await summary.getAttribute('aria-label')||'',/1 ready, 1 blind needs attention/);
+   if(view.mode==='panel'){
+    assert.equal(await page.locator('.availability-summary').count(),0);
+    assert.match((await page.locator('#service-status').innerText()).replace(/\s+/g,' '),/Demo · Online · 1 ready · 1 needs attention/);
+   }else{
+    const summary=page.locator('.availability-summary');
+    await summary.waitFor();
+    assert.equal(await summary.innerText(),'1 ready · 1 blind needs attention');
+    assert.match(await summary.getAttribute('aria-label')||'',/1 ready, 1 blind needs attention/);
+   }
    for(const theme of ['auto','dark','light','high-contrast']){
-    await page.locator('[data-theme-preference]').selectOption(theme);
+    if(view.mode==='panel'&&theme==='auto')await page.locator('.panel-navigation summary').click();
+    const themeControl=view.mode==='panel'?page.locator('.panel-navigation [data-theme-preference]'):page.locator('[data-theme-preference]');
+    await themeControl.selectOption(theme);
     await page.waitForFunction(expected=>document.documentElement.dataset.theme===expected,theme);
     assert.equal(await page.locator('html').getAttribute('data-theme'),theme);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,`${view.name} has no horizontal overflow in ${theme}`);
@@ -143,7 +150,9 @@ test('dashboard stays legible from one to six blinds across desktop phone and wa
    try{
     page.setDefaultTimeout(5000);
     await page.locator('[data-device-card]').first().waitFor();
-    assert.equal(await page.locator('.availability-summary').innerText(),`${count-1} ready · 1 blind needs attention`);
+    const expectedSummary=`${count-1} ready · 1 blind needs attention`;
+    if(view.width===480)assert.match((await page.locator('#service-status').innerText()).replace(/\s+/g,' '),new RegExp(`Demo · Online · ${count-1} ready · 1 needs attention`));
+    else assert.equal(await page.locator('.availability-summary').innerText(),expectedSummary);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,`${count} blinds fit ${view.width}px without horizontal overflow`);
     assert.match(await page.locator('[data-device-card]').first().innerText(),/window with a long descriptive label/);
    }finally{await page.close();}

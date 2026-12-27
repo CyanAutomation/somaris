@@ -210,7 +210,7 @@ test('panel command polling reconciles the complete card movement state',async()
   assert.equal(await page.locator('html').getAttribute('data-display-mode'),'panel');
   const graphic=page.locator('[data-device-card="main"] .blind-art');
   assert.equal(await graphic.getAttribute('data-movement'),'opening');
-  await page.getByRole('button',{name:'Stop Living Room — Main Window',exact:true}).click();
+  await page.getByRole('button',{name:'Stop Living Room · Main Window',exact:true}).click();
   await server.firstPoll;
   await page.waitForTimeout(50);
   assert.equal(await graphic.getAttribute('data-movement'),'stopping');
@@ -369,14 +369,14 @@ test('dashboard batch counts follow each action and fresh endpoint positions',as
  }finally{await page.close();}
 });
 
-test('compact demo controls distinguish simulated blinds and omit unavailable Add',async()=>{
+test('compact demo controls remove per-card source badges and keep reset in the menu',async()=>{
  const page=await openDashboard(browser,'iPhone SE',480,480);
  try{
   assert.equal(await page.locator('html').getAttribute('data-display-mode'),'panel');
-  assert.equal(await page.locator('.card-source').count(),4);
-  assert.deepEqual(await page.locator('.card-source').allTextContents(),['Demo','Demo','Demo','Demo']);
+  assert.equal(await page.locator('.card-source').count(),0);
   assert.equal(await page.getByRole('button',{name:'Add a blind',exact:true}).count(),0);
+  await page.locator('.panel-navigation summary').click();
   assert.equal(await page.getByRole('button',{name:'Reset demo',exact:true}).count(),1);
-  assert.match(await page.locator('#top-actions').innerText(),/Demo/);
+  assert.match((await page.locator('#service-status').innerText()).replace(/\s+/g,' '),/Demo · Online · 4 ready/);
  }finally{await page.close();}
 });
