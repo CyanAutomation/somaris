@@ -195,9 +195,12 @@ test('menu theme and settings stay reachable; one unavailable blind keeps its wa
   await backToBlinds.click();
   await page.waitForURL('**/#home');
   assert.match((await page.locator('#service-status').innerText()).replace(/\s+/g,' '),/Online · 0 ready · 1 needs attention/);
-  const card=page.locator('[data-device-card]');
+  const card=page.locator('[data-device-card]').first();
   assert.equal(await card.locator('.card-source').count(),0);
-  assert.equal(await card.locator('.status-indicator').count(),1);
+  const availabilityWarning=card.locator('.status-indicator');
+  await availabilityWarning.waitFor({state:'visible'});
+  assert.equal(await availabilityWarning.count(),1);
+  assert.equal(await availabilityWarning.getAttribute('aria-label'),'Not responding');
   assert.match(await card.locator('.blind-state').innerText(),/Last reported · Closed/i);
   assert.match(await card.locator('.blind-state__freshness').innerText(),/Reported/i);
   assert.match(await card.locator('.panel-notice').getAttribute('aria-label')||'',/Blind unavailable/i);
