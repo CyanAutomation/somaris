@@ -99,6 +99,9 @@ pub enum BleFailureCause {
     ConnectionTimeout,
     ConnectionAbortedByLocal,
     ConnectionTransportError,
+    PeripheralNotFound,
+    PeripheralLookupTimeout,
+    PeripheralLookupError,
 }
 
 impl BleFailureCause {
@@ -107,6 +110,9 @@ impl BleFailureCause {
             Self::ConnectionTimeout => "connection_timeout",
             Self::ConnectionAbortedByLocal => "connection_aborted_by_local",
             Self::ConnectionTransportError => "connection_transport_error",
+            Self::PeripheralNotFound => "peripheral_not_found",
+            Self::PeripheralLookupTimeout => "peripheral_lookup_timeout",
+            Self::PeripheralLookupError => "peripheral_lookup_error",
         }
     }
 
@@ -626,10 +632,10 @@ enum ConnectionPurpose {
 fn connect_timeout(purpose: ConnectionPurpose, attempt: u8) -> Duration {
     match (purpose, attempt) {
         (ConnectionPurpose::Stop, 1) => Duration::from_secs(4),
-        (ConnectionPurpose::Stop, _) => Duration::from_secs(6),
-        (ConnectionPurpose::Command, 1) => Duration::from_secs(6),
+        (ConnectionPurpose::Stop, _) => Duration::from_secs(8),
+        (ConnectionPurpose::Command, 1) => Duration::from_secs(8),
         (ConnectionPurpose::ReadOnly, _) => Duration::from_secs(6),
-        (ConnectionPurpose::Command, _) => Duration::from_secs(6),
+        (ConnectionPurpose::Command, _) => Duration::from_secs(10),
     }
 }
 
@@ -869,10 +875,10 @@ impl BtleplugAdapter {
             Ok(Ok(peripherals)) => peripherals,
             Ok(Err(error)) => {
                 tracing::warn!(operation = "list_peripherals", %error, "BLE device lookup failed");
-                return Err(BleFailure::before_write(
-                    BleFailureStage::DeviceConnection,
-                    true,
-                ));
+                return Err(BleFailure {
+                    cause: Some(BleFailureCause::PeripheralLookupError),
+                    ..BleFailure::before_write(BleFailureStage::DeviceConnection, true)
+                });
             }
             Err(_) => {
                 tracing::warn!(
@@ -880,10 +886,10 @@ impl BtleplugAdapter {
                     timeout_seconds = 10,
                     "BLE device lookup timed out"
                 );
-                return Err(BleFailure::before_write(
-                    BleFailureStage::DeviceConnection,
-                    true,
-                ));
+                return Err(BleFailure {
+                    cause: Some(BleFailureCause::PeripheralLookupTimeout),
+                    ..BleFailure::before_write(BleFailureStage::DeviceConnection, true)
+                });
             }
         };
         peripherals
@@ -894,7 +900,10 @@ impl BtleplugAdapter {
                     .to_string()
                     .eq_ignore_ascii_case(peripheral_id)
             })
-            .ok_or_else(|| BleFailure::before_write(BleFailureStage::DeviceConnection, true))
+            .ok_or_else(|| BleFailure {
+                cause: Some(BleFailureCause::PeripheralNotFound),
+                ..BleFailure::before_write(BleFailureStage::DeviceConnection, true)
+            })
     }
 
     async fn verify_identity(
@@ -1801,6 +1810,18 @@ mod battery_tests {
             BleFailureCause::ConnectionTimeout.as_str(),
             "connection_timeout"
         );
+        assert_eq!(
+            BleFailureCause::PeripheralNotFound.as_str(),
+            "peripheral_not_found"
+        );
+        assert_eq!(
+            BleFailureCause::PeripheralLookupTimeout.as_str(),
+            "peripheral_lookup_timeout"
+        );
+        assert_eq!(
+            BleFailureCause::PeripheralLookupError.as_str(),
+            "peripheral_lookup_error"
+        );
     }
     use std::collections::BTreeSet;
     use std::sync::atomic::AtomicBool;
@@ -1866,15 +1887,15 @@ mod battery_tests {
         );
         assert_eq!(
             connect_timeout(ConnectionPurpose::Stop, 2),
-            Duration::from_secs(6)
+            Duration::from_secs(8)
         );
         assert_eq!(
             connect_timeout(ConnectionPurpose::Command, 1),
-            Duration::from_secs(6)
+            Duration::from_secs(8)
         );
         assert_eq!(
             connect_timeout(ConnectionPurpose::Command, 2),
-            Duration::from_secs(6)
+            Duration::from_secs(10)
         );
         assert_eq!(
             connect_timeout(ConnectionPurpose::ReadOnly, 1),

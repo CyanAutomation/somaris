@@ -1526,6 +1526,72 @@ async fn stop_preempts_an_in_flight_battery_read() {
     assert_eq!(adapter.writes(), [ServiceAction::Stop]);
 }
 
+#[tokio::test(start_paused = true)]
+async fn movement_preempts_a_battery_read_on_another_blind() {
+    let gate = Arc::new(BatteryGate::default());
+    let adapter = Arc::new(FakeBleAdapter::with_battery_gate(
+        vec![
+            closed_blind(),
+            blind("Hallway Blinds0", "AA:BB:CC:DD:EE:02"),
+        ],
+        gate.clone(),
+    ));
+    let app = app_with_adapter(adapter.clone()).await;
+    let first = wait_for_blind(&app, "Bedroom Right0").await;
+    enroll_with_label(&app, &first, "Bedroom Right").await;
+    tokio::time::advance(Duration::from_secs(61)).await;
+    tokio::time::timeout(Duration::from_secs(3), gate.entered.notified())
+        .await
+        .expect("battery poll should start");
+
+    let second = wait_for_blind(&app, "Hallway Blinds0").await;
+    let managed_id = enroll_with_label(&app, &second, "Hallway").await;
+    let command = tokio::time::timeout(
+        Duration::from_secs(3),
+        submit(&app, &managed_id, "move-during-other-battery-read", "open"),
+    )
+    .await
+    .expect("foreground movement should preempt the battery read");
+    assert_eq!(command["status"], "write_acknowledged");
+    assert_eq!(adapter.writes(), [ServiceAction::Open]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn stop_batch_preempts_a_battery_read_outside_its_targets() {
+    let gate = Arc::new(BatteryGate::default());
+    let adapter = Arc::new(FakeBleAdapter::with_battery_gate(
+        vec![
+            closed_blind(),
+            blind("Hallway Blinds0", "AA:BB:CC:DD:EE:02"),
+        ],
+        gate.clone(),
+    ));
+    let app = app_with_adapter(adapter.clone()).await;
+    let first = wait_for_blind(&app, "Bedroom Right0").await;
+    enroll_with_label(&app, &first, "Bedroom Right").await;
+    tokio::time::advance(Duration::from_secs(61)).await;
+    tokio::time::timeout(Duration::from_secs(3), gate.entered.notified())
+        .await
+        .expect("battery poll should start");
+    let second = wait_for_blind(&app, "Hallway Blinds0").await;
+    let managed_id = enroll_with_label(&app, &second, "Hallway").await;
+    let (status, response) = request(
+        &app,
+        Method::POST,
+        "/api/control/v1/batches",
+        &[("idempotency-key", "stop-batch-during-other-battery-read")],
+        Some(json!({"action": "stop", "targets": [managed_id]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let id = response.unwrap()["data"]["id"].as_str().unwrap().to_owned();
+    let batch = tokio::time::timeout(Duration::from_secs(3), wait_for_batch(&app, &id))
+        .await
+        .expect("Stop batch should preempt the battery read");
+    assert_eq!(batch["status"], "completed");
+    assert_eq!(adapter.writes(), [ServiceAction::Stop]);
+}
+
 #[tokio::test]
 async fn gatt_commands_wait_until_the_adapter_scan_window_ends() {
     let adapter = Arc::new(FakeBleAdapter::with_observations(vec![closed_blind()]));
