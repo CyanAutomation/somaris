@@ -470,7 +470,7 @@ export function renderDeviceCardHeader({label, availabilityLabel, availabilityTo
   const freshness=lastSeen ? panelMode ? renderFreshnessIndicator(lastSeen) : `<div class="subtle last-seen">${escapeHtml(lastSeen)}</div>` : '';
   const roomLabel=showRoom||panelMode?`<span class="room-label">${escapeHtml(room||'Unassigned')}</span>`:'';
   const indicators=panelMode
-    ? availabilityStatus==='ready'?'':renderStatusIndicator({label:availabilityLabel,tone:availabilityTone,status:availabilityStatus})
+    ? `${freshness}${availabilityStatus==='ready'?'':renderStatusIndicator({label:availabilityLabel,tone:availabilityTone,status:availabilityStatus})}`
     : renderStatusIndicator({label:availabilityLabel,tone:availabilityTone,status:availabilityStatus});
   return `<div class="card-top device-card-header"><div class="device-card-heading">${roomLabel}<h3 class="card-title">${title}</h3>${!panelMode&&freshness ? freshness : ''}</div><div class="device-card-indicators">${indicators}</div></div>`;
 }
@@ -1079,6 +1079,11 @@ function renderPositionControl({deviceId, blindLabel, positionClosedPercent, dis
   return `<div class="position-control" role="group" aria-label="Set position for ${escapeHtml(blindLabel)}"><div class="position-control__label"><label for="position-${id}">Set position</label><span><output data-position-output="${id}">${positionOpenPercent}%</output> open</span></div><div class="position-range"><span class="position-end position-end--closed">Closed · 0%</span><input id="position-${id}" type="range" min="0" max="100" step="1" value="${positionOpenPercent}" data-position-input="${id}" aria-label="Target position for ${escapeHtml(blindLabel)} in percent open"${describedBy}${disabled ? ' disabled' : ''}><span class="position-end position-end--open">Open · 100%</span></div><div class="position-presets" role="group" aria-label="Position presets for ${escapeHtml(blindLabel)}">${presets}</div><p class="subtle position-preset-hint">Choose a preset to move immediately.</p></div>`;
 }
 
+function renderServiceStatus(serviceLabel:string,serviceShortLabel:string,serviceTone:string,panelMode:boolean):string {
+  const panelStatusAttributes=panelMode?` role="status" aria-label="${escapeHtml(serviceLabel)}" title="${escapeHtml(serviceLabel)}"`:'';
+  return `<span id="service-status" class="service-status"${panelStatusAttributes}><span class="status-dot${serviceTone ? ` ${escapeHtml(serviceTone)}` : ''}" aria-hidden="true"></span><span class="service-status__full">${escapeHtml(serviceLabel)}</span><span class="service-status__short">${escapeHtml(serviceShortLabel)}</span></span>`;
+}
+
 export function renderTopbarActions({
   blindCount = 0,
   panelMode = false,
@@ -1093,7 +1098,7 @@ export function renderTopbarActions({
   const count = Number.isInteger(blindCount) && blindCount >= 0 ? blindCount : 0;
   const countLabel = `${count} ${count === 1 ? 'blind' : 'blinds'}`;
   const shortLabel=serviceShortLabel||(serviceTone==='good'?'Somaris Ready':serviceTone==='bad'?'Offline':'Check');
-  const status = `<span id="service-status" class="service-status"><span class="status-dot${serviceTone ? ` ${escapeHtml(serviceTone)}` : ''}" aria-hidden="true"></span><span class="service-status__full">${escapeHtml(serviceLabel)}</span><span class="service-status__short">${escapeHtml(shortLabel)}</span></span>`;
+  const status=renderServiceStatus(serviceLabel,shortLabel,serviceTone,panelMode);
   if(panelMode)return status;
   const panelCount = panelMode ? `<span class="topbar-device-count">${escapeHtml(countLabel)}</span>` : '';
   const inSettings=route.startsWith('settings/')||route==='service';
@@ -1176,10 +1181,10 @@ export function renderDesktopTabs(route = 'home'): string {
 
 export function renderPanelNavigation(route='home',options:{demoMode?:boolean;themePreference?:string}={}):string {
  const addAction=options.demoMode?'' : renderAddBlindButton({variant:'panel-menu-action'});
- const demoReset=options.demoMode?renderButton({label:'Reset demo',action:'demo-reset',icon:'reset',variant:'secondary panel-menu-action'}):'';
+ const demoReset=options.demoMode?renderButton({label:'Reset demo',title:'Reset demo',action:'demo-reset',icon:'reset',variant:'secondary panel-menu-action'}):'';
  const themeControl=renderThemeControl({themePreference:options.themePreference,id:'panel-theme-preference'});
  const tools=`<div class="panel-menu-actions" role="group" aria-label="Somaris tools">${addAction}${themeControl}${renderButton({label:'Refresh',action:'refresh',icon:'refresh',variant:'secondary panel-menu-action'})}${demoReset}</div>`;
- return `<details class="panel-navigation" data-preserve-open="panel-navigation"><summary aria-label="Menu">Menu</summary><div class="panel-menu">${renderDesktopTabs(route)}${tools}</div></details>`;
+ return `<details class="panel-navigation" data-preserve-open="panel-navigation"><summary role="button" aria-label="Menu">Menu</summary><div class="panel-menu">${renderDesktopTabs(route)}${tools}</div></details>`;
 }
 
 function renderPrimaryNavigation(route:string,mode:'desktop'|'mobile'):string {

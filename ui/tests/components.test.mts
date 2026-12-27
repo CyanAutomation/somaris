@@ -816,6 +816,13 @@ test('compact device headers show an icon-only freshness cue without hiding its 
   assert.equal(freshness?.textContent, '');
   assert.doesNotMatch(panel.textContent || '', /Last heard from 3 min ago/);
 
+  const unavailable = parseMarkup(renderDeviceCardHeader({
+    id:'blind-1', label:'Hallway', availabilityLabel:'Bluetooth unavailable', availabilityStatus:'unavailable',
+    panelMode:true, lastSeen:'Last heard from 3 min ago',
+  }));
+  assert.equal(unavailable.querySelector('.freshness-indicator')?.getAttribute('aria-label'), 'Last heard from 3 min ago');
+  assert.equal(unavailable.querySelector('.status-indicator')?.getAttribute('aria-label'), 'Bluetooth unavailable');
+
   const wide = parseMarkup(renderDeviceCardHeader({
     id:'blind-1', label:'Hallway', availabilityLabel:'Online', availabilityStatus:'ready',
     lastSeen:'Last heard from 3 min ago',
@@ -885,7 +892,9 @@ test('device cards expose blind identity, reported status, and named actions in 
     assert.equal(card.querySelectorAll('[data-action="details:blind-1"]').length,1);
     assert.equal(card.querySelector('.blind-state__label')?.textContent, 'Opening… 0%');
     assert.equal(card.querySelector('.blind-state__percent')?.textContent, '0% open');
-    assert.equal(card.querySelector('.status-indicator[role="img"]')?.getAttribute('aria-label'), 'Online');
+    const statusIndicator=card.querySelector('.status-indicator[role="img"]');
+    if(panelMode)assert.equal(statusIndicator,null);
+    else assert.equal(statusIndicator?.getAttribute('aria-label'),'Online');
     assert.deepEqual([...card.querySelectorAll('.controls button')]
       .map(button => button.getAttribute('aria-label')),
     ['Open Bedroom Left', 'Stop Bedroom Left', 'Close Bedroom Left']);
@@ -1464,6 +1473,7 @@ test('topbar reuses named icon controls for settings, theme, reset, and refresh'
 test('compact navigation exposes all primary routes through a labelled disclosure',()=>{
  const home=parseMarkup(renderPanelNavigation('home'));
  assert.equal(home.querySelector('summary')?.textContent,'Menu');
+ assert.equal(home.querySelector('summary')?.getAttribute('role'),'button');
  assert.equal(home.querySelector('summary')?.getAttribute('aria-label'),'Menu');
  assert.deepEqual([...home.querySelectorAll('nav a')].map(link=>link.getAttribute('href')),['#home','#activity','#rooms','#settings']);
  assert.ok(home.querySelector('[data-action="add"]'));
@@ -1491,8 +1501,7 @@ test('panel menu keeps an accessible demo reset button when the banner is compac
   const panel = renderPanelNavigation('home',{demoMode:true});
   const reset = parseMarkup(panel).querySelector('[data-action="demo-reset"]');
   assert.ok(reset);
-  assert.equal(reset.getAttribute('aria-label'),'Reset demo');
-  assert.equal(reset.textContent,'');
+  assert.equal(reset.textContent?.trim(),'Reset demo');
   assert.equal(reset.querySelector('svg')?.getAttribute('data-icon'),'reset');
   assert.equal(reset.getAttribute('title'),'Reset demo');
 });
@@ -1500,7 +1509,7 @@ test('panel menu keeps an accessible demo reset button when the banner is compac
 test('compact cards avoid a redundant source badge and ready checkmark',()=>{
  for(const [isSimulated,label] of [[true,'Demo'],[false,'Hardware']] as const){
   const root=parseMarkup(renderBlindCard({
-   id:'blind-1',label:'Hallway',isSimulated,availabilityLabel:'Online',positionPercent:50,movementStatus:'at_target',panelMode:true,
+   id:'blind-1',label:'Hallway',isSimulated,availabilityLabel:'Online',availabilityStatus:'ready',positionPercent:50,movementStatus:'at_target',panelMode:true,
    controlsMarkup:renderBlindActions({deviceId:'blind-1',blindLabel:'Hallway',panelMode:true}),
   }));
   assert.equal(root.querySelector('.card-source'),null);

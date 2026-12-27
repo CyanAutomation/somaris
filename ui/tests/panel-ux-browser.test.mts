@@ -16,21 +16,31 @@ const fourBlinds=[
  capabilities:{open:true,close:true,stop:true,set_position:true},
 }));
 
-interface CommandLatch {started:Promise<void>;release:()=>void;markStarted:()=>void;response:Promise<void>}
-function createCommandLatch():CommandLatch{
+type ApiRequest={method:string;url:string};
+type PanelApiHandler=((route:import('playwright').Route)=>Promise<boolean>)&{onRequest?:(request:ApiRequest)=>void};
+interface CommandLatch {started:Promise<void>;release:()=>void;markStarted:()=>void;response:Promise<void>;fail?:boolean}
+function createCommandLatch(fail=false):CommandLatch{
  let start!:()=>void,release!:()=>void;
  const started=new Promise<void>(resolve=>{start=resolve;});
  const response=new Promise<void>(resolve=>{release=resolve;});
- return {started,response,release,markStarted:start};
+ return {started,response,release,markStarted:start,fail};
 }
 
-function panelApi(devices=fourBlinds,overrides:Record<string,unknown>={},commandLatch?:CommandLatch){
- return async(route:import('playwright').Route)=>{
+async function respondToPanelCommand(route:import('playwright').Route,commandLatch:CommandLatch):Promise<void>{
+ commandLatch.markStarted();
+ await commandLatch.response;
+ if(commandLatch.fail){
+  await route.fulfill({status:503,json:{error:{message:'Synthetic command service failure.'}}});
+  return;
+ }
+ await route.fulfill({json:{data:{id:'mock-command',action:'open',status:'connecting',accepted_at:now}}});
+}
+
+function panelApi(devices=fourBlinds,overrides:Record<string,unknown>={},commandLatch?:CommandLatch,requests?:ApiRequest[]):PanelApiHandler{
+ const handler:PanelApiHandler=async(route:import('playwright').Route)=>{
   const request=route.request(),url=new URL(request.url());
   if(request.method()==='POST'&&url.pathname.endsWith('/commands')&&commandLatch){
-   commandLatch.markStarted();
-   await commandLatch.response;
-   await route.fulfill({json:{data:{id:'mock-command',action:'open',status:'connecting',accepted_at:now}}});
+   await respondToPanelCommand(route,commandLatch);
    return true;
   }
   if(request.method()==='GET'&&url.pathname==='/api/v1/demo'){
@@ -47,10 +57,12 @@ function panelApi(devices=fourBlinds,overrides:Record<string,unknown>={},command
   }
   return false;
  };
+ handler.onRequest=request=>requests?.push(request);
+ return handler;
 }
 
-async function openPanel(browser:Browser,width=480,height=480,devices=fourBlinds,overrides:Record<string,unknown>={},commandLatch?:CommandLatch){
- const page=await openDashboard(browser,'Desktop Chrome',width,height,panelApi(devices,overrides,commandLatch));
+async function openPanel(browser:Browser,width=480,height=480,devices=fourBlinds,overrides:Record<string,unknown>={},commandLatch?:CommandLatch,requests?:ApiRequest[]){
+ const page=await openDashboard(browser,'Desktop Chrome',width,height,panelApi(devices,overrides,commandLatch,requests));
  await page.evaluate(()=>{location.hash='#settings'});
  await page.waitForURL('**/#settings');
  await page.locator('[data-display-preference]').selectOption('panel');
@@ -84,6 +96,20 @@ test('480 square panel has a compact menu and one truthful service readiness sum
   assert.equal(await menu.getByRole('combobox',{name:'Theme'}).count(),1);
   assert.equal(await menu.getByRole('button',{name:'Refresh'}).count(),1);
   assert.equal(await menu.getByRole('link',{name:'Settings'}).count(),1);
+ }finally{await page.close();}
+});
+
+test('panel API fixtures stay on the local test origin and use fallback data for secondary endpoints',async()=>{
+ const requests:Array<{method:string;url:string}>=[];
+ const page=await openPanel(browser,480,480,fourBlinds,{},undefined,requests);
+ try{
+  await page.waitForFunction(()=>document.querySelector('#service-status')?.textContent?.includes('4 ready'));
+  assert.ok(requests.length>0);
+  assert.ok(requests.every(request=>new URL(request.url).origin==='http://somaris.test'));
+  const apiPaths=new Set(requests.filter(request=>new URL(request.url).pathname.startsWith('/api/')).map(request=>`${request.method} ${new URL(request.url).pathname}`));
+  assert.ok(apiPaths.has('GET /api/dev/simulators'));
+  assert.ok(apiPaths.has('GET /api/control/v1/audit-log'));
+  assert.ok(apiPaths.has('GET /api/control/v1/rooms'));
  }finally{await page.close();}
 });
 
@@ -163,8 +189,10 @@ test('menu theme and settings stay reachable; one unavailable blind keeps its wa
   await page.waitForFunction(()=>document.documentElement.dataset.theme==='dark');
   await menu.getByRole('link',{name:'Settings'}).click();
   await page.waitForURL('**/#settings');
-  assert.equal(await page.getByRole('link',{name:'Back to blinds'}).count(),1);
-  await page.getByRole('link',{name:'Back to blinds'}).click();
+  const backToBlinds=page.getByRole('link',{name:'Back to blinds'});
+  await backToBlinds.waitFor({state:'visible'});
+  assert.equal(await backToBlinds.count(),1);
+  await backToBlinds.click();
   await page.waitForURL('**/#home');
   assert.match((await page.locator('#service-status').innerText()).replace(/\s+/g,' '),/Online · 0 ready · 1 needs attention/);
   const card=page.locator('[data-device-card]');
@@ -193,6 +221,33 @@ test('offline state explains the connection loss and blocks the panel controls',
  }finally{await page.context().setOffline(false);await page.close();}
 });
 
+test('Bluetooth and blind-attention warnings remain full and discoverable at 480 square',async()=>{
+ const unavailable={...fourBlinds[0]!,availability:'stale',position_freshness:'stale',position_observed_at:'2020-01-01T00:00:00.000Z'};
+ const devices=[unavailable,...fourBlinds.slice(1)];
+ const page=await openPanel(browser,480,480,devices,{scanner:{adapter_available:false}});
+ try{
+  const label='Bluetooth unavailable · 3 ready · 1 needs attention';
+  const status=page.getByRole('status',{name:label});
+  await status.waitFor({state:'visible'});
+  const text=await status.locator('.service-status__short').innerText();
+  const geometry=await status.evaluate(element=>({
+   box:element.getBoundingClientRect().toJSON(),
+   clientWidth:element.clientWidth,scrollWidth:element.scrollWidth,
+   clientHeight:element.clientHeight,scrollHeight:element.scrollHeight,
+   visibleText:element.querySelector('.service-status__short')?.textContent?.trim(),
+  }));
+  assert.equal(text,label);
+  assert.equal(geometry.visibleText,label);
+  assert.equal(await status.getAttribute('aria-label'),label);
+  assert.equal(await status.getAttribute('title'),label);
+  assert.equal(await page.locator('#service-status .status-dot.warn').count(),1);
+  assert.equal(await page.locator('.availability-summary').count(),0);
+  assert.ok(geometry.box.x>=0&&geometry.box.right<=480);
+  assert.ok(geometry.clientWidth>0&&geometry.scrollWidth<=geometry.clientWidth);
+  assert.ok(geometry.clientHeight>0&&geometry.scrollHeight<=geometry.clientHeight+1,JSON.stringify(geometry));
+ }finally{await page.close();}
+});
+
 test('Stop stays accessible while a simulated command request is pending',async()=>{
  const latch=createCommandLatch();
  const page=await openPanel(browser,480,480,fourBlinds,{},latch);
@@ -207,6 +262,22 @@ test('Stop stays accessible while a simulated command request is pending',async(
   });
   assert.equal(await card.getByRole('button',{name:'Stop Master Bedroom · Ambient Light'}).isEnabled(),true);
   assert.equal(await card.getByRole('button',{name:'Close Master Bedroom · Ambient Light'}).isEnabled(),false);
+ }finally{latch.release();await page.close();}
+});
+
+test('a command service error stays visible and offers telemetry refresh',async()=>{
+ const latch=createCommandLatch(true);
+ const page=await openPanel(browser,480,480,fourBlinds,{},latch);
+ try{
+  const card=page.locator('[data-device-card="ambient"]');
+  await card.getByRole('button',{name:'Open Master Bedroom · Ambient Light'}).click();
+  await latch.started;
+  latch.release();
+  const error=page.locator('.snackbar-message').filter({hasText:'Command request failed:'});
+  await error.waitFor({state:'visible'});
+  assert.match(await error.innerText(),/outcome may be unknown/i);
+  assert.equal(await page.getByRole('button',{name:'Refresh position'}).count(),1);
+  assert.equal(await card.getByRole('button',{name:'Stop Master Bedroom · Ambient Light'}).isEnabled(),true);
  }finally{latch.release();await page.close();}
 });
 

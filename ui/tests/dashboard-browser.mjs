@@ -37,12 +37,19 @@ export function batchPreviewForDevices(action,devices,roomId){
     skipped:scope.excluded,labels:Object.fromEntries(devices.map(device=>[device.enrollment.id,device.enrollment.label||'Blind']))};
 }
 
-/** @param {import('playwright').Browser} browser @param {string} device @param {number} width @param {number} height @param {(route:import('playwright').Route)=>Promise<boolean>} [apiHandler] */
+/**
+ * @param {import('playwright').Browser} browser
+ * @param {string} device
+ * @param {number} width
+ * @param {number} height
+ * @param {((route:import('playwright').Route)=>Promise<boolean>) & {onRequest?: (request:{method:string;url:string})=>void}} [apiHandler]
+ */
 export async function openDashboard(browser,device,width,height,apiHandler){
   const {defaultBrowserType:_browserType,...preset}=devices[device];
   const viewport={width,height};
   const page=await browser.newPage({...preset,viewport,screen:viewport,serviceWorkers:'block'});
   try{
+    page.on('request',request=>apiHandler?.onRequest?.({method:request.method(),url:request.url()}));
     await page.route('**/*',async route=>{
       const request=route.request();
       const url=new URL(request.url());

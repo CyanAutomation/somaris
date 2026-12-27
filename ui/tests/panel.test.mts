@@ -10,6 +10,7 @@ import {
   renderDeviceList,
   renderPanelNotice,
   renderTopbarActions,
+  renderPanelNavigation,
   renderMobileTabs,
   renderLinkButton,
   renderRoomSection,
@@ -66,9 +67,10 @@ function panelMarkup({longLabels = false, notices = false}: {longLabels?: boolea
   const toolbar = renderBatchControls({blindCount:4, eligibleCount:4, panelMode:true});
   const devices = renderDeviceList({count:4, panelMode:true, cardsMarkup:cards, toolbarMarkup:toolbar});
   const topbar = renderTopbarActions({blindCount:4, panelMode:true, demoMode:true});
+  const panelNavigation = renderPanelNavigation('home',{demoMode:true,themePreference:'auto'});
   const clock = renderClock(new Date(2026, 10, 19, 17, 42));
 
-  return `<!doctype html><html lang="en" data-display-mode="panel"><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>${styles}</style></head><body><div class="app-shell"><header class="topbar"><div class="topbar-brand"><a class="brand" href="#home">somaris.</a></div><div id="header-clock-slot" class="topbar-clock">${clock}</div><div class="top-actions">${topbar}</div></header><main id="app"><section class="demo-banner"><span>Explore a simulated smart home.</span><button class="icon-button">Reset</button></section>${devices}</main></div></body></html>`;
+  return `<!doctype html><html lang="en" data-display-mode="panel"><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>${styles}</style></head><body><div class="app-shell"><header class="topbar"><div class="topbar-brand"><a class="brand" href="#home">somaris.</a></div><div id="primary-navigation-slot">${panelNavigation}</div><div id="header-clock-slot" class="topbar-clock">${clock}</div><div class="top-actions">${topbar}</div></header><main id="app"><section class="demo-banner"><span>Explore a simulated smart home.</span><button class="icon-button">Reset</button></section>${devices}</main></div></body></html>`;
 }
 
 async function openPanel(width: number, height: number, options: {longLabels?: boolean; notices?: boolean} = {}, targetBrowser:Browser=browser): Promise<Page> {
@@ -267,10 +269,16 @@ for(const engine of ['Chromium','WebKit'] as const)test(`${engine}: square desk 
   // Contract: UI-PANEL-04 in docs/test-contracts.md.
   const page = await openPanel(480, 480, {}, engine==='WebKit'?webkitBrowser:browser);
   try {
+    const menuToggle=page.getByRole('button',{name:'Menu'});
+    await menuToggle.focus();
+    await page.keyboard.press('Enter');
+    await page.getByRole('link',{name:'Settings'}).waitFor({state:'visible'});
     const layout = await page.evaluate(() => {
       const app = document.querySelector('#app')!;
       const appRect = app.getBoundingClientRect();
       const topbarRect = document.querySelector('.topbar')!.getBoundingClientRect();
+      const menu=document.querySelector('.panel-menu')!;
+      const menuRect=menu.getBoundingClientRect();
       const cards = [...document.querySelectorAll('.device-list--panel .grid > article')]
         .map(card => {
           const rect = card.getBoundingClientRect();
@@ -286,6 +294,10 @@ for(const engine of ['Chromium','WebKit'] as const)test(`${engine}: square desk 
           const rect = control.getBoundingClientRect();
           return {left:rect.left, right:rect.right, top:rect.top, bottom:rect.bottom, width:rect.width, height:rect.height};
         });
+      const menuControls=[...menu.querySelectorAll('a,button,select')].map(control=>{
+        const rect=control.getBoundingClientRect();
+        return {left:rect.left,right:rect.right,top:rect.top,bottom:rect.bottom,width:rect.width,height:rect.height};
+      });
       return {
         appTop:appRect.top,
         appBottom:appRect.bottom,
@@ -297,8 +309,10 @@ for(const engine of ['Chromium','WebKit'] as const)test(`${engine}: square desk 
         cards,
         controls,
         topbarControls,
+        menuBounds:{left:menuRect.left,right:menuRect.right,top:menuRect.top,bottom:menuRect.bottom},
+        menuControls,
         demoBannerHeight:document.querySelector('.demo-banner')!.getBoundingClientRect().height,
-        demoResetLabel:document.querySelector('.top-actions [data-action="demo-reset"]')?.getAttribute('aria-label'),
+        demoResetLabel:document.querySelector('.panel-menu [data-action="demo-reset"]')?.getAttribute('aria-label'),
         documentCanScroll:document.documentElement.scrollHeight > window.innerHeight,
       };
     });
@@ -307,13 +321,17 @@ for(const engine of ['Chromium','WebKit'] as const)test(`${engine}: square desk 
     assert.ok(layout.cards.every(card => card.top >= layout.appTop && card.bottom <= layout.appBottom));
     assert.ok(layout.controls.every(control => control.top >= layout.appTop && control.bottom <= layout.appBottom));
     assert.ok(layout.controls.every(control => control.width >= 44 && control.height >= 44));
-    assert.equal(layout.topbarControls.length, 3);
+    assert.equal(layout.topbarControls.length, 0);
     assert.equal(layout.demoBannerHeight, 0);
     assert.equal(layout.demoResetLabel,'Reset demo');
-    assert.match(await page.locator('.top-actions').innerText(),/Demo/);
-    assert.ok(layout.topbarControls.every(control => control.left >= layout.topbarLeft && control.right <= layout.topbarRight));
-    assert.ok(layout.topbarControls.every(control => control.top >= layout.topbarTop && control.bottom <= layout.topbarBottom));
-    assert.ok(layout.topbarControls.every(control => control.width >= 44 && control.height >= 44));
+    assert.ok(layout.menuBounds.left>=0&&layout.menuBounds.right<=480&&layout.menuBounds.top>=0&&layout.menuBounds.bottom<=480);
+    assert.ok(layout.menuControls.length>=7);
+    assert.ok(layout.menuControls.every(control=>control.width>=44&&control.height>=44));
+    assert.ok(layout.menuControls.every(control=>control.left>=layout.menuBounds.left&&control.right<=layout.menuBounds.right));
+    assert.equal(await page.getByRole('link',{name:'Settings'}).count(),1);
+    assert.equal(await page.getByRole('button',{name:'Refresh'}).count(),1);
+    assert.equal(await page.getByRole('button',{name:'Reset demo'}).count(),1);
+    assert.equal(await page.getByRole('combobox',{name:'Theme'}).count(),1);
     assert.equal(layout.appCanScroll, false);
     assert.equal(layout.documentCanScroll, false);
   } finally {
@@ -400,6 +418,8 @@ test('narrow panel view stacks blind cards and batch controls without horizontal
   // Contract: UI-PANEL-03 in docs/test-contracts.md.
   const page = await openPanel(359, 640);
   try {
+    await page.getByRole('button',{name:'Menu'}).click();
+    await page.getByRole('link',{name:'Settings'}).waitFor({state:'visible'});
     const layout = await page.evaluate(() => {
       const cards = [...document.querySelectorAll('.device-list--panel .grid > article')]
         .map(card => card.getBoundingClientRect());
@@ -423,7 +443,8 @@ test('narrow panel view stacks blind cards and batch controls without horizontal
         actionButtons,
         scrollWidth:document.documentElement.scrollWidth,
         topbarRight:document.querySelector('.topbar')!.getBoundingClientRect().right,
-        resetLabel:document.querySelector('.top-actions [data-action="demo-reset"]')?.getAttribute('aria-label'),
+        resetLabel:document.querySelector('.panel-menu [data-action="demo-reset"]')?.getAttribute('aria-label'),
+        menuBounds:(()=>{const rect=document.querySelector('.panel-menu')!.getBoundingClientRect();return {left:rect.left,right:rect.right,top:rect.top,bottom:rect.bottom};})(),
       };
     });
 
@@ -438,6 +459,10 @@ test('narrow panel view stacks blind cards and batch controls without horizontal
     assert.ok(layout.scrollWidth <= 359);
     assert.ok(layout.topbarRight <= 359);
     assert.equal(layout.resetLabel,'Reset demo');
+    assert.ok(layout.menuBounds.left>=0&&layout.menuBounds.right<=359&&layout.menuBounds.top>=0&&layout.menuBounds.bottom<=640);
+    assert.equal(await page.getByRole('link',{name:'Settings'}).count(),1);
+    assert.equal(await page.getByRole('button',{name:'Refresh'}).count(),1);
+    assert.equal(await page.getByRole('combobox',{name:'Theme'}).count(),1);
   } finally {
     await page.close();
   }
