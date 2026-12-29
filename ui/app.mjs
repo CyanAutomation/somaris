@@ -1,4 +1,4 @@
-import { escapeHtml, renderBlindActions, renderBlindCard, renderBlindStatus, movementStatusFromPositions, renderIcon, renderButton, renderIconButton, renderLinkButton, renderDismissButton, renderDemoBanner, renderRoomGroup, renderRoomSections, renderRoomCollection, renderRoomPicker, roomFromChoice, renderServiceSummary, renderIconLinkButton, renderDestructiveButton, renderConfirmationPanel, renderDeviceList, renderChoiceField, renderTopbarActions, renderAvailabilitySummary, renderRefreshStatus, DISPLAY_MODE_OPTIONS, renderHomeSupportingSections, syncLanComponentField, renderBatchControls, renderBatchFeedback, renderRoomBatchControls, renderPanelNotice, renderInfoGrid, renderBatteryReading, renderRelativeTime, relativeTimeLabel, renderActivitySection, renderBackButton, renderMotorSpeedControl, renderCalibrationControls, renderEmptyState, renderHomeContent, renderEnrollmentConfirmation, renderPageHeader, renderDisclosure, renderMobileTabs, renderDesktopTabs, renderPanelNavigation, blindLabelWithoutRoom, renderSnackbar, renderSnackbarRegion, renderUpdateStatus, } from './components.mjs';
+import { escapeHtml, renderBlindActions, renderBlindCard, renderBlindStatus, movementStatusFromPositions, renderIcon, renderButton, renderIconButton, renderLinkButton, renderDismissButton, renderDemoBanner, renderRoomGroup, renderRoomSections, renderRoomCollection, renderRoomPicker, roomFromChoice, renderServiceSummary, renderIconLinkButton, renderDestructiveButton, renderConfirmationPanel, renderDeviceList, renderChoiceField, renderTopbarActions, renderAvailabilitySummary, renderRefreshStatus, DISPLAY_MODE_OPTIONS, renderHomeSupportingSections, syncLanComponentField, renderBatchControls, renderBatchFeedback, renderRoomBatchControls, renderPanelNotice, renderInfoGrid, renderBatteryReading, renderRelativeTime, relativeTimeLabel, renderActivitySection, renderBackButton, renderMotorSpeedControl, renderCalibrationControls, renderEmptyState, renderHomeContent, renderEnrollmentConfirmation, renderPageHeader, renderDisclosure, renderMobileTabs, renderDesktopTabs, renderPanelNavigation, renderPanelRefreshControl, blindLabelWithoutRoom, renderSnackbar, renderSnackbarRegion, renderUpdateStatus, } from './components.mjs';
 import { UI_PAGE_SIZE, windowPage, renderLoadMore } from './pagination.mjs';
 import { changeAdministratorPassphrase, passphraseConfirmationError, passphraseLengthError } from './admin-auth.mjs';
 import { createLazyModule } from './lazy-module.mjs';
@@ -176,6 +176,8 @@ function readArray(value, section) {
     return value;
 }
 const state = { demoMode: false, managed: [], rooms: [], observations: [], diagnostics: null, activity: [], commands: {}, batch: null, serviceError: null, confirmingRemovalId: null, pendingRemovalFocusId: null, removingEnrollmentId: null, busy: new Set(), reconciliationRequired: new Set(), tokens: {}, simulators: null, lastSuccessfulRefreshAt: null, refreshSections: emptyRefreshSections(), notify: item => snackbarQueue.push(item), dismissNotification: key => snackbarQueue.dismissByKey(key) };
+const panelRefreshFeedback = new Map();
+const panelRefreshRequestTokens = new Map();
 let pendingApiOperations = 0;
 let serviceWorkerUpdateAvailable = false;
 let serviceWorkerUpdateHandler = null;
@@ -815,7 +817,7 @@ export function cardMessageMarkup(panelMode, message, tone, availabilityDetail, 
         label: panelCardNoticeLabel(message, availabilityDetail, cooldownDetail, calibrationDetail),
         details,
         tone: panelCardNoticeTone(tone, availabilityDetail, cooldownDetail, calibrationDetail),
-    }) + (showRefreshAction && deviceId ? renderButton({ label: 'Refresh blind status', action: `refresh-blind:${encodeURIComponent(deviceId)}`, variant: 'secondary card-message-action' }) : '');
+    });
 }
 function panelCardNoticeLabel(message, availability, cooldown, calibration) {
     if (cooldown)
@@ -870,7 +872,7 @@ function managedCardFeedback(device, policy, command, panelMode, now) {
     const refresh = !policy.canStop || !!policy.movementReason || failed || ['outcome_unknown', 'write_failed'].includes(command?.status || '');
     return cardMessageMarkup(panelMode, warning, warningTone, '', '', '', refresh, device.enrollment.id);
 }
-export function renderManagedDeviceCard(device, dashboard, panelMode, now = Date.now(), showRoom = false, mobileMode = false, desktopOverview = false) {
+export function renderManagedDeviceCard(device, dashboard, panelMode, now = Date.now(), showRoom = false, mobileMode = false, desktopOverview = false, refreshFeedback) {
     const e = device.enrollment, o = observationFor(device, dashboard.observations), [availabilityLabel, tone] = availability(device.availability), p = device.position?.current_closed_percent;
     const label = device.availability === 'ready' && !e.is_simulated && !e.driver_id ? 'Bluetooth advertisement seen' : availabilityLabel;
     const blindLabel = e.label ?? 'Blind';
@@ -894,6 +896,7 @@ export function renderManagedDeviceCard(device, dashboard, panelMode, now = Date
         positionDisclosure: desktopOverviewMode,
     });
     const messageMarkup = managedCardFeedback(device, policy, command, panelMode, now);
+    const refreshActionMarkup = panelRefreshActionMarkup(device, panelMode, refreshFeedback);
     const detailsButton = renderButton({ label: 'Details ›', accessibleLabel: `View details for ${blindLabel}`, action: `details:${e.id}`, variant: 'details-link-button' });
     const footerMarkup = `${batteryDisplay(o?.battery, now)}${detailsButton}`;
     return renderBlindCard({
@@ -905,7 +908,7 @@ export function renderManagedDeviceCard(device, dashboard, panelMode, now = Date
         positionObservedAt: device.position_observed_at,
         now,
         movementStatus: commandAwareMovementStatus(o?.movement_status ?? 'unavailable', command), blindLines: lines,
-        controlsMarkup, messageMarkup, footerMarkup, panelMode, mobileMode, desktopOverview: desktopOverviewMode,
+        controlsMarkup, messageMarkup, refreshActionMarkup, footerMarkup, panelMode, mobileMode, desktopOverview: desktopOverviewMode,
         supportsPosition: device.capabilities?.set_position === true,
         positionDisabled: !policy.canMove,
         positionReasonId: policy.movementReason ? blindControlReasonId(e.id) : undefined,
@@ -913,8 +916,17 @@ export function renderManagedDeviceCard(device, dashboard, panelMode, now = Date
         showRoom: showRoom && !panelMode,
     });
 }
+function panelRefreshActionMarkup(device, panelMode, feedback) {
+    if (!panelMode)
+        return '';
+    const id = device.enrollment.id;
+    const room = device.enrollment.room?.trim();
+    const blindLabel = device.enrollment.label || 'Blind';
+    const label = room ? `${room} · ${blindLabelWithoutRoom(blindLabel, room)}` : blindLabel;
+    return renderPanelRefreshControl({ deviceId: id, label, feedback });
+}
 function card(device, showRoom = false, mobileMode = false, desktopOverview = false) {
-    return renderManagedDeviceCard(device, state, document.documentElement.dataset.displayMode === 'panel', Date.now(), showRoom, mobileMode, desktopOverview);
+    return renderManagedDeviceCard(device, state, document.documentElement.dataset.displayMode === 'panel', Date.now(), showRoom, mobileMode, desktopOverview, panelRefreshFeedback.get(device.enrollment.id));
 }
 function activityEntriesForFilter(entries, filter) {
     if (filter === 'all')
@@ -1093,18 +1105,57 @@ async function copyDiagnostic(id) {
 }
 async function refreshBlind(encodedId) {
     const id = decodeURIComponent(encodedId);
+    const panelMode = document.documentElement.dataset.displayMode === 'panel';
+    const label = state.managed.find(item => item.enrollment.id === id)?.enrollment.label || 'The blind';
+    const requestToken = beginBlindStatusRefresh(id, label, panelMode);
+    if (!requestToken)
+        return;
     try {
         const device = await api(`/api/control/v1/devices/${encodeURIComponent(id)}`);
-        const index = state.managed.findIndex(item => item.enrollment.id === id);
-        if (index < 0)
+        if (panelRefreshRequestTokens.get(id) !== requestToken)
             return;
+        const index = state.managed.findIndex(item => item.enrollment.id === id);
+        if (index < 0) {
+            panelRefreshFeedback.delete(id);
+            return;
+        }
         state.managed[index] = device;
-        snackbarQueue.push(blindRefreshFeedback(device.enrollment.label || 'The blind', device.availability));
+        finishBlindStatusRefresh(id, device, label, panelMode);
     }
     catch (error) {
-        snackbarQueue.push({ message: `Could not refresh this blind. ${errorMessage(error)}`, tone: 'error' });
+        if (panelRefreshRequestTokens.get(id) === requestToken)
+            failBlindStatusRefresh(id, label, error, panelMode);
     }
-    render();
+    finally {
+        if (panelRefreshRequestTokens.get(id) === requestToken)
+            panelRefreshRequestTokens.delete(id);
+        render();
+    }
+}
+function beginBlindStatusRefresh(id, label, panelMode) {
+    if (panelRefreshRequestTokens.has(id))
+        return null;
+    const requestToken = Symbol(id);
+    panelRefreshRequestTokens.set(id, requestToken);
+    if (panelMode) {
+        panelRefreshFeedback.set(id, { state: 'loading', message: `Refreshing status for ${label}.` });
+        render();
+    }
+    return requestToken;
+}
+function finishBlindStatusRefresh(id, device, label, panelMode) {
+    const result = blindRefreshFeedback(device.enrollment.label || label, device.availability);
+    if (panelMode)
+        panelRefreshFeedback.set(id, { state: device.availability === 'ready' ? 'success' : 'unavailable', message: result.message });
+    else
+        snackbarQueue.push(result);
+}
+function failBlindStatusRefresh(id, label, error, panelMode) {
+    const detail = errorMessage(error);
+    if (panelMode)
+        panelRefreshFeedback.set(id, { state: 'error', message: `Could not refresh ${label}: ${detail}` });
+    else
+        snackbarQueue.push({ message: `Could not refresh this blind. ${detail}`, tone: 'error' });
 }
 async function loadCommandHistory(id) {
     if (commandHistories.get(id)?.loading)
@@ -1288,16 +1339,123 @@ function updatePrimaryNavigation() {
     if (!navigation)
         return;
     const displayMode = document.documentElement.dataset.displayMode;
-    const navigationMarkup = displayMode === 'panel' ? renderPanelNavigation(page(), { demoMode: state.demoMode, themePreference }) : displayMode === 'mobile' ? renderMobileTabs(page()) : renderDesktopTabs(page());
-    const key = `${displayMode}:${page()}:${displayMode === 'panel' ? `${state.demoMode}:${themePreference}` : ''}`;
-    if (navigation.dataset.navigationKey !== key) {
-        const menuWasOpen = navigation.querySelector('.panel-navigation')?.open || false;
-        navigation.innerHTML = navigationMarkup;
-        const menu = navigation.querySelector('.panel-navigation');
-        if (menu)
-            menu.open = menuWasOpen;
-        navigation.dataset.navigationKey = key;
+    const movingBlinds = displayMode === 'panel' ? panelMovingBlinds() : [];
+    const navigationMarkup = displayMode === 'panel' ? renderPanelNavigation(page(), { demoMode: state.demoMode, movingBlinds }) : displayMode === 'mobile' ? renderMobileTabs(page()) : renderDesktopTabs(page());
+    const key = `${displayMode}:${page()}:${displayMode === 'panel' ? `${state.demoMode}:${movingBlinds.map(blind => `${blind.id}:${blind.label}`).join('|')}` : ''}`;
+    if (navigation.dataset.navigationKey === key)
+        return;
+    replacePrimaryNavigation(navigation, navigationMarkup, key);
+}
+function replacePrimaryNavigation(navigation, markup, key) {
+    const focus = navigationFocusState(navigation);
+    navigation.innerHTML = markup;
+    const menu = navigation.querySelector('.panel-navigation');
+    if (menu)
+        restorePanelNavigationFocus(menu, focus);
+    else
+        setPanelBackgroundIsolation(false);
+    navigation.dataset.navigationKey = key;
+}
+function navigationFocusState(navigation) {
+    const currentMenu = navigation.querySelector('.panel-navigation');
+    const menuWasOpen = !!currentMenu?.open && page() === lastCommittedRoute;
+    const activeElement = document.activeElement instanceof HTMLElement && navigation.contains(document.activeElement) ? document.activeElement : null;
+    const focusSelector = activeElement?.dataset.action
+        ? `[data-action="${CSS.escape(activeElement.dataset.action)}"]`
+        : activeElement instanceof HTMLAnchorElement ? `a[href="${CSS.escape(activeElement.getAttribute('href') || '')}"]` : null;
+    return { menuWasOpen, selector: focusSelector };
+}
+function restorePanelNavigationFocus(menu, focus) {
+    menu.open = focus.menuWasOpen;
+    syncPanelNavigationState(menu);
+    if (focus.menuWasOpen)
+        menu.querySelector(focus.selector || 'summary')?.focus({ preventScroll: true });
+}
+const knownPanelMovementStatuses = new Set(['opening', 'closing', 'at_target', 'stopped', 'unavailable']);
+const activePanelMovementStatuses = new Set(['opening', 'closing', 'stop_queued', 'stopping']);
+function isKnownPanelMovementStatus(status) {
+    return typeof status === 'string' && knownPanelMovementStatuses.has(status);
+}
+function panelMovingBlinds() {
+    return state.managed.map(panelMovingBlind).filter((device) => device !== null);
+}
+function panelMovingBlind(device) {
+    const id = device.enrollment.id;
+    const observation = observationFor(device, state.observations);
+    const fallback = movementStatusFromPositions(device.position?.current_closed_percent, device.position?.target_closed_percent);
+    const observedMovement = observation?.movement_status ?? observedPanelMovementStatus(fallback);
+    const movement = commandAwareMovementStatus(observedMovement, state.commands[id]);
+    if (!activePanelMovementStatuses.has(movement))
+        return null;
+    return { id, label: panelMovingBlindLabel(device) };
+}
+function observedPanelMovementStatus(fallback) {
+    return isKnownPanelMovementStatus(fallback) ? fallback : 'unavailable';
+}
+function panelMovingBlindLabel(device) {
+    const room = device.enrollment.room?.trim();
+    const label = device.enrollment.label || 'Blind';
+    return room ? `${room} · ${blindLabelWithoutRoom(label, room)}` : label;
+}
+function syncPanelNavigationState(menu) {
+    const navigation = menu || document.querySelector('.panel-navigation');
+    const open = !!navigation?.open && document.documentElement.dataset.displayMode === 'panel';
+    const summary = navigation?.querySelector('summary');
+    if (summary) {
+        summary.setAttribute('aria-expanded', String(open));
+        summary.setAttribute('aria-label', open ? 'Close navigation menu' : 'Open navigation menu');
     }
+    setPanelBackgroundIsolation(open);
+}
+function setPanelBackgroundIsolation(open) {
+    const background = document.querySelectorAll('.skip-link,#app,#snackbar-root,#batch-undo-dialog,.topbar-brand,.topbar-clock,.top-actions,.app-shell > footer');
+    for (const element of background) {
+        if (open) {
+            element.inert = true;
+            element.setAttribute('aria-hidden', 'true');
+            element.dataset.panelIsolated = '';
+        }
+        else if (element.hasAttribute('data-panel-isolated')) {
+            element.inert = false;
+            element.removeAttribute('aria-hidden');
+            delete element.dataset.panelIsolated;
+        }
+    }
+}
+function setPanelNavigationOpen(menu, open, restoreFocus = false) {
+    menu.open = open;
+    syncPanelNavigationState(menu);
+    if (!open && restoreFocus)
+        menu.querySelector('summary')?.focus({ preventScroll: true });
+}
+function trapPanelNavigationTab(event, menu) {
+    const focusable = [...menu.querySelectorAll('summary,a[href],button:not(:disabled)')].filter(element => element.getClientRects().length > 0);
+    const first = focusable[0], last = focusable[focusable.length - 1];
+    if (!first || !last)
+        return;
+    if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+    }
+    else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+    }
+    else if (!menu.contains(document.activeElement)) {
+        event.preventDefault();
+        first.focus();
+    }
+}
+function handlePanelNavigationKeydown(event) {
+    const menu = document.querySelector('.panel-navigation[open]');
+    if (event.key !== 'Tab' || !menu || document.documentElement.dataset.displayMode !== 'panel')
+        return;
+    trapPanelNavigationTab(event, menu);
+}
+function handlePanelNavigationToggle(event) {
+    const menu = event.target;
+    if (menu instanceof HTMLDetailsElement && menu.matches('.panel-navigation'))
+        syncPanelNavigationState(menu);
 }
 function updateTopbar() {
     updatePrimaryNavigation();
@@ -1905,6 +2063,7 @@ function render(forceReplace = false) {
         commit(settingsPageModule.loaded.renderSettingsPage({
             themePreference,
             displayPreference,
+            panelMode: document.documentElement.dataset.displayMode === 'panel',
             pwaStatus: pwaStatus(),
             demoMode: state.demoMode,
             diagnostics: state.diagnostics,
@@ -1979,6 +2138,7 @@ function render(forceReplace = false) {
                 : settingsPageModule.load().then(({ renderSettingsPage }) => renderSettingsPage({
                     themePreference,
                     displayPreference,
+                    panelMode: document.documentElement.dataset.displayMode === 'panel',
                     pwaStatus: pwaStatus(),
                     demoMode: state.demoMode,
                     diagnostics: state.diagnostics,
@@ -2995,10 +3155,15 @@ async function confirmEnrollmentRemoval(id) {
     const removal = removeEnrolledBlind(state, api, () => refreshService(state, api), id);
     render();
     if (await removal) {
+        clearPanelRefreshForDevice(id);
         location.hash = 'home';
         return;
     }
     render();
+}
+function clearPanelRefreshForDevice(id) {
+    panelRefreshFeedback.delete(id);
+    panelRefreshRequestTokens.delete(id);
 }
 function closestHtmlElement(target, selector) {
     return target instanceof Element ? target.closest(selector) : null;
@@ -4317,15 +4482,13 @@ if (app) {
                 flushPendingQuietRender();
             }, 0);
         });
+        document.addEventListener('keydown', handlePanelNavigationKeydown);
         document.addEventListener('keydown', (event) => {
-            if (event.key === 'Escape') {
-                const navigation = closestHtmlElement(event.target, '.panel-navigation');
-                if (navigation instanceof HTMLDetailsElement && navigation.open) {
-                    navigation.open = false;
-                    navigation.querySelector('summary')?.focus();
-                    event.preventDefault();
-                    return;
-                }
+            const openPanel = document.querySelector('.panel-navigation[open]');
+            if (event.key === 'Escape' && openPanel) {
+                setPanelNavigationOpen(openPanel, false, true);
+                event.preventDefault();
+                return;
             }
             const graphic = closestHtmlElement(event.target, '[data-position-graphic]');
             const range = closestHtmlElement(event.target, '[data-position-input]');
@@ -4361,9 +4524,18 @@ if (app) {
         });
         document.addEventListener('click', (event) => {
             const navigation = document.querySelector('.panel-navigation[open]');
-            if (navigation && (!(event.target instanceof Node) || !navigation.contains(event.target) || closestHtmlElement(event.target, 'a'))) {
-                navigation.open = false;
+            if (!navigation)
+                return;
+            if (event.target instanceof Element && event.target.closest('[data-panel-menu-backdrop]')) {
+                setPanelNavigationOpen(navigation, false, true);
+                return;
             }
+            if (!(event.target instanceof Node) || !navigation.contains(event.target)) {
+                setPanelNavigationOpen(navigation, false);
+                return;
+            }
+            if (closestHtmlElement(event.target, 'a'))
+                setPanelNavigationOpen(navigation, false);
         });
         document.addEventListener('keyup', (event) => {
             if (!['ArrowUp', 'ArrowRight', 'ArrowDown', 'ArrowLeft', 'Home', 'End'].includes(event.key))
@@ -4563,6 +4735,7 @@ if (app) {
                 if (handle(event.target))
                     return;
         });
+        actionRoot.addEventListener('toggle', handlePanelNavigationToggle, true);
         actionRoot.addEventListener('toggle', (event) => {
             const popover = event.target;
             if (popover instanceof HTMLDetailsElement && popover.open && popover.dataset.commandHistory) {

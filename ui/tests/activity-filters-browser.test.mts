@@ -114,13 +114,18 @@ test('dashboard header reports ready and attention counts on desktop, phone and 
     assert.match(await summary.getAttribute('aria-label')||'',/1 ready, 1 blind needs attention/);
    }
    for(const theme of ['auto','dark','light','high-contrast']){
-    if(view.mode==='panel'&&theme==='auto')await page.locator('.panel-navigation summary').click();
-    const themeControl=view.mode==='panel'?page.locator('.panel-navigation [data-theme-preference]'):page.locator('[data-theme-preference]');
+    if(view.mode==='panel'){
+     await page.locator('.panel-navigation summary').click();
+     await page.getByRole('link',{name:'Settings'}).click();
+     await page.waitForURL('**/#settings');
+    }
+    const themeControl=page.locator('[data-theme-preference]');
     await themeControl.selectOption(theme);
     await page.waitForFunction(expected=>document.documentElement.dataset.theme===expected,theme);
     assert.equal(await page.locator('html').getAttribute('data-theme'),theme);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,`${view.name} has no horizontal overflow in ${theme}`);
    }
+   if(view.mode==='panel'){await page.evaluate(()=>{location.hash='#home'});await page.waitForURL('**/#home');}
    const directory=process.env.SOMARIS_POLISH_SCREENSHOT_DIR;
    if(directory){await mkdir(directory,{recursive:true});await page.screenshot({path:join(directory,`${view.name.replaceAll(' ','-')}-availability.png`),fullPage:true});}
   }finally{await page.close();}

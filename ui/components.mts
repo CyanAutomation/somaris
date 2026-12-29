@@ -233,6 +233,7 @@ interface BlindCardOptions extends DeviceCardHeaderOptions, BlindStatusOptions {
   blindLines?: number;
   controlsMarkup: string;
   messageMarkup?: string;
+  refreshActionMarkup?: string;
   footerMarkup?: string;
   supportsPosition?: boolean;
   showPositionCue?: boolean;
@@ -1179,12 +1180,30 @@ export function renderDesktopTabs(route = 'home'): string {
   return renderPrimaryNavigation(route,'desktop');
 }
 
-export function renderPanelNavigation(route='home',options:{demoMode?:boolean;themePreference?:string}={}):string {
- const addAction=options.demoMode?'' : renderAddBlindButton({variant:'panel-menu-action'});
- const demoReset=options.demoMode?renderButton({label:'Reset demo',title:'Reset demo',action:'demo-reset',icon:'reset',variant:'secondary panel-menu-action'}):'';
- const themeControl=renderThemeControl({themePreference:options.themePreference,id:'panel-theme-preference'});
- const tools=`<div class="panel-menu-actions" role="group" aria-label="Somaris tools">${addAction}${themeControl}${renderButton({label:'Refresh',action:'refresh',icon:'refresh',variant:'secondary panel-menu-action'})}${demoReset}</div>`;
- return `<details class="panel-navigation" data-preserve-open="panel-navigation"><summary role="button" aria-label="Menu">Menu</summary><div class="panel-menu">${renderDesktopTabs(route)}${tools}</div></details>`;
+export function renderPanelNavigation(route='home',options:{demoMode?:boolean;movingBlinds?:readonly {id:string;label:string}[]}={}):string {
+ const active=route.startsWith('details/')||route==='add'?'home':route.startsWith('settings/')||route==='service'?'settings':route;
+ const items=[
+  ['home','Blinds','home'],['rooms','Rooms','rooms'],['activity','Activity','activity'],['settings','Settings','settings'],
+ ] as const;
+ const tiles=items.map(([id,label,icon])=>renderNavigationItem({href:`#${id}`,label,icon,active:active===id,className:'mobile-tab panel-navigation-tile',labelClass:'mobile-tab__label'})).join('');
+ const stopActions=(options.movingBlinds||[]).map(blind=>renderButton({
+  label:`Stop ${blind.label}`,action:`command:stop:${encodeURIComponent(blind.id)}`,icon:'stop',variant:'danger panel-menu-stop',
+ })).join('');
+ const stopMarkup=stopActions?`<div class="panel-menu-stops" role="group" aria-label="Stop moving blinds">${stopActions}</div>`:'';
+ const demoReset=options.demoMode?renderButton({label:'Reset demo',title:'Reset demo',action:'demo-reset',icon:'reset',variant:'secondary panel-menu-utility'}):'';
+ const utilities=`<div class="panel-menu-actions" role="group" aria-label="Panel tools">${renderButton({label:'Refresh status',action:'refresh',icon:'refresh',variant:'secondary panel-menu-utility'})}${demoReset}</div>`;
+ return `<details class="panel-navigation" data-preserve-open="panel-navigation"><summary role="button" aria-label="Open navigation menu" aria-controls="panel-menu" aria-expanded="false"><span class="panel-menu-trigger__open">Menu</span><span class="panel-menu-trigger__close">Close</span></summary><div class="panel-menu-backdrop" data-panel-menu-backdrop aria-hidden="true"></div><section class="panel-menu" id="panel-menu" aria-label="Panel navigation"><nav class="panel-menu-navigation" aria-label="Main navigation">${tiles}</nav>${stopMarkup}${utilities}</section></details>`;
+}
+
+export function renderPanelRefreshControl({deviceId,label,feedback}: {
+ deviceId:string;
+ label:string;
+ feedback?:{state:'loading'|'unavailable'|'success'|'error';message:string};
+}):string {
+ const state=feedback?.state||'idle';
+ const status=feedback?.message||'';
+ const action=renderButton({label:`Refresh status for ${label}`,accessibleLabel:`Refresh status for ${label}`,action:`refresh-blind:${encodeURIComponent(deviceId)}`,icon:state==='loading'?'spinner':'refresh',iconOnly:true,title:`Refresh status for ${label}`,variant:'panel-refresh-button',disabled:state==='loading'});
+ return `<div class="panel-refresh-slot" data-panel-refresh-device="${escapeHtml(deviceId)}" data-refresh-state="${state}"><span class="panel-refresh-feedback panel-refresh-feedback--${state}" data-panel-refresh-status role="status" aria-live="polite" aria-atomic="true" title="${escapeHtml(status)}">${escapeHtml(status)}</span>${action}</div>`;
 }
 
 function renderPrimaryNavigation(route:string,mode:'desktop'|'mobile'):string {
@@ -1373,6 +1392,7 @@ export function renderBlindCard({
   blindLines = 0,
   controlsMarkup,
   messageMarkup = '',
+  refreshActionMarkup = '',
   footerMarkup = '',
   panelMode = false,
   mobileMode = false,
@@ -1399,5 +1419,5 @@ export function renderBlindCard({
     ? `<div class="blind-art-wrap"><div class="blind-art blind-art--interactive" data-position-graphic="${escapeHtml(id)}" role="slider" tabindex="${positionDisabled?-1:0}" aria-disabled="${positionDisabled}"${positionDisabled&&positionReasonId?` aria-describedby="${escapeHtml(positionReasonId)}"`:''} aria-valuemin="0" aria-valuemax="100" aria-valuenow="${escapeHtml(percentOpen ?? 0)}" aria-valuetext="${escapeHtml(percentOpen===null?'Position unavailable':`${percentOpen}% open`)}" aria-label="Blind position for ${escapeHtml(label)}, percent open" data-movement="${escapeHtml(movementStatus)}">${fill}</div>${showPositionCue?'<span class="position-cue">Drag to set position</span>':''}</div>`
     : `<div class="blind-art" data-movement="${escapeHtml(movementStatus)}" aria-hidden="true">${fill}</div>`;
   const overviewGraphic=renderOverviewGraphic({desktopOverview,supportsPosition,graphic,deviceId:id,blindLabel:label,positionPercent});
-  return `<article class="card${cardVariant}" data-device-card="${escapeHtml(id)}" data-room="${escapeHtml(room||'')}">${header}<div class="blind-display${displayVariant}">${status}${positionReadout}${overviewGraphic}</div>${controlsMarkup}<div class="card-messages" data-card-messages="${escapeHtml(id)}">${messageMarkup}</div><div class="card-foot">${footerMarkup}</div></article>`;
+  return `<article class="card${cardVariant}" data-device-card="${escapeHtml(id)}" data-room="${escapeHtml(room||'')}">${header}<div class="blind-display${displayVariant}">${status}${positionReadout}${overviewGraphic}${refreshActionMarkup}</div>${controlsMarkup}<div class="card-messages" data-card-messages="${escapeHtml(id)}">${messageMarkup}</div><div class="card-foot">${footerMarkup}</div></article>`;
 }

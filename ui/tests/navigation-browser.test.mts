@@ -1,20 +1,22 @@
 import {after,before,test} from 'node:test';
 import assert from 'node:assert/strict';
+import {existsSync} from 'node:fs';
 import {chromium,webkit,type Browser} from 'playwright';
 import {openDashboard} from './dashboard-browser.mjs';
 
 let chromiumBrowser:Browser;
-let webkitBrowser:Browser;
+let webkitBrowser:Browser|undefined;
+const webkitAvailable=existsSync(webkit.executablePath());
 before(async()=>{
  chromiumBrowser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH?{executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH}:{})});
- webkitBrowser=await webkit.launch();
+ if(webkitAvailable)webkitBrowser=await webkit.launch();
 });
 after(async()=>{await Promise.all([chromiumBrowser?.close(),webkitBrowser?.close()]);});
 
 for(const engine of ['Chromium','WebKit'] as const){
 
-test(engine+' route titles, skip-to-main, and keyboard route focus follow dashboard navigation',async()=>{
- const page=await openDashboard(engine==='Chromium'?chromiumBrowser:webkitBrowser,engine==='Chromium'?'Desktop Chrome':'Desktop Safari',1280,560);
+test(engine+' route titles, skip-to-main, and keyboard route focus follow dashboard navigation',{skip:engine==='WebKit'&&!webkitAvailable?'WebKit browser binary is unavailable in this environment.':false},async()=>{
+ const page=await openDashboard(engine==='Chromium'?chromiumBrowser:webkitBrowser!,engine==='Chromium'?'Desktop Chrome':'Desktop Safari',1280,560);
  try{
   assert.equal(await page.title(),'Your blinds · Somaris');
   assert.equal(await page.locator('main h1').count(),1,'the home view exposes one primary heading');
@@ -64,8 +66,8 @@ test(engine+' route titles, skip-to-main, and keyboard route focus follow dashbo
  }finally{await page.close();}
 });
 
-test(engine+' compact panel keeps a single hidden route heading and a keyboard-accessible main landmark',async()=>{
- const page=await openDashboard(engine==='Chromium'?chromiumBrowser:webkitBrowser,engine==='Chromium'?'Desktop Chrome':'Desktop Safari',480,480);
+test(engine+' compact panel keeps a single hidden route heading and a keyboard-accessible main landmark',{skip:engine==='WebKit'&&!webkitAvailable?'WebKit browser binary is unavailable in this environment.':false},async()=>{
+ const page=await openDashboard(engine==='Chromium'?chromiumBrowser:webkitBrowser!,engine==='Chromium'?'Desktop Chrome':'Desktop Safari',480,480);
  try{
   assert.equal(await page.locator('html').getAttribute('data-display-mode'),'panel');
   assert.equal(await page.title(),'Your blinds · Somaris');

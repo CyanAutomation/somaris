@@ -1,6 +1,6 @@
 import {after, before, test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {existsSync,readFileSync} from 'node:fs';
 import {chromium, webkit, type Browser, type Page} from 'playwright';
 import {
   renderBatchControls,
@@ -27,7 +27,8 @@ const styles = [
 ].map(file => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8')).join('\n');
 
 let browser: Browser;
-let webkitBrowser: Browser;
+let webkitBrowser: Browser|undefined;
+const webkitAvailable=existsSync(webkit.executablePath());
 
 before(async () => {
   browser = await chromium.launch({
@@ -36,7 +37,7 @@ before(async () => {
       ? {executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH}
       : {}),
   });
-  webkitBrowser = await webkit.launch();
+  if(webkitAvailable)webkitBrowser=await webkit.launch();
 });
 
 after(async () => {
@@ -67,7 +68,7 @@ function panelMarkup({longLabels = false, notices = false}: {longLabels?: boolea
   const toolbar = renderBatchControls({blindCount:4, eligibleCount:4, panelMode:true});
   const devices = renderDeviceList({count:4, panelMode:true, cardsMarkup:cards, toolbarMarkup:toolbar});
   const topbar = renderTopbarActions({blindCount:4, panelMode:true, demoMode:true});
-  const panelNavigation = renderPanelNavigation('home',{demoMode:true,themePreference:'auto'});
+  const panelNavigation = renderPanelNavigation('home',{demoMode:true});
   const clock = renderClock(new Date(2026, 10, 19, 17, 42));
 
   return `<!doctype html><html lang="en" data-display-mode="panel"><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>${styles}</style></head><body><div class="app-shell"><header class="topbar"><div class="topbar-brand"><a class="brand" href="#home">somaris.</a></div><div id="primary-navigation-slot">${panelNavigation}</div><div id="header-clock-slot" class="topbar-clock">${clock}</div><div class="top-actions">${topbar}</div></header><main id="app"><section class="demo-banner"><span>Explore a simulated smart home.</span><button class="icon-button">Reset</button></section>${devices}</main></div></body></html>`;
@@ -265,11 +266,11 @@ test('manage-rooms entry stays reachable beside the blind count on narrow screen
   }
 });
 
-for(const engine of ['Chromium','WebKit'] as const)test(`${engine}: square desk panel keeps all blind cards and controls visible at 480px`, async () => {
+for(const engine of ['Chromium','WebKit'] as const)test(`${engine}: square desk panel keeps all blind cards and controls visible at 480px`, {skip:engine==='WebKit'&&!webkitAvailable?'WebKit browser binary is unavailable in this environment.':false}, async () => {
   // Contract: UI-PANEL-04 in docs/test-contracts.md.
-  const page = await openPanel(480, 480, {}, engine==='WebKit'?webkitBrowser:browser);
+  const page = await openPanel(480, 480, {}, engine==='WebKit'?webkitBrowser!:browser);
   try {
-    const menuToggle=page.getByRole('button',{name:'Menu'});
+    const menuToggle=page.getByRole('button',{name:'Open navigation menu'});
     await menuToggle.focus();
     await page.keyboard.press('Enter');
     await page.getByRole('link',{name:'Settings'}).waitFor({state:'visible'});
@@ -325,13 +326,14 @@ for(const engine of ['Chromium','WebKit'] as const)test(`${engine}: square desk 
     assert.equal(layout.demoBannerHeight, 0);
     assert.equal(layout.demoResetLabel,'Reset demo');
     assert.ok(layout.menuBounds.left>=0&&layout.menuBounds.right<=480&&layout.menuBounds.top>=0&&layout.menuBounds.bottom<=480);
-    assert.ok(layout.menuControls.length>=7);
+    assert.ok(layout.menuControls.length>=6);
     assert.ok(layout.menuControls.every(control=>control.width>=44&&control.height>=44));
     assert.ok(layout.menuControls.every(control=>control.left>=layout.menuBounds.left&&control.right<=layout.menuBounds.right));
     assert.equal(await page.getByRole('link',{name:'Settings'}).count(),1);
-    assert.equal(await page.getByRole('button',{name:'Refresh'}).count(),1);
+    assert.equal(await page.getByRole('button',{name:'Refresh status'}).count(),1);
     assert.equal(await page.getByRole('button',{name:'Reset demo'}).count(),1);
-    assert.equal(await page.getByRole('combobox',{name:'Theme'}).count(),1);
+    assert.equal(await page.getByRole('combobox',{name:'Theme'}).count(),0);
+    assert.equal(await page.getByRole('button',{name:'Add a blind'}).count(),0);
     assert.equal(layout.appCanScroll, false);
     assert.equal(layout.documentCanScroll, false);
   } finally {
@@ -418,7 +420,7 @@ test('narrow panel view stacks blind cards and batch controls without horizontal
   // Contract: UI-PANEL-03 in docs/test-contracts.md.
   const page = await openPanel(359, 640);
   try {
-    await page.getByRole('button',{name:'Menu'}).click();
+    await page.getByRole('button',{name:'Open navigation menu'}).click();
     await page.getByRole('link',{name:'Settings'}).waitFor({state:'visible'});
     const layout = await page.evaluate(() => {
       const cards = [...document.querySelectorAll('.device-list--panel .grid > article')]
@@ -461,8 +463,8 @@ test('narrow panel view stacks blind cards and batch controls without horizontal
     assert.equal(layout.resetLabel,'Reset demo');
     assert.ok(layout.menuBounds.left>=0&&layout.menuBounds.right<=359&&layout.menuBounds.top>=0&&layout.menuBounds.bottom<=640);
     assert.equal(await page.getByRole('link',{name:'Settings'}).count(),1);
-    assert.equal(await page.getByRole('button',{name:'Refresh'}).count(),1);
-    assert.equal(await page.getByRole('combobox',{name:'Theme'}).count(),1);
+    assert.equal(await page.getByRole('button',{name:'Refresh status'}).count(),1);
+    assert.equal(await page.getByRole('combobox',{name:'Theme'}).count(),0);
   } finally {
     await page.close();
   }

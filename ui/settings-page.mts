@@ -35,6 +35,7 @@ export function renderSettingsPage({
   displayPreference,
   pwaStatus=null,
   demoMode,
+  panelMode=false,
   diagnostics,
   simulators,
   managedCount,
@@ -73,6 +74,7 @@ export function renderSettingsPage({
   displayPreference: string;
   pwaStatus?:PwaStatus|null;
   demoMode: boolean;
+  panelMode?:boolean;
   diagnostics: Diagnostics | null;
   simulators: Simulator[] | null;
   managedCount: number;
@@ -121,7 +123,7 @@ export function renderSettingsPage({
     })),
   });
   const views:Record<SettingsView,{title:string;description:string;content:string}>={
-   device:{title:'This device',description:'Choose a theme and display layout for this screen.',content:renderThemePreferenceControl(themePreference,displayPreference,false)+(pwaStatus?renderPwaStatus(pwaStatus):'')},
+   device:{title:'This device',description:'Choose a theme and display layout for this screen.',content:renderThemePreferenceControl(themePreference,displayPreference,false)+(panelMode&&!demoMode?`<section class="panel panel-device-management" aria-labelledby="panel-device-management-heading"><div><h2 id="panel-device-management-heading">Blind management</h2><p>Add a blind to this Somaris controller.</p></div>${renderButton({label:'Add a blind',accessibleLabel:'Add a blind',action:'add',icon:'add'})}</section>`:'')+(pwaStatus?renderPwaStatus(pwaStatus):'')},
    service:{title:'Service',description:'Review effective settings. Deployment-managed values are read-only here.',content:renderServiceSettings({settings:serverSettings,demoMode,adminAuth,serverSettingsError,draft:serviceDraft,hasChanges:serviceHasChanges,invalid:serviceFormInvalid,saveStatus:serviceSaveStatus,saving:serviceSaving,advancedExpanded})},
    health:{title:'System health',description:'Review recent service responses and host setup checks. Passing checks do not prove that a blind control path is reachable.',content:renderSystemHealth({demoMode,diagnostics,setupChecks,diagnosticsCheckedAt:serviceStatusCheckedAt,diagnosticsCheckError,setupChecksCheckedAt,setupChecksError,summary:health})},
    backup:{title:'Backup & restore',description:'Export or preview portable settings and room names. Physical assignments are not included.',content:renderBackup({demoMode,adminAuth,adminAuthError,portableConfigPreview,portableConfigPreviewReady,portableConfigFileName,portableConfigSourceUrl,portableConfigSourceMode,portableConfigError,portableConfigPreviewPending,portableConfigCanApply,portableConfigImporting,portableConfigState,portableConfigResult,configSyncSnapshot})},

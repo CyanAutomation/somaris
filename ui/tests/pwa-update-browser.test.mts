@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {existsSync} from 'node:fs';
 import {createServer,type ServerResponse} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {chromium,webkit,type Browser,type Page} from 'playwright';
@@ -16,6 +17,7 @@ const settings={values:{
  adapter_scan_window_ms:{value:1000,default:1000,source:'env',locked:true,requires_restart:true,constraints:[]},
  queue_wait_timeout_seconds:{value:120,default:120,source:'env',locked:true,requires_restart:true,constraints:[]},
 },pending_restart:[]};
+const webkitAvailable=existsSync(webkit.executablePath());
 
 function mockData(path:string){
  const responses=new Map<string,unknown>([
@@ -105,7 +107,7 @@ async function waitControlled(page:Page){
 }
 
 for(const [name,engine] of [['Chromium',chromium],['WebKit',webkit]] as const){
- test(name+' keeps the old shell coherent in a dirty tab across another tab’s update',{timeout:45000},async()=>{
+ test(name+' keeps the old shell coherent in a dirty tab across another tab’s update',{timeout:45000,skip:engine===webkit&&!webkitAvailable?'WebKit browser binary is unavailable in this environment.':false},async()=>{
   const server=await serveShell();
   let browser:Browser|undefined;
   let context:Awaited<ReturnType<Browser['newContext']>>|undefined;
@@ -165,7 +167,7 @@ for(const [name,engine] of [['Chromium',chromium],['WebKit',webkit]] as const){
   }finally{await context?.close();await browser?.close();await server.close();}
  });
 
- test(name+' keeps the working shell after a failed precache and recovers on retry',{timeout:45000},async()=>{
+ test(name+' keeps the working shell after a failed precache and recovers on retry',{timeout:45000,skip:engine===webkit&&!webkitAvailable?'WebKit browser binary is unavailable in this environment.':false},async()=>{
   const server=await serveShell();
   let browser:Browser|undefined;
   let context:Awaited<ReturnType<Browser['newContext']>>|undefined;

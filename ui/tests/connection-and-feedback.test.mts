@@ -4,7 +4,7 @@ import {chromium,type Browser,type Route} from 'playwright';
 import {openDashboard} from './dashboard-browser.mjs';
 
 let browser:Browser;
-before(async()=>{browser=await chromium.launch();});
+before(async()=>{browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH?{executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH}:{})});});
 after(async()=>{await browser?.close();});
 
 test('losing the connection blocks dashboard actions until a fresh service read succeeds',async()=>{
