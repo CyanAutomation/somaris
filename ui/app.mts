@@ -4124,6 +4124,13 @@ if(app){
   if(graphic)previewPosition(id,next);
  });
  document.addEventListener('click',(event:MouseEvent)=>{
+  const summary=closestHtmlElement(event.target,'.panel-navigation > summary');
+  const summaryMenu=summary?.parentElement;
+  if(summaryMenu instanceof HTMLDetailsElement&&summaryMenu.matches('.panel-navigation')){
+   event.preventDefault();
+   setPanelNavigationOpen(summaryMenu,!summaryMenu.open);
+   return;
+  }
   const navigation=document.querySelector<HTMLDetailsElement>('.panel-navigation[open]');
   if(!navigation)return;
   if(event.target instanceof Element&&event.target.closest('[data-panel-menu-backdrop]')){setPanelNavigationOpen(navigation,false,true);return;}

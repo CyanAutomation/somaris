@@ -4523,6 +4523,13 @@ if (app) {
                 previewPosition(id, next);
         });
         document.addEventListener('click', (event) => {
+            const summary = closestHtmlElement(event.target, '.panel-navigation > summary');
+            const summaryMenu = summary?.parentElement;
+            if (summaryMenu instanceof HTMLDetailsElement && summaryMenu.matches('.panel-navigation')) {
+                event.preventDefault();
+                setPanelNavigationOpen(summaryMenu, !summaryMenu.open);
+                return;
+            }
             const navigation = document.querySelector('.panel-navigation[open]');
             if (!navigation)
                 return;
