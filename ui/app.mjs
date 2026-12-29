@@ -177,7 +177,7 @@ function readArray(value, section) {
 }
 const state = { demoMode: false, managed: [], rooms: [], observations: [], diagnostics: null, activity: [], commands: {}, batch: null, serviceError: null, confirmingRemovalId: null, pendingRemovalFocusId: null, removingEnrollmentId: null, busy: new Set(), reconciliationRequired: new Set(), tokens: {}, simulators: null, lastSuccessfulRefreshAt: null, refreshSections: emptyRefreshSections(), notify: item => snackbarQueue.push(item), dismissNotification: key => snackbarQueue.dismissByKey(key) };
 const panelRefreshFeedback = new Map();
-const refreshingBlindIds = new Set();
+const panelRefreshRequestTokens = new Map();
 let pendingApiOperations = 0;
 let serviceWorkerUpdateAvailable = false;
 let serviceWorkerUpdateHandler = null;
@@ -1107,33 +1107,41 @@ async function refreshBlind(encodedId) {
     const id = decodeURIComponent(encodedId);
     const panelMode = document.documentElement.dataset.displayMode === 'panel';
     const label = state.managed.find(item => item.enrollment.id === id)?.enrollment.label || 'The blind';
-    if (!beginBlindStatusRefresh(id, label, panelMode))
+    const requestToken = beginBlindStatusRefresh(id, label, panelMode);
+    if (!requestToken)
         return;
     try {
         const device = await api(`/api/control/v1/devices/${encodeURIComponent(id)}`);
-        const index = state.managed.findIndex(item => item.enrollment.id === id);
-        if (index < 0)
+        if (panelRefreshRequestTokens.get(id) !== requestToken)
             return;
+        const index = state.managed.findIndex(item => item.enrollment.id === id);
+        if (index < 0) {
+            panelRefreshFeedback.delete(id);
+            return;
+        }
         state.managed[index] = device;
         finishBlindStatusRefresh(id, device, label, panelMode);
     }
     catch (error) {
-        failBlindStatusRefresh(id, label, error, panelMode);
+        if (panelRefreshRequestTokens.get(id) === requestToken)
+            failBlindStatusRefresh(id, label, error, panelMode);
     }
     finally {
-        refreshingBlindIds.delete(id);
+        if (panelRefreshRequestTokens.get(id) === requestToken)
+            panelRefreshRequestTokens.delete(id);
         render();
     }
 }
 function beginBlindStatusRefresh(id, label, panelMode) {
-    if (refreshingBlindIds.has(id))
-        return false;
-    refreshingBlindIds.add(id);
+    if (panelRefreshRequestTokens.has(id))
+        return null;
+    const requestToken = Symbol(id);
+    panelRefreshRequestTokens.set(id, requestToken);
     if (panelMode) {
         panelRefreshFeedback.set(id, { state: 'loading', message: `Refreshing status for ${label}.` });
         render();
     }
-    return true;
+    return requestToken;
 }
 function finishBlindStatusRefresh(id, device, label, panelMode) {
     const result = blindRefreshFeedback(device.enrollment.label || label, device.availability);
@@ -3147,10 +3155,15 @@ async function confirmEnrollmentRemoval(id) {
     const removal = removeEnrolledBlind(state, api, () => refreshService(state, api), id);
     render();
     if (await removal) {
+        clearPanelRefreshForDevice(id);
         location.hash = 'home';
         return;
     }
     render();
+}
+function clearPanelRefreshForDevice(id) {
+    panelRefreshFeedback.delete(id);
+    panelRefreshRequestTokens.delete(id);
 }
 function closestHtmlElement(target, selector) {
     return target instanceof Element ? target.closest(selector) : null;

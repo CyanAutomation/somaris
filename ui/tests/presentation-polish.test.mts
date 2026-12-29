@@ -109,7 +109,7 @@ test('theme choices live in settings while the panel menu keeps navigation focus
   assert.deepEqual([...select.options].map(option=>option.value),['auto','dark','light','high-contrast']);
   assert.equal(select.options[0]?.textContent,'Auto');
   assert.equal(topbar.querySelector('[data-action="theme-toggle"]'),null);
-  const panelMenu=parseMarkup(renderPanelNavigation('home',{themePreference:'high-contrast'}));
+  const panelMenu=parseMarkup(renderPanelNavigation('home'));
   assert.equal(panelMenu.querySelector('[data-theme-preference]'),null);
   const settingsPage=parseMarkup(renderSettingsPage({...settingsBase,view:'device',panelMode:true,serverSettings:null}));
   assert.equal(settingsPage.querySelector('.settings-view [data-theme-preference] option')?.textContent,'Automatic');

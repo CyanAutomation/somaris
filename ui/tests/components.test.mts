@@ -1497,6 +1497,11 @@ test('panel refresh control reserves a bounded live status and keeps retry avail
  assert.equal(loading.querySelector('.panel-refresh-slot')?.getAttribute('data-refresh-state'),'loading');
 });
 
+test('Panel navigation options no longer advertise a theme control',()=>{
+ // @ts-expect-error Theme is a Panel Settings control, not a menu option.
+ renderPanelNavigation('home',{themePreference:'dark'});
+});
+
 test('desktop navigation uses native links and marks every primary route',()=>{
  const nav=parseMarkup(renderDesktopTabs('details/bedroom'));
  const navigation=nav.querySelector('nav');

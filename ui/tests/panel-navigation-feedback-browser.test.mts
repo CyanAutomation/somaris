@@ -198,6 +198,80 @@ test('panel blind refresh keeps every Open, Stop and Close target fixed and repo
  }finally{releaseFirst();await page.close();}
 });
 
+test('removing and re-enrolling a blind clears its previous refresh feedback',async()=>{
+ const devices=[...panelBlinds];
+ let releaseRefresh!:()=>void;
+ const pending=new Promise<void>(resolve=>{releaseRefresh=resolve;});
+ let refreshCount=0;
+ const extra:ApiHandler=async route=>{
+  const request=route.request(),path=new URL(request.url()).pathname;
+  if(request.method()==='DELETE'&&path==='/api/control/v1/devices/left'){
+   devices.splice(devices.findIndex(device=>device.enrollment.id==='left'),1);
+   await route.fulfill({status:204,body:''});return true;
+  }
+  if(request.method()==='GET'&&path==='/api/control/v1/devices/left'){
+   refreshCount++;
+   if(refreshCount===1)await pending;
+   await route.fulfill({json:{data:panelBlinds.find(device=>device.enrollment.id==='left')}});return true;
+  }
+  return false;
+ };
+ const page=await openPanel(devices,extra);
+ try{
+  const refresh=page.getByRole('button',{name:'Refresh status for Bedroom · Left0'});
+  await refresh.click();
+  await page.locator('[data-device-card="left"] [data-refresh-state="loading"]').waitFor({state:'attached'});
+  await page.evaluate(()=>{location.hash='#details/left';});
+  await page.waitForURL('**/#details/left');
+  await page.locator('[data-action="remove:left"]').click();
+  await page.locator('[data-action="remove-confirm:left"]').click();
+  await page.waitForURL('**/#home');
+  await page.locator('[data-device-card="left"]').waitFor({state:'detached'});
+  devices.push(panelBlinds.find(device=>device.enrollment.id==='left')!);
+  await page.locator('.panel-navigation summary').click();
+  await page.locator('.panel-menu [data-action="refresh"]').click();
+  await page.locator('[data-device-card="left"]').waitFor({state:'visible'});
+  const reEnrolledRefresh=page.locator('[data-device-card="left"] [data-panel-refresh-device]');
+  assert.equal(await reEnrolledRefresh.getAttribute('data-refresh-state'),'idle');
+  assert.equal(await reEnrolledRefresh.locator('button').isDisabled(),false);
+ }finally{releaseRefresh();await page.close();}
+});
+
+test('a refresh completing after its blind disappears does not leave stale loading feedback on re-enrollment',async()=>{
+ const devices=[...panelBlinds];
+ let releaseRefresh!:()=>void;
+ const pending=new Promise<void>(resolve=>{releaseRefresh=resolve;});
+ let refreshCount=0;
+ const extra:ApiHandler=async route=>{
+  const request=route.request(),path=new URL(request.url()).pathname;
+  if(request.method()==='GET'&&path==='/api/control/v1/devices/left'){
+   refreshCount++;
+   if(refreshCount===1)await pending;
+   await route.fulfill({json:{data:panelBlinds.find(device=>device.enrollment.id==='left')}});return true;
+  }
+  return false;
+ };
+ const page=await openPanel(devices,extra);
+ try{
+  const refresh=page.getByRole('button',{name:'Refresh status for Bedroom · Left0'});
+  const refreshResponse=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/control/v1/devices/left');
+  await refresh.click();
+  await page.locator('[data-device-card="left"] [data-refresh-state="loading"]').waitFor({state:'attached'});
+  devices.splice(devices.findIndex(device=>device.enrollment.id==='left'),1);
+  await page.locator('.panel-navigation summary').click();
+  await page.locator('.panel-menu [data-action="refresh"]').click();
+  await page.locator('[data-device-card="left"]').waitFor({state:'detached'});
+  releaseRefresh();
+  await refreshResponse;
+  devices.push(panelBlinds.find(device=>device.enrollment.id==='left')!);
+  await page.locator('.panel-menu [data-action="refresh"]').click();
+  await page.locator('[data-device-card="left"]').waitFor({state:'visible'});
+  const reEnrolledRefresh=page.locator('[data-device-card="left"] [data-panel-refresh-device]');
+  assert.equal(await reEnrolledRefresh.getAttribute('data-refresh-state'),'idle');
+  assert.equal(await reEnrolledRefresh.locator('button').isDisabled(),false);
+ }finally{releaseRefresh();await page.close();}
+});
+
 test('long refresh failures stay visible, bounded, retryable and do not displace other cards',async()=>{
  const longMessage='The blind did not respond after several attempts. Check its local power and radio connection, then retry the status refresh.';
  const extra:ApiHandler=async route=>{

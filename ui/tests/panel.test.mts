@@ -68,7 +68,7 @@ function panelMarkup({longLabels = false, notices = false}: {longLabels?: boolea
   const toolbar = renderBatchControls({blindCount:4, eligibleCount:4, panelMode:true});
   const devices = renderDeviceList({count:4, panelMode:true, cardsMarkup:cards, toolbarMarkup:toolbar});
   const topbar = renderTopbarActions({blindCount:4, panelMode:true, demoMode:true});
-  const panelNavigation = renderPanelNavigation('home',{demoMode:true,themePreference:'auto'});
+  const panelNavigation = renderPanelNavigation('home',{demoMode:true});
   const clock = renderClock(new Date(2026, 10, 19, 17, 42));
 
   return `<!doctype html><html lang="en" data-display-mode="panel"><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>${styles}</style></head><body><div class="app-shell"><header class="topbar"><div class="topbar-brand"><a class="brand" href="#home">somaris.</a></div><div id="primary-navigation-slot">${panelNavigation}</div><div id="header-clock-slot" class="topbar-clock">${clock}</div><div class="top-actions">${topbar}</div></header><main id="app"><section class="demo-banner"><span>Explore a simulated smart home.</span><button class="icon-button">Reset</button></section>${devices}</main></div></body></html>`;

@@ -1180,7 +1180,7 @@ export function renderDesktopTabs(route = 'home'): string {
   return renderPrimaryNavigation(route,'desktop');
 }
 
-export function renderPanelNavigation(route='home',options:{demoMode?:boolean;themePreference?:string;movingBlinds?:readonly {id:string;label:string}[]}={}):string {
+export function renderPanelNavigation(route='home',options:{demoMode?:boolean;movingBlinds?:readonly {id:string;label:string}[]}={}):string {
  const active=route.startsWith('details/')||route==='add'?'home':route.startsWith('settings/')||route==='service'?'settings':route;
  const items=[
   ['home','Blinds','home'],['rooms','Rooms','rooms'],['activity','Activity','activity'],['settings','Settings','settings'],
