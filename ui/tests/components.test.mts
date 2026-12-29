@@ -32,6 +32,7 @@ import {
   renderDemoBanner,
   renderDesktopTabs,
   renderPanelNavigation,
+  renderPanelRefreshControl,
   blindLabelWithoutRoom,
   renderPositionPreset,
   renderServiceSummary,
@@ -1472,13 +1473,28 @@ test('topbar reuses named icon controls for settings, theme, reset, and refresh'
 
 test('compact navigation exposes all primary routes through a labelled disclosure',()=>{
  const home=parseMarkup(renderPanelNavigation('home'));
- assert.equal(home.querySelector('summary')?.textContent,'Menu');
+ assert.equal(home.querySelector('summary')?.textContent,'MenuClose');
  assert.equal(home.querySelector('summary')?.getAttribute('role'),'button');
- assert.equal(home.querySelector('summary')?.getAttribute('aria-label'),'Menu');
- assert.deepEqual([...home.querySelectorAll('nav a')].map(link=>link.getAttribute('href')),['#home','#activity','#rooms','#settings']);
- assert.ok(home.querySelector('[data-action="add"]'));
+ assert.equal(home.querySelector('summary')?.getAttribute('aria-label'),'Open navigation menu');
+ assert.deepEqual([...home.querySelectorAll('nav a')].map(link=>link.getAttribute('href')),['#home','#rooms','#activity','#settings']);
+ assert.equal(home.querySelector('[data-action="add"]'),null);
  assert.ok(home.querySelector('[data-action="refresh"]'));
- assert.ok(home.querySelector('[data-theme-preference]'));
+ assert.equal(home.querySelector('[data-theme-preference]'),null);
+ assert.deepEqual([...home.querySelectorAll('.panel-navigation-tile[aria-current="page"]')].map(link=>link.textContent?.trim()),['Blinds']);
+});
+
+test('panel refresh control reserves a bounded live status and keeps retry available',()=>{
+ const refresh=parseMarkup(renderPanelRefreshControl({deviceId:'blind-1',label:'Bedroom blind',feedback:{state:'error',message:'Could not refresh Bedroom blind: the status request timed out.'}}));
+ const status=refresh.querySelector('[data-panel-refresh-status]');
+ const button=refresh.querySelector<HTMLButtonElement>('[data-action="refresh-blind:blind-1"]');
+ assert.equal(status?.getAttribute('role'),'status');
+ assert.equal(status?.getAttribute('aria-live'),'polite');
+ assert.match(status?.textContent||'',/status request timed out/);
+ assert.equal(button?.getAttribute('aria-label'),'Refresh status for Bedroom blind');
+ assert.equal(button?.disabled,false);
+ const loading=parseMarkup(renderPanelRefreshControl({deviceId:'blind-1',label:'Bedroom blind',feedback:{state:'loading',message:'Refreshing status for Bedroom blind.'}}));
+ assert.equal(loading.querySelector<HTMLButtonElement>('button')?.disabled,true);
+ assert.equal(loading.querySelector('.panel-refresh-slot')?.getAttribute('data-refresh-state'),'loading');
 });
 
 test('desktop navigation uses native links and marks every primary route',()=>{

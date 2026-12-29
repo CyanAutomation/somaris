@@ -77,7 +77,7 @@ let browser:Browser;
 before(async()=>{browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH?{executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH}:{})});});
 after(async()=>{await browser?.close();});
 
-test('480 square panel has a compact menu and one truthful service readiness summary',async()=>{
+test('480 square panel has a dedicated navigation surface and one truthful service readiness summary',async()=>{
  const page=await openPanel(browser);
  try{
   assert.equal(await page.locator('.panel-navigation summary').innerText(),'Menu');
@@ -92,10 +92,11 @@ test('480 square panel has a compact menu and one truthful service readiness sum
   const menu=page.locator('.panel-navigation');
   const menuBounds=await menu.locator('.panel-menu').boundingBox();
   assert.ok(menuBounds&&menuBounds.x>=0&&menuBounds.x+menuBounds.width<=480&&menuBounds.y>=52&&menuBounds.y+menuBounds.height<=480);
-  assert.equal(await menu.getByRole('button',{name:'Add a blind'}).count(),1);
-  assert.equal(await menu.getByRole('combobox',{name:'Theme'}).count(),1);
-  assert.equal(await menu.getByRole('button',{name:'Refresh'}).count(),1);
+  assert.equal(await menu.getByRole('button',{name:'Add a blind'}).count(),0);
+  assert.equal(await menu.getByRole('combobox',{name:'Theme'}).count(),0);
+  assert.equal(await menu.getByRole('button',{name:'Refresh status'}).count(),1);
   assert.equal(await menu.getByRole('link',{name:'Settings'}).count(),1);
+  assert.deepEqual(await menu.locator('.panel-menu-navigation a').allTextContents(),['Blinds','Rooms','Activity','Settings']);
  }finally{await page.close();}
 });
 
@@ -175,20 +176,18 @@ test('adjoining square sizes keep the two-column cards readable and controls rea
  }
 });
 
-test('menu theme and settings stay reachable; one unavailable blind keeps its warning and locked commands',async()=>{
+test('settings keep theme reachable; an unavailable panel blind keeps its warning and retry',async()=>{
  const unavailable={...fourBlinds[0]!,availability:'stale',position_freshness:'stale',position_observed_at:'2020-01-01T00:00:00.000Z'};
  const page=await openPanel(browser,480,480,[unavailable]);
  try{
   await page.locator('.panel-navigation summary').click();
-  const menu=page.locator('.panel-navigation');
-  const theme=menu.getByRole('combobox',{name:'Theme'});
+  await page.getByRole('link',{name:'Settings'}).click();
+  await page.waitForURL('**/#settings');
+  const theme=page.getByRole('combobox',{name:'Theme'});
   await theme.selectOption('light');
   await page.waitForFunction(()=>document.documentElement.dataset.theme==='light');
-  assert.equal(await menu.evaluate(element=>(element as HTMLDetailsElement).open),true);
   await theme.selectOption('dark');
   await page.waitForFunction(()=>document.documentElement.dataset.theme==='dark');
-  await menu.getByRole('link',{name:'Settings'}).click();
-  await page.waitForURL('**/#settings');
   const backToBlinds=page.getByRole('link',{name:'Back to blinds'});
   await backToBlinds.waitFor({state:'visible'});
   assert.equal(await backToBlinds.count(),1);
@@ -204,6 +203,7 @@ test('menu theme and settings stay reachable; one unavailable blind keeps its wa
   assert.match(await card.locator('.blind-state').innerText(),/Last reported · Closed/i);
   assert.match(await card.locator('.blind-state__freshness').innerText(),/Reported/i);
   assert.match(await card.locator('.panel-notice').getAttribute('aria-label')||'',/Blind unavailable/i);
+  assert.equal(await card.getByRole('button',{name:'Refresh status for Master Bedroom · Ambient Light'}).count(),1);
   assert.equal(await card.locator('.controls button:disabled').count(),3);
   assert.equal(await page.locator('.all-blinds-actions button:disabled').count(),2);
   await page.locator('.panel-navigation summary').click();

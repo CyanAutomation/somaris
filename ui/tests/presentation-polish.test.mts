@@ -100,21 +100,20 @@ test('service summary links to system health as its contextual destination',()=>
   assert.equal(summary.querySelector('[data-action="settings"]'),null);
 });
 
-test('topbar theme shortcut keeps all four appearance choices available',()=>{
-  for(const panelMode of [false,true]){
-    const topbar=parseMarkup(panelMode
-      ?renderPanelNavigation('home',{themePreference:'high-contrast'})
-      :renderTopbarActions({panelMode,themePreference:'high-contrast'}));
-    const select=topbar.querySelector<HTMLSelectElement>('[data-theme-preference]');
-    assert.ok(select);
-    assert.equal(select.getAttribute('aria-label'),'Theme');
-    assert.equal(select.value,'high-contrast');
-    assert.deepEqual([...select.options].map(option=>option.value),['auto','dark','light','high-contrast']);
-    assert.equal(select.options[0]?.textContent,'Auto');
-    assert.equal(topbar.querySelector('[data-action="theme-toggle"]'),null);
-  }
-  const settingsPage=parseMarkup(renderSettingsPage({...settingsBase,view:'device',serverSettings:null}));
+test('theme choices live in settings while the panel menu keeps navigation focused',()=>{
+  const topbar=parseMarkup(renderTopbarActions({themePreference:'high-contrast'}));
+  const select=topbar.querySelector<HTMLSelectElement>('[data-theme-preference]');
+  assert.ok(select);
+  assert.equal(select.getAttribute('aria-label'),'Theme');
+  assert.equal(select.value,'high-contrast');
+  assert.deepEqual([...select.options].map(option=>option.value),['auto','dark','light','high-contrast']);
+  assert.equal(select.options[0]?.textContent,'Auto');
+  assert.equal(topbar.querySelector('[data-action="theme-toggle"]'),null);
+  const panelMenu=parseMarkup(renderPanelNavigation('home',{themePreference:'high-contrast'}));
+  assert.equal(panelMenu.querySelector('[data-theme-preference]'),null);
+  const settingsPage=parseMarkup(renderSettingsPage({...settingsBase,view:'device',panelMode:true,serverSettings:null}));
   assert.equal(settingsPage.querySelector('.settings-view [data-theme-preference] option')?.textContent,'Automatic');
+  assert.equal(settingsPage.querySelector('.panel-device-management [data-action="add"]')?.getAttribute('aria-label'),'Add a blind');
 });
 
 test('service settings show readable limits once and explain inactive history retention',()=>{

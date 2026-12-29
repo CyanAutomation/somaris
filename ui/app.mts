@@ -47,6 +47,7 @@ import {
   renderMobileTabs,
   renderDesktopTabs,
   renderPanelNavigation,
+  renderPanelRefreshControl,
   blindLabelWithoutRoom,
   renderSnackbar,
   renderSnackbarRegion,
@@ -266,6 +267,9 @@ function readArray(value:unknown,section:string):unknown[] {
  return value;
 }
 const state: DashboardState = {demoMode:false, managed:[], rooms:[], observations:[], diagnostics:null, activity:[], commands:{}, batch:null, serviceError:null, confirmingRemovalId:null, pendingRemovalFocusId:null, removingEnrollmentId:null, busy:new Set(), reconciliationRequired:new Set(), tokens:{}, simulators:null,lastSuccessfulRefreshAt:null,refreshSections:emptyRefreshSections(), notify:item=>snackbarQueue.push(item), dismissNotification:key=>snackbarQueue.dismissByKey(key)};
+type PanelRefreshFeedback={state:'loading'|'unavailable'|'success'|'error';message:string};
+const panelRefreshFeedback=new Map<string,PanelRefreshFeedback>();
+const refreshingBlindIds=new Set<string>();
 let pendingApiOperations=0;
 let serviceWorkerUpdateAvailable=false;
 let serviceWorkerUpdateHandler: ReturnType<typeof createServiceWorkerUpdateHandler>|null=null;
@@ -865,7 +869,7 @@ export function cardMessageMarkup(
   label:panelCardNoticeLabel(message,availabilityDetail,cooldownDetail,calibrationDetail),
   details,
   tone:panelCardNoticeTone(tone,availabilityDetail,cooldownDetail,calibrationDetail),
- })+(showRefreshAction&&deviceId?renderButton({label:'Refresh blind status',action:`refresh-blind:${encodeURIComponent(deviceId)}`,variant:'secondary card-message-action'}):'');
+ });
 }
 function panelCardNoticeLabel(message: string, availability: string, cooldown: string, calibration: string): string {
  if(cooldown)return 'Movement paused';
@@ -929,6 +933,7 @@ export function renderManagedDeviceCard(
  showRoom = false,
  mobileMode = false,
  desktopOverview = false,
+ refreshFeedback?:PanelRefreshFeedback,
 ): string {
  const e=device.enrollment, o=observationFor(device,dashboard.observations), [availabilityLabel,tone]=availability(device.availability), p=device.position?.current_closed_percent;
  const label=device.availability==='ready'&&!e.is_simulated&&!e.driver_id?'Bluetooth advertisement seen':availabilityLabel;
@@ -953,6 +958,7 @@ export function renderManagedDeviceCard(
   positionDisclosure:desktopOverviewMode,
  });
  const messageMarkup=managedCardFeedback(device,policy,command,panelMode,now);
+ const refreshActionMarkup=panelRefreshActionMarkup(device,panelMode,refreshFeedback);
  const detailsButton=renderButton({label:'Details ›',accessibleLabel:`View details for ${blindLabel}`,action:`details:${e.id}`,variant:'details-link-button'});
  const footerMarkup=`${batteryDisplay(o?.battery,now)}${detailsButton}`;
   return renderBlindCard({
@@ -964,7 +970,7 @@ export function renderManagedDeviceCard(
   positionObservedAt:device.position_observed_at,
   now,
   movementStatus:commandAwareMovementStatus(o?.movement_status ?? 'unavailable',command), blindLines:lines,
-  controlsMarkup, messageMarkup, footerMarkup, panelMode, mobileMode,desktopOverview:desktopOverviewMode,
+  controlsMarkup, messageMarkup,refreshActionMarkup,footerMarkup, panelMode, mobileMode,desktopOverview:desktopOverviewMode,
   supportsPosition:device.capabilities?.set_position===true,
   positionDisabled:!policy.canMove,
   positionReasonId:policy.movementReason?blindControlReasonId(e.id):undefined,
@@ -972,8 +978,16 @@ export function renderManagedDeviceCard(
   showRoom:showRoom&&!panelMode,
  });
 }
+function panelRefreshActionMarkup(device:ManagedDevice,panelMode:boolean,feedback?:PanelRefreshFeedback):string {
+ if(!panelMode)return '';
+ const id=device.enrollment.id;
+ const room=device.enrollment.room?.trim();
+ const blindLabel=device.enrollment.label||'Blind';
+ const label=room?`${room} · ${blindLabelWithoutRoom(blindLabel,room)}`:blindLabel;
+ return renderPanelRefreshControl({deviceId:id,label,feedback});
+}
 function card(device: ManagedDevice, showRoom = false, mobileMode = false, desktopOverview = false): string {
- return renderManagedDeviceCard(device,state,document.documentElement.dataset.displayMode==='panel',Date.now(),showRoom,mobileMode,desktopOverview);
+ return renderManagedDeviceCard(device,state,document.documentElement.dataset.displayMode==='panel',Date.now(),showRoom,mobileMode,desktopOverview,panelRefreshFeedback.get(device.enrollment.id));
 }
 function activityEntriesForFilter(entries:ActivityEntry[],filter:ActivityFilter):ActivityEntry[] {
  if(filter==='all')return entries;
@@ -1146,14 +1160,37 @@ async function copyDiagnostic(id:string):Promise<void> {
 
 async function refreshBlind(encodedId:string):Promise<void> {
  const id=decodeURIComponent(encodedId);
+ const panelMode=document.documentElement.dataset.displayMode==='panel';
+ const label=state.managed.find(item=>item.enrollment.id===id)?.enrollment.label||'The blind';
+ if(!beginBlindStatusRefresh(id,label,panelMode))return;
  try {
   const device=await api<ManagedDevice>(`/api/control/v1/devices/${encodeURIComponent(id)}`);
   const index=state.managed.findIndex(item=>item.enrollment.id===id);
   if(index<0)return;
   state.managed[index]=device;
-  snackbarQueue.push(blindRefreshFeedback(device.enrollment.label||'The blind',device.availability));
- }catch(error){snackbarQueue.push({message:`Could not refresh this blind. ${errorMessage(error)}`,tone:'error'});}
- render();
+  finishBlindStatusRefresh(id,device,label,panelMode);
+ }catch(error){
+  failBlindStatusRefresh(id,label,error,panelMode);
+ }finally{refreshingBlindIds.delete(id);render();}
+}
+
+function beginBlindStatusRefresh(id:string,label:string,panelMode:boolean):boolean {
+ if(refreshingBlindIds.has(id))return false;
+ refreshingBlindIds.add(id);
+ if(panelMode){panelRefreshFeedback.set(id,{state:'loading',message:`Refreshing status for ${label}.`});render();}
+ return true;
+}
+
+function finishBlindStatusRefresh(id:string,device:ManagedDevice,label:string,panelMode:boolean):void {
+ const result=blindRefreshFeedback(device.enrollment.label||label,device.availability);
+ if(panelMode)panelRefreshFeedback.set(id,{state:device.availability==='ready'?'success':'unavailable',message:result.message});
+ else snackbarQueue.push(result);
+}
+
+function failBlindStatusRefresh(id:string,label:string,error:unknown,panelMode:boolean):void {
+ const detail=errorMessage(error);
+ if(panelMode)panelRefreshFeedback.set(id,{state:'error',message:`Could not refresh ${label}: ${detail}`});
+ else snackbarQueue.push({message:`Could not refresh this blind. ${detail}`,tone:'error'});
 }
 
 async function loadCommandHistory(id:string):Promise<void> {
@@ -1318,15 +1355,107 @@ function updatePrimaryNavigation():void {
  const navigation=document.querySelector<HTMLElement>('#primary-navigation-slot');
  if(!navigation)return;
  const displayMode=document.documentElement.dataset.displayMode;
- const navigationMarkup=displayMode==='panel'?renderPanelNavigation(page(),{demoMode:state.demoMode,themePreference}):displayMode==='mobile'?renderMobileTabs(page()):renderDesktopTabs(page());
- const key=`${displayMode}:${page()}:${displayMode==='panel'?`${state.demoMode}:${themePreference}`:''}`;
- if(navigation.dataset.navigationKey!==key){
-  const menuWasOpen=navigation.querySelector<HTMLDetailsElement>('.panel-navigation')?.open||false;
-  navigation.innerHTML=navigationMarkup;
-  const menu=navigation.querySelector<HTMLDetailsElement>('.panel-navigation');
-  if(menu)menu.open=menuWasOpen;
-  navigation.dataset.navigationKey=key;
+ const movingBlinds=displayMode==='panel'?panelMovingBlinds():[];
+ const navigationMarkup=displayMode==='panel'?renderPanelNavigation(page(),{demoMode:state.demoMode,movingBlinds}):displayMode==='mobile'?renderMobileTabs(page()):renderDesktopTabs(page());
+ const key=`${displayMode}:${page()}:${displayMode==='panel'?`${state.demoMode}:${movingBlinds.map(blind=>`${blind.id}:${blind.label}`).join('|')}`:''}`;
+ if(navigation.dataset.navigationKey===key)return;
+ replacePrimaryNavigation(navigation,navigationMarkup,key);
+}
+
+function replacePrimaryNavigation(navigation:HTMLElement,markup:string,key:string):void {
+ const focus=navigationFocusState(navigation);
+ navigation.innerHTML=markup;
+ const menu=navigation.querySelector<HTMLDetailsElement>('.panel-navigation');
+ if(menu)restorePanelNavigationFocus(menu,focus);
+ else setPanelBackgroundIsolation(false);
+ navigation.dataset.navigationKey=key;
+}
+
+function navigationFocusState(navigation:HTMLElement):{menuWasOpen:boolean;selector:string|null} {
+ const currentMenu=navigation.querySelector<HTMLDetailsElement>('.panel-navigation');
+ const menuWasOpen=!!currentMenu?.open&&page()===lastCommittedRoute;
+ const activeElement=document.activeElement instanceof HTMLElement&&navigation.contains(document.activeElement)?document.activeElement:null;
+ const focusSelector=activeElement?.dataset.action
+  ?`[data-action="${CSS.escape(activeElement.dataset.action)}"]`
+  :activeElement instanceof HTMLAnchorElement?`a[href="${CSS.escape(activeElement.getAttribute('href')||'')}"]`:null;
+ return {menuWasOpen,selector:focusSelector};
+}
+
+function restorePanelNavigationFocus(menu:HTMLDetailsElement,focus:{menuWasOpen:boolean;selector:string|null}):void {
+ menu.open=focus.menuWasOpen;
+ syncPanelNavigationState(menu);
+ if(focus.menuWasOpen)menu.querySelector<HTMLElement>(focus.selector||'summary')?.focus({preventScroll:true});
+}
+
+const knownPanelMovementStatuses:ReadonlySet<string>=new Set(['opening','closing','at_target','stopped','unavailable']);
+const activePanelMovementStatuses:ReadonlySet<string>=new Set(['opening','closing','stop_queued','stopping']);
+function isKnownPanelMovementStatus(status:unknown):status is NonNullable<ObservationIdentity['movement_status']> {
+ return typeof status==='string'&&knownPanelMovementStatuses.has(status);
+}
+function panelMovingBlinds():Array<{id:string;label:string}> {
+ return state.managed.map(panelMovingBlind).filter((device):device is {id:string;label:string}=>device!==null);
+}
+
+function panelMovingBlind(device:ManagedDevice):{id:string;label:string}|null {
+ const id=device.enrollment.id;
+ const observation=observationFor(device,state.observations);
+ const fallback=movementStatusFromPositions(device.position?.current_closed_percent,device.position?.target_closed_percent);
+ const observedMovement=observation?.movement_status??observedPanelMovementStatus(fallback);
+ const movement=commandAwareMovementStatus(observedMovement,state.commands[id]);
+ if(!activePanelMovementStatuses.has(movement))return null;
+ return {id,label:panelMovingBlindLabel(device)};
+}
+
+function observedPanelMovementStatus(fallback:ReturnType<typeof movementStatusFromPositions>):NonNullable<ObservationIdentity['movement_status']> {
+ return isKnownPanelMovementStatus(fallback)?fallback:'unavailable';
+}
+
+function panelMovingBlindLabel(device:ManagedDevice):string {
+ const room=device.enrollment.room?.trim();
+ const label=device.enrollment.label||'Blind';
+ return room?`${room} · ${blindLabelWithoutRoom(label,room)}`:label;
+}
+
+function syncPanelNavigationState(menu?:HTMLDetailsElement):void {
+ const navigation=menu||document.querySelector<HTMLDetailsElement>('.panel-navigation');
+ const open=!!navigation?.open&&document.documentElement.dataset.displayMode==='panel';
+ const summary=navigation?.querySelector<HTMLElement>('summary');
+ if(summary){summary.setAttribute('aria-expanded',String(open));summary.setAttribute('aria-label',open?'Close navigation menu':'Open navigation menu');}
+ setPanelBackgroundIsolation(open);
+}
+
+function setPanelBackgroundIsolation(open:boolean):void {
+ const background=document.querySelectorAll<HTMLElement>('.skip-link,#app,#snackbar-root,#batch-undo-dialog,.topbar-brand,.topbar-clock,.top-actions,.app-shell > footer');
+ for(const element of background){
+  if(open){element.inert=true;element.setAttribute('aria-hidden','true');element.dataset.panelIsolated='';}
+  else if(element.hasAttribute('data-panel-isolated')){element.inert=false;element.removeAttribute('aria-hidden');delete element.dataset.panelIsolated;}
  }
+}
+
+function setPanelNavigationOpen(menu:HTMLDetailsElement,open:boolean,restoreFocus=false):void {
+ menu.open=open;
+ syncPanelNavigationState(menu);
+ if(!open&&restoreFocus)menu.querySelector<HTMLElement>('summary')?.focus({preventScroll:true});
+}
+
+function trapPanelNavigationTab(event:KeyboardEvent,menu:HTMLDetailsElement):void {
+ const focusable=[...menu.querySelectorAll<HTMLElement>('summary,a[href],button:not(:disabled)')].filter(element=>element.getClientRects().length>0);
+ const first=focusable[0],last=focusable[focusable.length-1];
+ if(!first||!last)return;
+ if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus();}
+ else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus();}
+ else if(!menu.contains(document.activeElement)){event.preventDefault();first.focus();}
+}
+
+function handlePanelNavigationKeydown(event:KeyboardEvent):void {
+ const menu=document.querySelector<HTMLDetailsElement>('.panel-navigation[open]');
+ if(event.key!=='Tab'||!menu||document.documentElement.dataset.displayMode!=='panel')return;
+ trapPanelNavigationTab(event,menu);
+}
+
+function handlePanelNavigationToggle(event:Event):void {
+ const menu=event.target;
+ if(menu instanceof HTMLDetailsElement&&menu.matches('.panel-navigation'))syncPanelNavigationState(menu);
 }
 
 function updateTopbar(): void {
@@ -1843,6 +1972,7 @@ function render(forceReplace=false): void {
   commit(settingsPageModule.loaded.renderSettingsPage({
    themePreference,
    displayPreference,
+   panelMode:document.documentElement.dataset.displayMode==='panel',
    pwaStatus:pwaStatus(),
    demoMode:state.demoMode,
    diagnostics:state.diagnostics,
@@ -1915,6 +2045,7 @@ function render(forceReplace=false): void {
     : settingsPageModule.load().then(({renderSettingsPage})=>renderSettingsPage({
      themePreference,
      displayPreference,
+     panelMode:document.documentElement.dataset.displayMode==='panel',
      pwaStatus:pwaStatus(),
      demoMode:state.demoMode,
      diagnostics:state.diagnostics,
@@ -3958,15 +4089,13 @@ if(app){
    flushPendingQuietRender();
   },0);
  });
+ document.addEventListener('keydown',handlePanelNavigationKeydown);
  document.addEventListener('keydown',(event:KeyboardEvent)=>{
-  if(event.key==='Escape'){
-   const navigation=closestHtmlElement(event.target,'.panel-navigation');
-   if(navigation instanceof HTMLDetailsElement&&navigation.open){
-    navigation.open=false;
-    navigation.querySelector<HTMLElement>('summary')?.focus();
-    event.preventDefault();
-    return;
-   }
+  const openPanel=document.querySelector<HTMLDetailsElement>('.panel-navigation[open]');
+  if(event.key==='Escape'&&openPanel){
+   setPanelNavigationOpen(openPanel,false,true);
+   event.preventDefault();
+   return;
   }
   const graphic=closestHtmlElement(event.target,'[data-position-graphic]');
   const range=closestHtmlElement(event.target,'[data-position-input]');
@@ -3985,9 +4114,10 @@ if(app){
  });
  document.addEventListener('click',(event:MouseEvent)=>{
   const navigation=document.querySelector<HTMLDetailsElement>('.panel-navigation[open]');
-  if(navigation&&(!(event.target instanceof Node)||!navigation.contains(event.target)||closestHtmlElement(event.target,'a'))){
-   navigation.open=false;
-  }
+  if(!navigation)return;
+  if(event.target instanceof Element&&event.target.closest('[data-panel-menu-backdrop]')){setPanelNavigationOpen(navigation,false,true);return;}
+  if(!(event.target instanceof Node)||!navigation.contains(event.target)){setPanelNavigationOpen(navigation,false);return;}
+  if(closestHtmlElement(event.target,'a'))setPanelNavigationOpen(navigation,false);
  });
  document.addEventListener('keyup',(event:KeyboardEvent)=>{
   if(!['ArrowUp','ArrowRight','ArrowDown','ArrowLeft','Home','End'].includes(event.key))return;
@@ -4129,6 +4259,7 @@ if(app){
  actionRoot.addEventListener('change',(event:Event)=>{
   for(const handle of changeHandlers)if(handle(event.target))return;
  });
+ actionRoot.addEventListener('toggle',handlePanelNavigationToggle,true);
  actionRoot.addEventListener('toggle',(event:Event)=>{
   const popover=event.target;
   if(popover instanceof HTMLDetailsElement&&popover.open&&popover.dataset.commandHistory){

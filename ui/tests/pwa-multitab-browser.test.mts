@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {existsSync} from 'node:fs';
 import {createServer, type IncomingMessage, type ServerResponse} from 'node:http';
 import {readFile, readdir} from 'node:fs/promises';
 import {basename, extname} from 'node:path';
@@ -12,6 +13,7 @@ const devices=[{
  availability:'ready',last_seen_at:now,position:{current_closed_percent:25},position_freshness:'fresh',position_observed_at:now,
  capabilities:{set_position:true},
 }];
+const webkitAvailable=existsSync(webkit.executablePath());
 
 function json(response:ServerResponse,data:unknown,status=200):void {
  response.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});
@@ -160,7 +162,7 @@ test('two-tab PWA update keeps Chromium drafts and shell assets coherent',async(
  await runUpdateCase(chromium,'Chromium',process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH);
 });
 
-test('two-tab PWA update keeps WebKit drafts and shell assets coherent',async()=>{
+test('two-tab PWA update keeps WebKit drafts and shell assets coherent',{skip:webkitAvailable?false:'WebKit browser binary is unavailable in this environment.'},async()=>{
  await runUpdateCase(webkit,'WebKit');
 });
 
