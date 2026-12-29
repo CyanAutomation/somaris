@@ -114,9 +114,22 @@ test('panel menu isolates background commands and exposes a one-tap Stop while a
   assert.ok(stopBounds&&stopBounds.width>=48&&stopBounds.height>=48);
   assert.equal(await page.locator('#app').getAttribute('aria-hidden'),'true');
   assert.equal(await page.locator('#app').evaluate(element=>(element as HTMLElement).inert),true);
-  const openBox=await page.locator('[data-action="command:open:ambient"]').boundingBox();
-  assert.ok(openBox);
-  await page.mouse.click(openBox!.x+openBox!.width/2,openBox!.y+openBox!.height/2);
+  // The ambient Open control is fully covered by the visible Stop button here.
+  // Use the moving blind's Open control instead, whose center is under the
+  // non-actionable Stop group surface, so this click cannot activate Stop.
+  const backgroundOpen=await page.locator('#app [data-action="command:open:left"]').boundingBox();
+  assert.ok(backgroundOpen);
+  const clickPoint={x:backgroundOpen!.x+backgroundOpen!.width/2,y:backgroundOpen!.y+backgroundOpen!.height/2};
+  const hit=await page.evaluate(({x,y})=>{
+   const target=document.elementFromPoint(x,y);
+   return {
+    menuAction:target?.closest('.panel-menu [data-action]')?.getAttribute('data-action')??null,
+    backgroundAction:target?.closest('#app [data-action^="command:"]')?.getAttribute('data-action')??null,
+   };
+  },clickPoint);
+  assert.equal(hit.menuAction,null,`background isolation click must not hit a menu action: ${JSON.stringify(hit)}`);
+  assert.ok(hit.backgroundAction===null||hit.backgroundAction==='command:open:left',JSON.stringify(hit));
+  await page.mouse.click(clickPoint.x,clickPoint.y);
   assert.equal(requests.filter(request=>request.method==='POST'&&request.path.endsWith('/commands')).length,0);
   const stopRequestPromise=page.waitForRequest(request=>request.method()==='POST'&&request.url().includes('/api/control/v1/devices/left/commands'));
   await stop.click();
