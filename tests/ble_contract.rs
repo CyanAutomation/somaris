@@ -1,5 +1,6 @@
 use somaris::ble::{
-    BatteryReading, BleDecodeError, SOMA_MANUFACTURER_ID, decode_ba71_voltage, parse_soma_payload,
+    BatteryReading, BleDecodeError, SOMA_MANUFACTURER_ID, decode_ba71_voltage, encode_soma_payload,
+    parse_soma_payload,
 };
 
 fn bytes(hex_value: &str) -> Vec<u8> {
@@ -18,6 +19,16 @@ fn parses_captured_soma_advertisements_into_closed_percent() {
     assert_eq!(opening.advertised_name, "Bedroom Right0");
     assert_eq!(opening.current_closed_percent, 99);
     assert_eq!(opening.target_closed_percent, 0);
+}
+
+#[test]
+fn encodes_synthetic_advertisements_with_the_same_soma_parser_contract() {
+    let payload = encode_soma_payload("Living Room1", 37, 82);
+    let parsed = parse_soma_payload(&payload).unwrap();
+
+    assert_eq!(parsed.advertised_name, "Living Room1");
+    assert_eq!(parsed.current_closed_percent, 37);
+    assert_eq!(parsed.target_closed_percent, 82);
 }
 
 #[test]

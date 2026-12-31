@@ -21,6 +21,24 @@ pub struct BatteryReading {
     pub percent_estimate: u8,
 }
 
+/// Encodes a synthetic SOMA V2 manufacturer payload using the same layout the
+/// API parser consumes. This is shared by the simulator and test adapter so
+/// tests exercise real advertisement decoding without producing radio traffic.
+pub fn encode_soma_payload(
+    advertised_name: &str,
+    current_closed_percent: u8,
+    target_closed_percent: u8,
+) -> Vec<u8> {
+    let mut payload = vec![
+        SOMA_PAYLOAD_VERSION,
+        0x64,
+        current_closed_percent,
+        target_closed_percent,
+    ];
+    payload.extend_from_slice(advertised_name.as_bytes());
+    payload
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum BleDecodeError {
     #[error("SOMA advertisement payload is too short")]

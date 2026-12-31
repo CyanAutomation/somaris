@@ -21,7 +21,7 @@ use crate::{
     ble::{
         BleAdapter, BleAttemptTimings, BleCommandControl, BleFailure, BleFailureCause,
         BleFailureStage, BleObservation, BleScanControl, BtleplugAdapter, MotorSpeedReadbackStatus,
-        SOMA_MANUFACTURER_ID, decode_ba71_voltage, parse_soma_payload,
+        SOMA_MANUFACTURER_ID, decode_ba71_voltage, encode_soma_payload, parse_soma_payload,
     },
     controller::ServiceAction,
     integration::{
@@ -37,7 +37,7 @@ use crate::{
     simulator::{
         BatteryState, MAX_SIMULATOR_TRAVEL_RATE_PERCENT_PER_SECOND,
         MIN_SIMULATOR_TRAVEL_RATE_PERCENT_PER_SECOND, SimulatorMotor, SimulatorProfile,
-        SimulatorScenario, SimulatorWriteOutcome, WirelessProfile,
+        SimulatorScenario, SimulatorWriteOutcome, WirelessProfile, simulator_rssi,
     },
     startup_config::{
         ApplicationMode, DemoScenarioTemplate, StartupConfigStatus,
@@ -5653,33 +5653,16 @@ async fn wait_for_simulator_phase(
     }
 }
 
-fn simulator_rssi(profile: WirelessProfile, now: DateTime<Utc>) -> i16 {
-    const HALLWAY_RSSI_SAMPLES: [i16; 26] = [
-        -82, -85, -87, -71, -83, -67, -67, -90, -85, -85, -86, -85, -88, -85, -87, -86, -83, -83,
-        -83, -82, -84, -84, -84, -85, -84, -82,
-    ];
-    match profile {
-        WirelessProfile::Standard => -60,
-        WirelessProfile::HallwayObserved
-        | WirelessProfile::HallwaySlowLink
-        | WirelessProfile::AgentlabRealistic => {
-            let index = now
-                .timestamp()
-                .rem_euclid(HALLWAY_RSSI_SAMPLES.len() as i64) as usize;
-            HALLWAY_RSSI_SAMPLES[index]
-        }
-    }
-}
-
 fn simulated_manufacturer_payload(
     advertised_name: &str,
     current_closed_percent: u8,
     target_closed_percent: u8,
 ) -> Vec<u8> {
-    // Byte 1 is retained as the opaque 0x64 value seen in the live advertisement.
-    let mut payload = vec![0x05, 0x64, current_closed_percent, target_closed_percent];
-    payload.extend_from_slice(advertised_name.as_bytes());
-    payload
+    encode_soma_payload(
+        advertised_name,
+        current_closed_percent,
+        target_closed_percent,
+    )
 }
 
 fn simulator_battery_telemetry(
@@ -15730,6 +15713,568 @@ mod security_hardening_tests {
         assert_eq!(
             fs::read(&sentinel).unwrap(),
             b"preserve this incomplete journal"
+        );
+    }
+}
+
+#[cfg(test)]
+mod stateful_ble_adapter_tests {
+    use super::*;
+    use crate::ble::test_adapter::{StatefulTestBleAdapter, TestWriteGatePoint, TestWriteOutcome};
+    use axum::{body::Body, http::Request};
+    use http_body_util::BodyExt;
+    use serde_json::json;
+    use tower::ServiceExt;
+
+    fn profile(
+        scenario: SimulatorScenario,
+        wireless_profile: WirelessProfile,
+        battery_state: BatteryState,
+        travel_rate_percent_per_second: u8,
+    ) -> SimulatorProfile {
+        SimulatorProfile {
+            scenario,
+            wireless_profile,
+            battery_state,
+            battery_percent_estimate: 42,
+            travel_rate_percent_per_second,
+        }
+    }
+
+    fn app_with_adapter(adapter: Arc<StatefulTestBleAdapter>) -> (AppState, Router) {
+        let state = AppState::new()
+            .with_ble_adapter(adapter)
+            .with_queue_config(QueueConfig {
+                adapter_scan_window_ms: 100,
+                ..QueueConfig::default()
+            })
+            .unwrap();
+        state.spawn_background_tasks();
+        let app = router(state.clone());
+        (state, app)
+    }
+
+    async fn call(
+        app: &Router,
+        method: axum::http::Method,
+        uri: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let mut request = Request::builder().method(method).uri(uri);
+        let request_body = match body {
+            Some(value) => {
+                request = request.header("content-type", "application/json");
+                Body::from(value.to_string())
+            }
+            None => Body::empty(),
+        };
+        let response = app
+            .clone()
+            .oneshot(request.body(request_body).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        (status, value)
+    }
+
+    async fn wait_until_discovered(state: &AppState, peripheral_id: &str) -> Device {
+        tokio::time::timeout(StdDuration::from_secs(3), async {
+            loop {
+                if let Some(device) = state.inner.lock().await.devices.get(peripheral_id).cloned() {
+                    return device;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("stateful adapter scan should reach the API discovery registry")
+    }
+
+    async fn enroll(app: &Router, device: &Device, label: &str) -> String {
+        let (status, body) = call(
+            app,
+            axum::http::Method::POST,
+            "/api/control/v1/devices",
+            Some(json!({
+                "observed_device_id": device.id,
+                "label": label
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        body["data"]["id"].as_str().unwrap().to_owned()
+    }
+
+    async fn submit_command(
+        app: &Router,
+        managed_id: &str,
+        key: &str,
+        action: &str,
+        position: Option<u8>,
+    ) -> Value {
+        let mut payload = json!({"action": action});
+        if let Some(position) = position {
+            payload["position_closed_percent"] = json!(position);
+        }
+        let request = Request::builder()
+            .method(axum::http::Method::POST)
+            .uri(format!("/api/control/v1/devices/{managed_id}/commands"))
+            .header("content-type", "application/json")
+            .header("idempotency-key", key);
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::from(payload.to_string())).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let accepted: Value = serde_json::from_slice(&bytes).unwrap();
+        let command_id = accepted["data"]["id"].as_str().unwrap().to_owned();
+        tokio::time::timeout(StdDuration::from_secs(3), async {
+            loop {
+                let (_, body) = call(
+                    app,
+                    axum::http::Method::GET,
+                    &format!("/api/control/v1/commands/{command_id}"),
+                    None,
+                )
+                .await;
+                let command = body["data"].clone();
+                if !matches!(command["status"].as_str(), Some("queued" | "connecting")) {
+                    return command;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("stateful BLE command should reach a terminal API result")
+    }
+
+    async fn fixture(
+        scenario: SimulatorScenario,
+        wireless: WirelessProfile,
+    ) -> (Arc<StatefulTestBleAdapter>, AppState, Router, String) {
+        let adapter = Arc::new(StatefulTestBleAdapter::new(
+            DateTime::from_timestamp(0, 0).unwrap(),
+        ));
+        adapter.add_peripheral(
+            "stateful-peripheral-1",
+            "Bedroom Right0",
+            profile(scenario, wireless, BatteryState::ObservedSample, 10),
+            100,
+            100,
+        );
+        let (state, app) = app_with_adapter(adapter.clone());
+        let device = wait_until_discovered(&state, "stateful-peripheral-1").await;
+        let managed_id = enroll(&app, &device, "Bedroom Right").await;
+        (adapter, state, app, managed_id)
+    }
+
+    async fn observe_once(adapter: &StatefulTestBleAdapter, state: &AppState) {
+        for observation in adapter.observations_now() {
+            state.store_ble_observation(observation).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn real_api_discovery_and_command_use_the_test_motor_and_wire_format() {
+        let (adapter, state, app, managed_id) =
+            fixture(SimulatorScenario::Normal, WirelessProfile::HallwayObserved).await;
+        let before = {
+            let inner = state.inner.lock().await;
+            inner.devices["stateful-peripheral-1"].rssi_dbm
+        };
+        let command =
+            submit_command(&app, &managed_id, "stateful-close", "set_position", Some(0)).await;
+
+        assert_eq!(command["status"], "write_acknowledged");
+        let records = adapter.write_records();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].action, ServiceAction::SetTargetClosedPercent(0));
+        assert_eq!(records[0].encoded_action, [0]);
+        assert!(records[0].write_started);
+        assert_eq!(
+            adapter
+                .motor_snapshot("stateful-peripheral-1")
+                .unwrap()
+                .target_closed_percent(),
+            0
+        );
+
+        adapter.advance_clock(StdDuration::from_secs(4));
+        observe_once(&adapter, &state).await;
+        let after = {
+            let inner = state.inner.lock().await;
+            let device = &inner.devices["stateful-peripheral-1"];
+            assert_eq!(device.position.as_ref().unwrap().current_closed_percent, 60);
+            assert_eq!(device.position.as_ref().unwrap().target_closed_percent, 0);
+            device.rssi_dbm
+        };
+        assert_ne!(
+            before, after,
+            "synthetic RSSI should follow the controlled clock"
+        );
+        assert!(!adapter.scan_gatt_overlap());
+        assert!(adapter.scan_count() > 0);
+    }
+
+    #[tokio::test]
+    async fn prewrite_retry_is_safe_and_uncertain_delivery_is_never_replayed() {
+        let (adapter, _, app, managed_id) = fixture(
+            SimulatorScenario::PreWriteFailure,
+            WirelessProfile::Standard,
+        )
+        .await;
+        let command = submit_command(&app, &managed_id, "safe-retry", "close", None).await;
+        assert_eq!(command["status"], "write_acknowledged");
+        assert_eq!(command["attempts"].as_array().unwrap().len(), 2);
+        let records = adapter.write_records();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].outcome, TestWriteOutcome::PreWriteFailure);
+        assert!(!records[0].write_started);
+        assert_eq!(records[1].outcome, TestWriteOutcome::Acknowledged);
+        assert!(records[1].write_started);
+        assert!(!adapter.scan_gatt_overlap());
+
+        for (scenario, delivered, suffix) in [
+            (SimulatorScenario::OutcomeUnknown, true, "delivered"),
+            (
+                SimulatorScenario::OutcomeUnknownNotDelivered,
+                false,
+                "not-delivered",
+            ),
+        ] {
+            let (uncertain_adapter, _, uncertain_app, uncertain_id) =
+                fixture(scenario, WirelessProfile::Standard).await;
+            let command = submit_command(
+                &uncertain_app,
+                &uncertain_id,
+                &format!("uncertain-{suffix}"),
+                "set_position",
+                Some(0),
+            )
+            .await;
+            assert_eq!(command["status"], "outcome_unknown");
+            assert_eq!(command["attempts"].as_array().unwrap().len(), 1);
+            assert_eq!(uncertain_adapter.write_records().len(), 1);
+            let motor = uncertain_adapter
+                .motor_snapshot("stateful-peripheral-1")
+                .unwrap();
+            assert_eq!(motor.target_closed_percent() == 0, delivered);
+        }
+
+        let (write_error_adapter, _, write_error_app, write_error_id) =
+            fixture(SimulatorScenario::GattWriteError, WirelessProfile::Standard).await;
+        let write_error = submit_command(
+            &write_error_app,
+            &write_error_id,
+            "gatt-write-error",
+            "set_position",
+            Some(0),
+        )
+        .await;
+        assert_eq!(write_error["status"], "write_failed");
+        assert_eq!(write_error["attempts"].as_array().unwrap().len(), 1);
+        assert_eq!(write_error_adapter.write_records().len(), 1);
+        assert_eq!(
+            write_error_adapter
+                .motor_snapshot("stateful-peripheral-1")
+                .unwrap()
+                .target_closed_percent(),
+            100
+        );
+    }
+
+    #[tokio::test]
+    async fn stop_preempts_before_write_and_waits_after_write_has_started() {
+        let (adapter, _, app, managed_id) =
+            fixture(SimulatorScenario::Normal, WirelessProfile::Standard).await;
+        let before_gate = adapter.pause_next_write(TestWriteGatePoint::BeforeBeginWrite);
+        let movement_app = app.clone();
+        let movement_id = managed_id.clone();
+        let movement = tokio::spawn(async move {
+            submit_command(
+                &movement_app,
+                &movement_id,
+                "prewrite-movement",
+                "close",
+                None,
+            )
+            .await
+        });
+        before_gate.wait_until_entered().await;
+        let stop = submit_command(&app, &managed_id, "prewrite-stop", "stop", None).await;
+        assert_eq!(stop["status"], "write_acknowledged");
+        let movement = movement.await.unwrap();
+        assert!(matches!(
+            movement["status"].as_str(),
+            Some("cancelled" | "connection_failed")
+        ));
+        assert_eq!(
+            adapter.write_records().len(),
+            1,
+            "only Stop reached a GATT write"
+        );
+        assert_eq!(adapter.write_records()[0].action, ServiceAction::Stop);
+
+        let after_gate = adapter.pause_next_write(TestWriteGatePoint::AfterBeginWrite);
+        let movement_app = app.clone();
+        let movement_id = managed_id.clone();
+        let movement = tokio::spawn(async move {
+            submit_command(
+                &movement_app,
+                &movement_id,
+                "postwrite-movement",
+                "close",
+                None,
+            )
+            .await
+        });
+        after_gate.wait_until_entered().await;
+        let stop_app = app.clone();
+        let stop_id = managed_id.clone();
+        let stop_request = tokio::spawn(async move {
+            submit_command(&stop_app, &stop_id, "postwrite-stop", "stop", None).await
+        });
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            !stop_request.is_finished(),
+            "Stop must queue behind an in-flight write"
+        );
+        after_gate.release();
+        assert_eq!(movement.await.unwrap()["status"], "write_acknowledged");
+        assert_eq!(stop_request.await.unwrap()["status"], "write_acknowledged");
+        assert_eq!(adapter.write_records().len(), 3);
+        assert!(!adapter.scan_gatt_overlap());
+        assert_eq!(adapter.gatt_active_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn reconnect_preserves_motor_and_battery_reads_use_ba71_decoder() {
+        let (adapter, state, app, managed_id) =
+            fixture(SimulatorScenario::Normal, WirelessProfile::Standard).await;
+        let movement =
+            submit_command(&app, &managed_id, "reconnect-move", "set_position", Some(0)).await;
+        assert_eq!(movement["status"], "write_acknowledged");
+        adapter.advance_clock(StdDuration::from_secs(3));
+        {
+            let mut inner = state.inner.lock().await;
+            inner
+                .devices
+                .get_mut("stateful-peripheral-1")
+                .unwrap()
+                .last_seen_at = Utc::now() - ChronoDuration::seconds(61);
+            prune_registry(&mut inner, Utc::now());
+        }
+        assert!(adapter.reconnect("stateful-peripheral-1", "stateful-peripheral-2"));
+        observe_once(&adapter, &state).await;
+        assert_eq!(
+            adapter
+                .motor_snapshot("stateful-peripheral-2")
+                .unwrap()
+                .current_closed_percent(),
+            70
+        );
+        let (logical_id, peripheral_id, expected_name) = {
+            let inner = state.inner.lock().await;
+            let enrollment = &inner.enrollments[&managed_id];
+            let device = &inner.devices["stateful-peripheral-2"];
+            (
+                enrollment.logical_id.clone(),
+                device.adapter_device_id.clone(),
+                enrollment.advertised_name.clone(),
+            )
+        };
+        state
+            .record_battery_attempt(
+                &logical_id,
+                &peripheral_id,
+                expected_name,
+                adapter.clone(),
+                &BleCommandControl::new(),
+            )
+            .await;
+        let inner = state.inner.lock().await;
+        let battery = &inner.devices["stateful-peripheral-2"].battery;
+        assert_eq!(battery.status, BatteryStatus::Observed);
+        assert_eq!(battery.percent_estimate, Some(42));
+        assert_eq!(battery.voltage_mv, Some(3_810));
+        drop(inner);
+        adapter.set_profile(
+            "stateful-peripheral-2",
+            profile(
+                SimulatorScenario::Normal,
+                WirelessProfile::Standard,
+                BatteryState::ObservedSample,
+                10,
+            ),
+        );
+        adapter.set_battery_percent_estimate("stateful-peripheral-2", 76);
+        state
+            .record_battery_attempt(
+                &logical_id,
+                &peripheral_id,
+                "Bedroom Right0".to_owned(),
+                adapter.clone(),
+                &BleCommandControl::new(),
+            )
+            .await;
+        let inner = state.inner.lock().await;
+        let battery = &inner.devices["stateful-peripheral-2"].battery;
+        assert_eq!(battery.percent_estimate, Some(76));
+        assert_eq!(battery.voltage_mv, Some(3_980));
+    }
+
+    #[tokio::test]
+    async fn paused_advertisements_do_not_stop_motor_and_stale_reconnect_rebinds_identity() {
+        let (adapter, state, app, managed_id) =
+            fixture(SimulatorScenario::Normal, WirelessProfile::HallwayObserved).await;
+        let initial_id = state.inner.lock().await.devices["stateful-peripheral-1"]
+            .id
+            .clone();
+        let command = submit_command(
+            &app,
+            &managed_id,
+            "pause-telemetry-movement",
+            "set_position",
+            Some(0),
+        )
+        .await;
+        assert_eq!(command["status"], "write_acknowledged");
+
+        {
+            let mut inner = state.inner.lock().await;
+            inner
+                .devices
+                .get_mut("stateful-peripheral-1")
+                .unwrap()
+                .last_seen_at = Utc::now() - ChronoDuration::seconds(61);
+            prune_registry(&mut inner, Utc::now());
+            assert_eq!(
+                inner.devices["stateful-peripheral-1"].freshness,
+                Freshness::Stale
+            );
+        }
+        adapter.set_profile(
+            "stateful-peripheral-1",
+            profile(
+                SimulatorScenario::TelemetryPaused,
+                WirelessProfile::HallwayObserved,
+                BatteryState::ObservedSample,
+                10,
+            ),
+        );
+        adapter.advance_clock(StdDuration::from_secs(4));
+        observe_once(&adapter, &state).await;
+        assert_eq!(
+            adapter
+                .motor_snapshot("stateful-peripheral-1")
+                .unwrap()
+                .current_closed_percent(),
+            60,
+            "motor travel follows the controlled clock while advertisements are absent"
+        );
+        assert_eq!(
+            state.inner.lock().await.devices["stateful-peripheral-1"].freshness,
+            Freshness::Stale
+        );
+
+        adapter.set_profile(
+            "stateful-peripheral-1",
+            profile(
+                SimulatorScenario::Normal,
+                WirelessProfile::HallwayObserved,
+                BatteryState::ObservedSample,
+                10,
+            ),
+        );
+        assert!(adapter.reconnect("stateful-peripheral-1", "stateful-peripheral-2"));
+        observe_once(&adapter, &state).await;
+        let inner = state.inner.lock().await;
+        assert!(!inner.devices.contains_key("stateful-peripheral-1"));
+        let rebound = &inner.devices["stateful-peripheral-2"];
+        assert_eq!(rebound.id, initial_id);
+        assert_eq!(rebound.freshness, Freshness::Fresh);
+        assert_eq!(
+            rebound.position.as_ref().unwrap().current_closed_percent,
+            60
+        );
+    }
+
+    #[tokio::test]
+    async fn disconnected_peripheral_fails_before_any_gatt_write() {
+        let (adapter, _, app, managed_id) =
+            fixture(SimulatorScenario::Normal, WirelessProfile::Standard).await;
+        adapter.set_online("stateful-peripheral-1", false);
+        let command = submit_command(&app, &managed_id, "disconnected", "close", None).await;
+
+        assert_eq!(command["status"], "connection_failed");
+        assert_eq!(command["attempts"].as_array().unwrap().len(), 2);
+        assert!(adapter.write_records().is_empty());
+    }
+
+    #[tokio::test]
+    async fn changed_advertised_identity_is_rejected_before_write() {
+        let (adapter, _, app, managed_id) =
+            fixture(SimulatorScenario::Normal, WirelessProfile::Standard).await;
+        adapter.set_advertised_name("stateful-peripheral-1", "Imposter blind");
+        let command = submit_command(&app, &managed_id, "changed-identity", "close", None).await;
+
+        assert_eq!(command["status"], "connection_failed");
+        assert_eq!(command["failure_stage"], "identity_verification");
+        assert_eq!(command["attempts"].as_array().unwrap().len(), 1);
+        assert!(adapter.write_records().is_empty());
+    }
+
+    #[tokio::test]
+    async fn acknowledged_stall_holds_and_resumes_the_same_motor() {
+        let (adapter, _, app, managed_id) = fixture(
+            SimulatorScenario::AcknowledgedButStalled,
+            WirelessProfile::Standard,
+        )
+        .await;
+        let command =
+            submit_command(&app, &managed_id, "stalled-target", "set_position", Some(0)).await;
+        assert_eq!(command["status"], "write_acknowledged");
+        adapter.advance_clock(StdDuration::from_secs(5));
+        let stalled = adapter.motor_snapshot("stateful-peripheral-1").unwrap();
+        assert!(stalled.is_stalled());
+        assert_eq!(stalled.current_closed_percent(), 100);
+        assert_eq!(stalled.target_closed_percent(), 0);
+
+        adapter.set_profile(
+            "stateful-peripheral-1",
+            profile(
+                SimulatorScenario::Normal,
+                WirelessProfile::Standard,
+                BatteryState::ObservedSample,
+                10,
+            ),
+        );
+        adapter.advance_clock(StdDuration::from_secs(2));
+        let resumed = adapter.motor_snapshot("stateful-peripheral-1").unwrap();
+        assert!(!resumed.is_stalled());
+        assert_eq!(resumed.current_closed_percent(), 80);
+    }
+
+    #[tokio::test]
+    async fn agentlab_test_timings_are_illustrative_values_from_documented_ranges() {
+        let (_, _, app, managed_id) = fixture(
+            SimulatorScenario::Normal,
+            WirelessProfile::AgentlabRealistic,
+        )
+        .await;
+        let command = submit_command(&app, &managed_id, "agentlab-timing", "close", None).await;
+
+        assert_eq!(command["status"], "write_acknowledged");
+        assert_eq!(command["attempts"][0]["phase_timings"]["connect_ms"], 1_440);
+        assert_eq!(
+            command["attempts"][0]["phase_timings"]["gatt_write_ms"],
+            109
         );
     }
 }

@@ -29,6 +29,27 @@ pub enum WirelessProfile {
     AgentlabRealistic,
 }
 
+/// Returns the deterministic synthetic RSSI used by simulator observations.
+/// The hallway sequence is illustrative simulator output, not a physical
+/// measurement guarantee.
+pub fn simulator_rssi(profile: WirelessProfile, now: DateTime<Utc>) -> i16 {
+    const HALLWAY_RSSI_SAMPLES: [i16; 26] = [
+        -82, -85, -87, -71, -83, -67, -67, -90, -85, -85, -86, -85, -88, -85, -87, -86, -83, -83,
+        -83, -82, -84, -84, -84, -85, -84, -82,
+    ];
+    match profile {
+        WirelessProfile::Standard => -60,
+        WirelessProfile::HallwayObserved
+        | WirelessProfile::HallwaySlowLink
+        | WirelessProfile::AgentlabRealistic => {
+            let index = now
+                .timestamp()
+                .rem_euclid(HALLWAY_RSSI_SAMPLES.len() as i64) as usize;
+            HALLWAY_RSSI_SAMPLES[index]
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BatteryState {
@@ -237,6 +258,47 @@ impl SimulatorMotor {
     }
 }
 
+/// Per-blind synthetic behavior. These values describe simulator output and do
+/// not represent measurements from a physical motor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SimulatorProfile {
+    pub scenario: SimulatorScenario,
+    pub wireless_profile: WirelessProfile,
+    pub battery_state: BatteryState,
+    pub battery_percent_estimate: u8,
+    pub travel_rate_percent_per_second: u8,
+}
+
+impl Default for SimulatorProfile {
+    fn default() -> Self {
+        Self {
+            scenario: SimulatorScenario::Normal,
+            wireless_profile: WirelessProfile::HallwayObserved,
+            battery_state: BatteryState::Unavailable,
+            battery_percent_estimate: 100,
+            travel_rate_percent_per_second: 1,
+        }
+    }
+}
+
+impl SimulatorProfile {
+    pub fn validate(&self) -> Result<(), String> {
+        if !(MIN_SIMULATOR_TRAVEL_RATE_PERCENT_PER_SECOND
+            ..=MAX_SIMULATOR_TRAVEL_RATE_PERCENT_PER_SECOND)
+            .contains(&self.travel_rate_percent_per_second)
+        {
+            return Err(format!(
+                "travel_rate_percent_per_second must be from {MIN_SIMULATOR_TRAVEL_RATE_PERCENT_PER_SECOND} to {MAX_SIMULATOR_TRAVEL_RATE_PERCENT_PER_SECOND}"
+            ));
+        }
+        if self.battery_percent_estimate > 100 {
+            return Err("battery_percent_estimate must be from 0 to 100".into());
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{SimulatorMotor, SimulatorWriteOutcome};
@@ -345,46 +407,5 @@ mod tests {
         };
 
         assert!(!motor.is_uninitialized());
-    }
-}
-
-/// Per-blind synthetic behavior. These values describe simulator output and do
-/// not represent measurements from a physical motor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct SimulatorProfile {
-    pub scenario: SimulatorScenario,
-    pub wireless_profile: WirelessProfile,
-    pub battery_state: BatteryState,
-    pub battery_percent_estimate: u8,
-    pub travel_rate_percent_per_second: u8,
-}
-
-impl Default for SimulatorProfile {
-    fn default() -> Self {
-        Self {
-            scenario: SimulatorScenario::Normal,
-            wireless_profile: WirelessProfile::HallwayObserved,
-            battery_state: BatteryState::Unavailable,
-            battery_percent_estimate: 100,
-            travel_rate_percent_per_second: 1,
-        }
-    }
-}
-
-impl SimulatorProfile {
-    pub fn validate(&self) -> Result<(), String> {
-        if !(MIN_SIMULATOR_TRAVEL_RATE_PERCENT_PER_SECOND
-            ..=MAX_SIMULATOR_TRAVEL_RATE_PERCENT_PER_SECOND)
-            .contains(&self.travel_rate_percent_per_second)
-        {
-            return Err(format!(
-                "travel_rate_percent_per_second must be from {MIN_SIMULATOR_TRAVEL_RATE_PERCENT_PER_SECOND} to {MAX_SIMULATOR_TRAVEL_RATE_PERCENT_PER_SECOND}"
-            ));
-        }
-        if self.battery_percent_estimate > 100 {
-            return Err("battery_percent_estimate must be from 0 to 100".into());
-        }
-        Ok(())
     }
 }
