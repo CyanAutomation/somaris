@@ -11,6 +11,7 @@ import {
   renderBlindCard,
   renderCalibrationControls,
   renderBlindStatus,
+  renderSimulatorPosition,
   renderPositionReadout,
   renderPanelNotice,
   renderMotorSpeedControl,
@@ -106,6 +107,22 @@ test('movement direction follows the unchanged current and target closed percent
   assert.equal(movementStatusFromPositions(80, 20), 'opening');
   assert.equal(movementStatusFromPositions(40, 40), 'at_target');
   assert.equal(movementStatusFromPositions(null, 40), 'unavailable');
+});
+
+test('simulator position keeps observed telemetry separate from synthetic motor state',()=>{
+ const markup=renderSimulatorPosition({
+  id:'sim<&',advertised_name:'Test simulator',current_closed_percent:40,target_closed_percent:60,
+  motor_current_closed_percent:38,motor_target_closed_percent:50,motor_stalled:true,
+ });
+ assert.match(markup,/Observed telemetry: 40% current, 60% target/);
+ assert.match(markup,/Synthetic motor: 38% current, 50% target \(stalled\)/);
+ assert.match(markup,/Simulator ID sim&lt;&amp;/);
+
+ const defaults=renderSimulatorPosition({
+  id:'sim-defaults',advertised_name:'Default simulator',motor_current_closed_percent:0,motor_target_closed_percent:0,
+ });
+ assert.match(defaults,/Observed telemetry: 100% current, 100% target/);
+ assert.match(defaults,/Synthetic motor: 0% current, 0% target/);
 });
 
 test('blind status renders the state and percentage-open progress', () => {

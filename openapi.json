@@ -3151,7 +3151,10 @@
           "write_response_delay_ms",
           "telemetry_paused",
           "current_closed_percent",
-          "target_closed_percent"
+          "target_closed_percent",
+          "motor_current_closed_percent",
+          "motor_target_closed_percent",
+          "motor_stalled"
         ],
         "properties": {
           "id": {
@@ -3172,10 +3175,12 @@
               "normal",
               "pre_write_failure",
               "outcome_unknown",
+              "outcome_unknown_not_delivered",
               "gatt_write_error",
+              "acknowledged_but_stalled",
               "telemetry_paused"
             ],
-            "description": "Scenario configured for this simulator only. pre_write_failure is consumed by the next command, reports connection_aborted_by_local, and completes without a GATT write."
+            "description": "Scenario configured for this simulator only. pre_write_failure injects one connection_aborted_by_local failure before a GATT write and the simulator safely retries it once. outcome_unknown deterministically delivers the write but reports an uncertain result; outcome_unknown_not_delivered leaves the motor target unchanged while also reporting an uncertain result. Neither uncertain result is retryable. acknowledged_but_stalled acknowledges target delivery while the synthetic motor remains stalled until normal is selected."
           },
           "wireless_profile": {
             "type": "string",
@@ -3206,7 +3211,7 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 10,
-            "description": "Synthetic per-blind motor travel rate in percent closed per simulator tick, where ticks run once per second. The default 1 gives an illustrative 100-second full travel."
+            "description": "Synthetic per-blind motor travel rate in percentage points closed per second, advanced from elapsed time. The default 1 gives an illustrative 100-second full travel. This is not a physical calibration."
           },
           "connection_delay_ms": {
             "type": "integer",
@@ -3232,6 +3237,22 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 100
+          },
+          "motor_current_closed_percent": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "Actual current position in the synthetic motor model. This can differ from advertisement telemetry while telemetry is paused."
+          },
+          "motor_target_closed_percent": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "Target held by the synthetic motor model. This is separate from the last advertised target."
+          },
+          "motor_stalled": {
+            "type": "boolean",
+            "description": "Whether the synthetic motor model is explicitly stalled. It is an illustrative simulator condition, not physical evidence."
           }
         }
       },
@@ -3259,10 +3280,12 @@
               "normal",
               "pre_write_failure",
               "outcome_unknown",
+              "outcome_unknown_not_delivered",
               "gatt_write_error",
+              "acknowledged_but_stalled",
               "telemetry_paused"
             ],
-            "description": "pre_write_failure injects one local connection abort on the next command before any GATT write."
+            "description": "pre_write_failure injects one local connection abort before any GATT write and safely retries once. outcome_unknown and outcome_unknown_not_delivered deterministically choose whether a possibly sent write reached the synthetic motor; both keep the command outcome unknown and non-retryable. acknowledged_but_stalled acknowledges the target while holding motor movement until normal is selected."
           },
           "wireless_profile": {
             "type": "string",

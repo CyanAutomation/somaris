@@ -6,6 +6,7 @@ import type {
   DisplayPreference,
   PortableConfigPreview,
   RoomPresentation,
+  Simulator,
   VisualTone,
   RoomIconName,
 } from './types.mjs';
@@ -346,6 +347,16 @@ export function renderBlindStatus({positionPercent, movementStatus, compact = fa
   const statusLabel=stale?`Last reported · ${label}`:label;
   const age=panelMode&&!stale?'':renderBlindFreshness(stale,positionObservedAt,now);
   return `<div class="blind-state${variants ? ` ${variants}` : ''}"><strong class="blind-state__label">${escapeHtml(statusLabel)}${moving&&percentOpen!==null?` ${percentOpen}%`:''}</strong>${percent}${age}${progress}</div>`;
+}
+
+export function renderSimulatorPosition(simulator:Simulator):string {
+ const current=simulator.current_closed_percent??100;
+ const target=simulator.target_closed_percent??100;
+ const motorCurrent=simulator.motor_current_closed_percent??current;
+ const motorTarget=simulator.motor_target_closed_percent??target;
+ const stalled=simulator.motor_stalled?' (stalled)':'';
+ const movementStatus=movementStatusFromPositions(simulator.current_closed_percent,simulator.target_closed_percent);
+ return `${renderBlindStatus({positionPercent:simulator.current_closed_percent,movementStatus,compact:true})}<span class="subtle">Observed telemetry: ${current}% current, ${target}% target</span><span class="subtle" data-simulator-motor>Synthetic motor: ${motorCurrent}% current, ${motorTarget}% target${stalled}</span><span class="subtle">Simulator ID ${escapeHtml(simulator.id)}</span>`;
 }
 
 export function renderPanelNotice({label, details, tone = 'warn'}: PanelNoticeOptions): string {

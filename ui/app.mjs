@@ -1,4 +1,4 @@
-import { escapeHtml, renderBlindActions, renderBlindCard, renderBlindStatus, movementStatusFromPositions, renderIcon, renderButton, renderIconButton, renderLinkButton, renderDismissButton, renderDemoBanner, renderRoomGroup, renderRoomSections, renderRoomCollection, renderRoomPicker, roomFromChoice, renderServiceSummary, renderIconLinkButton, renderDestructiveButton, renderConfirmationPanel, renderDeviceList, renderChoiceField, renderTopbarActions, renderAvailabilitySummary, renderRefreshStatus, DISPLAY_MODE_OPTIONS, renderHomeSupportingSections, syncLanComponentField, renderBatchControls, renderBatchFeedback, renderRoomBatchControls, renderPanelNotice, renderInfoGrid, renderBatteryReading, renderRelativeTime, relativeTimeLabel, renderActivitySection, renderBackButton, renderMotorSpeedControl, renderCalibrationControls, renderEmptyState, renderHomeContent, renderEnrollmentConfirmation, renderPageHeader, renderDisclosure, renderMobileTabs, renderDesktopTabs, renderPanelNavigation, renderPanelRefreshControl, blindLabelWithoutRoom, renderSnackbar, renderSnackbarRegion, renderUpdateStatus, } from './components.mjs';
+import { escapeHtml, renderBlindActions, renderBlindCard, renderBlindStatus, renderSimulatorPosition, movementStatusFromPositions, renderIcon, renderButton, renderIconButton, renderLinkButton, renderDismissButton, renderDemoBanner, renderRoomGroup, renderRoomSections, renderRoomCollection, renderRoomPicker, roomFromChoice, renderServiceSummary, renderIconLinkButton, renderDestructiveButton, renderConfirmationPanel, renderDeviceList, renderChoiceField, renderTopbarActions, renderAvailabilitySummary, renderRefreshStatus, DISPLAY_MODE_OPTIONS, renderHomeSupportingSections, syncLanComponentField, renderBatchControls, renderBatchFeedback, renderRoomBatchControls, renderPanelNotice, renderInfoGrid, renderBatteryReading, renderRelativeTime, relativeTimeLabel, renderActivitySection, renderBackButton, renderMotorSpeedControl, renderCalibrationControls, renderEmptyState, renderHomeContent, renderEnrollmentConfirmation, renderPageHeader, renderDisclosure, renderMobileTabs, renderDesktopTabs, renderPanelNavigation, renderPanelRefreshControl, blindLabelWithoutRoom, renderSnackbar, renderSnackbarRegion, renderUpdateStatus, } from './components.mjs';
 import { UI_PAGE_SIZE, windowPage, renderLoadMore } from './pagination.mjs';
 import { changeAdministratorPassphrase, passphraseConfirmationError, passphraseLengthError } from './admin-auth.mjs';
 import { createLazyModule } from './lazy-module.mjs';
@@ -1697,20 +1697,19 @@ function syncHistoryRetentionAvailability(form) {
 }
 function syncSimulatorPicker(select) {
     const simulator = state.simulators?.find(item => item.id === select.value);
-    if (!simulator)
+    const root = app;
+    if (!simulator || !root)
         return;
-    const form = app?.querySelector('form[data-simulator]');
+    const form = root.querySelector('form[data-simulator]');
     if (!form)
         return;
     syncSimulatorForm(form, simulator);
-    const reset = app?.querySelector('[data-action^="sim-reset:"]');
+    const reset = root.querySelector('[data-action^="sim-reset:"]');
     if (reset)
         reset.dataset.action = `sim-reset:${encodeURIComponent(simulator.id)}`;
-    const position = app?.querySelector('[data-simulator-position]');
-    if (position) {
-        const movement = movementStatusFromPositions(simulator.current_closed_percent, simulator.target_closed_percent);
-        position.innerHTML = `${renderBlindStatus({ positionPercent: simulator.current_closed_percent, movementStatus: movement, compact: true })}<span class="subtle">Simulator ID ${escapeHtml(simulator.id)}</span>`;
-    }
+    const position = root.querySelector('[data-simulator-position]');
+    if (position)
+        position.innerHTML = renderSimulatorPosition(simulator);
 }
 function syncSimulatorForm(form, simulator) {
     form.dataset.simulator = simulator.id;

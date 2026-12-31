@@ -662,6 +662,16 @@ async fn position_commands_validate_targets_and_preserve_idempotency() {
         .unwrap()
         .to_owned();
 
+    let (status, _, _) = request(
+        &app,
+        Method::PUT,
+        &format!("/api/dev/simulators/{simulator_id}/scenario"),
+        &[],
+        Some(json!({"scenario": "telemetry_paused"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
     let (status, _, accepted) = request(
         &app,
         Method::POST,
@@ -742,8 +752,13 @@ async fn position_commands_validate_targets_and_preserve_idempotency() {
     assert_eq!(device["capabilities"]["set_position"], true);
     assert_eq!(device["capabilities"]["set_motor_speed"], false);
     assert_eq!(device["capabilities"]["calibrate_endpoints"], true);
-    assert_eq!(device["position"]["target_closed_percent"], 50);
+    assert_eq!(device["position"]["target_closed_percent"], 100);
     assert_eq!(device["requested_position_closed_percent"], 50);
+    let (_, _, simulator) = request(&app, Method::GET, "/api/dev/simulators", &[], None).await;
+    assert_eq!(
+        simulator.unwrap()["data"][0]["motor_target_closed_percent"],
+        50
+    );
 }
 
 #[tokio::test]
@@ -835,6 +850,15 @@ async fn simulators_have_distinct_names_independent_settings_and_positions() {
     assert_eq!(managed[0]["position_freshness"], "fresh");
     assert_eq!(managed[0]["position_source"], "simulator");
     assert!(managed[0]["position_observed_at"].is_string());
+    let (status, _, _) = request(
+        &app,
+        Method::PUT,
+        "/api/dev/simulators/simulator-1/scenario",
+        &[],
+        Some(json!({"scenario": "telemetry_paused"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
     let first_id = managed[0]["enrollment"]["id"].as_str().unwrap();
     let (status, _, command) = request(
         &app,
@@ -860,7 +884,13 @@ async fn simulators_have_distinct_names_independent_settings_and_positions() {
         .unwrap();
     assert_eq!(first["requested_position_closed_percent"], 0);
     assert_eq!(first["requested_command_status"], "write_acknowledged");
-    assert_eq!(first["position"]["target_closed_percent"], 0);
+    assert_eq!(first["position"]["target_closed_percent"], 25);
+    let (_, _, simulator_status) =
+        request(&app, Method::GET, "/api/dev/simulators", &[], None).await;
+    assert_eq!(
+        simulator_status.unwrap()["data"][0]["motor_target_closed_percent"],
+        0
+    );
 
     let (status, _, stop) = request(
         &app,
@@ -1195,6 +1225,16 @@ async fn commands_are_idempotent_and_acknowledgement_does_not_claim_observed_mov
         .unwrap()
         .to_owned();
 
+    let (status, _, _) = request(
+        &app,
+        Method::PUT,
+        "/api/dev/simulator/scenario",
+        &[],
+        Some(json!({"scenario": "telemetry_paused"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
     let (status, _, command) = request(
         &app,
         Method::POST,
@@ -1235,8 +1275,13 @@ async fn commands_are_idempotent_and_acknowledgement_does_not_claim_observed_mov
 
     let (_, _, devices) = request(&app, Method::GET, "/api/v1/devices", &[], None).await;
     let position = &devices.unwrap()["data"][0]["position"];
-    assert_eq!(position["target_closed_percent"], 0);
+    assert_eq!(position["target_closed_percent"], 100);
     assert_eq!(position["current_closed_percent"], 100);
+    let (_, _, simulator) = request(&app, Method::GET, "/api/dev/simulators", &[], None).await;
+    assert_eq!(
+        simulator.unwrap()["data"][0]["motor_target_closed_percent"],
+        0
+    );
 }
 
 #[tokio::test]
@@ -1275,7 +1320,7 @@ async fn uncertain_simulator_outcomes_are_never_safe_to_retry() {
         Method::POST,
         &format!("/api/control/v1/devices/{managed_id}/commands"),
         &[("idempotency-key", "uncertain-1")],
-        Some(json!({"action": "close"})),
+        Some(json!({"action": "open"})),
     )
     .await;
     assert_eq!(status, StatusCode::ACCEPTED);
@@ -1284,8 +1329,215 @@ async fn uncertain_simulator_outcomes_are_never_safe_to_retry() {
     assert_eq!(command["status"], "outcome_unknown");
     assert_eq!(command["write_state"], "possibly_sent");
     assert_eq!(command["retryable"], false);
+    let (_, _, simulator) = request(&app, Method::GET, "/api/dev/simulators", &[], None).await;
+    assert_eq!(
+        simulator.unwrap()["data"][0]["motor_target_closed_percent"],
+        0
+    );
     let (_, _, activity) = request(&app, Method::GET, "/api/control/v1/audit-log", &[], None).await;
     assert_eq!(activity.unwrap()["data"][0]["status"], "outcome_unknown");
+}
+
+#[tokio::test]
+async fn simulator_retries_only_a_confirmed_prewrite_failure_and_keeps_observation_separate() {
+    let app = router(AppState::new());
+    let (_, _, devices) = request(&app, Method::GET, "/api/v1/devices", &[], None).await;
+    let observed_id = devices.unwrap()["data"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (_, _, enrollment) = request(
+        &app,
+        Method::POST,
+        "/api/control/v1/devices",
+        &[],
+        Some(json!({"observed_device_id": observed_id, "label": "Retry test blind"})),
+    )
+    .await;
+    let managed_id = enrollment.unwrap()["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let (status, _, _) = request(
+        &app,
+        Method::PUT,
+        "/api/dev/simulator/scenario",
+        &[],
+        Some(json!({"scenario": "telemetry_paused"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = request(
+        &app,
+        Method::PUT,
+        "/api/dev/simulator/scenario",
+        &[],
+        Some(json!({"scenario": "telemetry_paused"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = request(
+        &app,
+        Method::PUT,
+        "/api/dev/simulator/scenario",
+        &[],
+        Some(json!({"scenario": "pre_write_failure", "wireless_profile": "standard"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, accepted) = request(
+        &app,
+        Method::POST,
+        &format!("/api/control/v1/devices/{managed_id}/commands"),
+        &[("idempotency-key", "safe-prewrite-retry")],
+        Some(json!({"action": "open"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let command_id = accepted.unwrap()["data"]["id"].as_str().unwrap().to_owned();
+    let command = wait_for_command(&app, &command_id).await;
+    assert_eq!(command["status"], "write_acknowledged");
+    assert_eq!(command["retryable"], false);
+    assert_eq!(command["attempts"].as_array().unwrap().len(), 2);
+    assert_eq!(command["attempts"][0]["write_state"], "not_sent");
+    assert_eq!(command["attempts"][1]["write_state"], "acknowledged");
+
+    let (status, _, _) = request(
+        &app,
+        Method::PUT,
+        "/api/dev/simulator/scenario",
+        &[],
+        Some(json!({"scenario": "telemetry_paused"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, accepted) = request(
+        &app,
+        Method::POST,
+        &format!("/api/control/v1/devices/{managed_id}/commands"),
+        &[("idempotency-key", "paused-model-write")],
+        Some(json!({"action": "close"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let command_id = accepted.unwrap()["data"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        wait_for_command(&app, &command_id).await["status"],
+        "write_acknowledged"
+    );
+    let (_, _, simulator) = request(&app, Method::GET, "/api/dev/simulators", &[], None).await;
+    let simulator = simulator.unwrap()["data"][0].clone();
+    assert_eq!(simulator["motor_target_closed_percent"], 100);
+    assert_eq!(simulator["current_closed_percent"], 100);
+    assert_eq!(simulator["target_closed_percent"], 100);
+
+    let (status, _, _) = request(
+        &app,
+        Method::POST,
+        "/api/dev/simulator/reset",
+        &[],
+        Some(json!({"position_closed_percent": 0})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = request(
+        &app,
+        Method::PUT,
+        "/api/dev/simulator/scenario",
+        &[],
+        Some(json!({"scenario": "telemetry_paused"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _, _) = request(
+        &app,
+        Method::PUT,
+        "/api/dev/simulator/scenario",
+        &[],
+        Some(json!({"scenario": "acknowledged_but_stalled"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, accepted) = request(
+        &app,
+        Method::POST,
+        &format!("/api/control/v1/devices/{managed_id}/commands"),
+        &[("idempotency-key", "stalled-acknowledged-write")],
+        Some(json!({"action": "close"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let command_id = accepted.unwrap()["data"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        wait_for_command(&app, &command_id).await["status"],
+        "write_acknowledged"
+    );
+    let (_, _, simulator) = request(&app, Method::GET, "/api/dev/simulators", &[], None).await;
+    let simulator = simulator.unwrap()["data"][0].clone();
+    assert_eq!(simulator["motor_stalled"], true);
+    assert_eq!(simulator["motor_target_closed_percent"], 100);
+    assert_eq!(simulator["target_closed_percent"], 0);
+
+    let (status, _, _) = request(
+        &app,
+        Method::PUT,
+        "/api/dev/simulator/scenario",
+        &[],
+        Some(json!({"scenario": "normal"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, _, simulator) = request(&app, Method::GET, "/api/dev/simulators", &[], None).await;
+    assert_eq!(simulator.unwrap()["data"][0]["motor_stalled"], false);
+
+    let (status, _, _) = request(
+        &app,
+        Method::POST,
+        "/api/dev/simulator/reset",
+        &[],
+        Some(json!({"position_closed_percent": 0})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = request(
+        &app,
+        Method::PUT,
+        "/api/dev/simulator/scenario",
+        &[],
+        Some(json!({"scenario": "telemetry_paused"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = request(
+        &app,
+        Method::PUT,
+        "/api/dev/simulator/scenario",
+        &[],
+        Some(json!({"scenario": "outcome_unknown_not_delivered"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, accepted) = request(
+        &app,
+        Method::POST,
+        &format!("/api/control/v1/devices/{managed_id}/commands"),
+        &[("idempotency-key", "unknown-not-delivered")],
+        Some(json!({"action": "close"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let command_id = accepted.unwrap()["data"]["id"].as_str().unwrap().to_owned();
+    let command = wait_for_command(&app, &command_id).await;
+    assert_eq!(command["status"], "outcome_unknown");
+    assert_eq!(command["write_state"], "possibly_sent");
+    assert_eq!(command["retryable"], false);
+    assert_eq!(command["attempts"].as_array().unwrap().len(), 1);
+    let (_, _, simulator) = request(&app, Method::GET, "/api/dev/simulators", &[], None).await;
+    let simulator = simulator.unwrap()["data"][0].clone();
+    assert_eq!(simulator["motor_target_closed_percent"], 0);
+    assert_eq!(simulator["target_closed_percent"], 0);
 }
 
 #[tokio::test]
@@ -1959,6 +2211,31 @@ async fn documented_routes_are_registered_and_openapi_paths_are_complete() {
             .unwrap()
             .contains(&json!("agentlab_realistic"))
     );
+    let simulator_scenarios =
+        &contract["components"]["schemas"]["SimulatorStatus"]["properties"]["scenario"]["enum"];
+    assert!(
+        simulator_scenarios
+            .as_array()
+            .unwrap()
+            .contains(&json!("outcome_unknown_not_delivered"))
+    );
+    assert!(
+        simulator_scenarios
+            .as_array()
+            .unwrap()
+            .contains(&json!("acknowledged_but_stalled"))
+    );
+    for property in [
+        "motor_current_closed_percent",
+        "motor_target_closed_percent",
+        "motor_stalled",
+    ] {
+        assert!(
+            contract["components"]["schemas"]["SimulatorStatus"]["properties"]
+                .get(property)
+                .is_some()
+        );
+    }
     assert_eq!(
         contract["components"]["schemas"]["SimulatorStatus"]["properties"]["connection_delay_ms"]["maximum"],
         5_240

@@ -3,6 +3,7 @@ import {
   renderBlindActions,
   renderBlindCard,
   renderBlindStatus,
+  renderSimulatorPosition,
   movementStatusFromPositions,
   renderIcon,
   renderButton,
@@ -1669,17 +1670,15 @@ function syncHistoryRetentionAvailability(form:HTMLFormElement):void {
 }
 function syncSimulatorPicker(select:HTMLSelectElement):void {
  const simulator=state.simulators?.find(item=>item.id===select.value);
- if(!simulator)return;
- const form=app?.querySelector<HTMLFormElement>('form[data-simulator]');
+ const root=app;
+ if(!simulator||!root)return;
+ const form=root.querySelector<HTMLFormElement>('form[data-simulator]');
  if(!form)return;
  syncSimulatorForm(form,simulator);
- const reset=app?.querySelector<HTMLElement>('[data-action^="sim-reset:"]');
+ const reset=root.querySelector<HTMLElement>('[data-action^="sim-reset:"]');
  if(reset)reset.dataset.action=`sim-reset:${encodeURIComponent(simulator.id)}`;
- const position=app?.querySelector<HTMLElement>('[data-simulator-position]');
- if(position){
-  const movement=movementStatusFromPositions(simulator.current_closed_percent,simulator.target_closed_percent);
-  position.innerHTML=`${renderBlindStatus({positionPercent:simulator.current_closed_percent,movementStatus:movement,compact:true})}<span class="subtle">Simulator ID ${escapeHtml(simulator.id)}</span>`;
- }
+ const position=root.querySelector<HTMLElement>('[data-simulator-position]');
+ if(position)position.innerHTML=renderSimulatorPosition(simulator);
 }
 function syncSimulatorForm(form:HTMLFormElement,simulator:Simulator):void{
  form.dataset.simulator=simulator.id;
