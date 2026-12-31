@@ -197,8 +197,18 @@ struct StartupConfigDocument {
 }
 
 pub async fn load_configured_from_environment() -> io::Result<Option<StartupSelection>> {
-    let url = configured_startup_url(std::env::var("SOMARIS_STARTUP_CONFIG_URL"))?;
-    let file = std::env::var_os("SOMARIS_STARTUP_CONFIG_FILE");
+    load_configured_source(
+        std::env::var("SOMARIS_STARTUP_CONFIG_URL"),
+        std::env::var_os("SOMARIS_STARTUP_CONFIG_FILE"),
+    )
+    .await
+}
+
+async fn load_configured_source(
+    url_value: Result<String, std::env::VarError>,
+    file: Option<std::ffi::OsString>,
+) -> io::Result<Option<StartupSelection>> {
+    let url = configured_startup_url(url_value)?;
     match (url, file) {
         (Some(_), Some(_)) => Err(invalid_config(
             "SOMARIS_STARTUP_CONFIG_URL and SOMARIS_STARTUP_CONFIG_FILE cannot both be set",
@@ -424,11 +434,23 @@ mod tests {
             .expect("fixed test date is valid")
     }
 
-    #[test]
-    fn absent_startup_url_is_legacy_but_non_unicode_url_fails_closed() {
-        assert_eq!(
-            configured_startup_url(Err(std::env::VarError::NotPresent)).unwrap(),
-            None
+    #[tokio::test]
+    async fn absent_startup_source_is_legacy_but_non_unicode_url_fails_closed() {
+        assert!(
+            load_configured_source(Err(std::env::VarError::NotPresent), None)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            load_configured_source(
+                Err(std::env::VarError::NotUnicode(OsString::from(
+                    "non-unicode environment value"
+                ))),
+                None,
+            )
+            .await
+            .is_err()
         );
         assert_eq!(
             configured_startup_url(Ok(
@@ -437,12 +459,6 @@ mod tests {
             .unwrap()
             .as_deref(),
             Some("https://raw.githubusercontent.com/org/repo/main/startup.json")
-        );
-        assert!(
-            configured_startup_url(Err(std::env::VarError::NotUnicode(OsString::from(
-                "non-unicode environment value"
-            ),)))
-            .is_err()
         );
     }
 
