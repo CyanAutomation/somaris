@@ -44,6 +44,8 @@ type SimulatorSettings={
 };
 type RunningService={origin:string;dataDirectory:string;child:ChildProcess;stop:()=>Promise<void>};
 
+class AddressInUseError extends Error{}
+
 const label='Browser Integration Blind';
 const engines:Array<{name:string;engine:BrowserType}>=[
  {name:'Chromium',engine:chromium},
@@ -78,7 +80,8 @@ async function waitUntil<T>(description:string,read:()=>Promise<T>,ready:(value:
  throw new Error(`Timed out waiting for ${description}${last}`);
 }
 
-async function unusedPort():Promise<number>{
+// This is a port candidate, not a reservation; startService retries immediately if the OS reuses it.
+async function candidatePort():Promise<number>{
  const listener=createServer();
  await new Promise<void>((resolveListen,reject)=>{
   listener.once('error',reject);
@@ -105,10 +108,22 @@ async function stopChild(child:ChildProcess):Promise<void>{
  }
 }
 
-async function startService():Promise<RunningService>{
- const binary=process.env.SOMARIS_BROWSER_TEST_BINARY||resolve(process.cwd(),'target/debug/somaris');
- if(!existsSync(binary))throw new Error(`Build the real service first: cargo build --locked --bin somaris (missing ${binary}).`);
- const port=await unusedPort();
+async function waitForService(origin:string,child:ChildProcess,spawnError:()=>Error|undefined,startupOutput:()=>string):Promise<void>{
+ const deadline=Date.now()+20_000;
+ while(Date.now()<deadline){
+  const processError=spawnError();
+  if(processError)throw processError;
+  if(child.exitCode!==null||child.signalCode!==null)throw new Error(`Somaris exited before becoming ready: ${startupOutput().trim()||`exit ${child.exitCode??child.signalCode}`}`);
+  try{
+   const response=await fetch(`${origin}/api/v1/health`,{signal:AbortSignal.timeout(500)});
+   if(response.status===200)return;
+  }catch{}
+  await new Promise(resolveDelay=>setTimeout(resolveDelay,25));
+ }
+ throw new Error(`Timed out waiting for the loopback Somaris health endpoint at ${origin}.`);
+}
+
+async function startServiceAtPort(binary:string,port:number):Promise<RunningService>{
  const origin=`http://127.0.0.1:${port}`;
  const dataDirectory=await mkdtemp(join(tmpdir(),'somaris-browser-service-'));
  const childEnvironment:NodeJS.ProcessEnv={
@@ -121,22 +136,31 @@ async function startService():Promise<RunningService>{
   SOMARIS_HARDWARE_DISABLED:'true',
   SOMARIS_SIMULATOR:'true',
  };
- const child=spawn(binary,[],{cwd:process.cwd(),env:childEnvironment,stdio:'ignore'});
+ const child=spawn(binary,[],{cwd:process.cwd(),env:childEnvironment,stdio:['ignore','ignore','pipe']});
  let spawnError:Error|undefined;
+ let startupOutput='';
+ child.stderr?.setEncoding('utf8');
+ child.stderr?.on('data',chunk=>{startupOutput+=String(chunk);});
  child.once('error',error=>{spawnError=error;});
  try{
-  await waitUntil('the loopback Somaris health endpoint',async()=>{
-   if(spawnError)throw spawnError;
-   if(child.exitCode!==null)throw new Error(`Somaris exited with code ${child.exitCode}.`);
-   const response=await fetch(`${origin}/api/v1/health`,{signal:AbortSignal.timeout(500)});
-   return response.status;
-  },status=>status===200,20_000);
+  await waitForService(origin,child,()=>spawnError,()=>startupOutput);
   return {origin,dataDirectory,child,stop:async()=>{await stopChild(child);await rm(dataDirectory,{recursive:true,force:true});}};
  }catch(error){
   await stopChild(child);
   await rm(dataDirectory,{recursive:true,force:true});
+  if(/address already in use|AddrInUse|EADDRINUSE/i.test(startupOutput))throw new AddressInUseError(startupOutput);
   throw error;
  }
+}
+
+async function startService():Promise<RunningService>{
+ const binary=process.env.SOMARIS_BROWSER_TEST_BINARY||resolve(process.cwd(),'target/debug/somaris');
+ if(!existsSync(binary))throw new Error(`Build the real service first: cargo build --locked --bin somaris (missing ${binary}).`);
+ for(let attempt=0;attempt<5;attempt++){
+  try{return await startServiceAtPort(binary,await candidatePort());}
+  catch(error){if(!(error instanceof AddressInUseError))throw error;}
+ }
+ throw new Error('Could not start the isolated Somaris service after five port-allocation attempts.');
 }
 
 async function setSimulator(origin:string,settings:SimulatorSettings):Promise<Simulator>{
@@ -188,7 +212,8 @@ async function enrollThroughDashboard(page:Page,origin:string):Promise<string>{
  await page.waitForFunction(()=>location.hash==='#home');
  const devices=await waitUntil('the new simulator enrollment',()=>json<ManagedDevice[]>(origin,'/api/control/v1/devices'),values=>values.some(device=>device.enrollment.label===label));
  const enrolled=devices.find(device=>device.enrollment.label===label);
- assert.ok(enrolled?.enrollment.is_simulated,'the selected observation remains identified as a simulator');
+ assert.ok(enrolled,'enrolled device was not found after enrollment');
+ assert.ok(enrolled.enrollment.is_simulated,'the selected observation remains identified as a simulator');
  await page.locator(`[data-device-card="${enrolled.enrollment.id}"]`).waitFor({state:'visible'});
  return enrolled.enrollment.id;
 }
