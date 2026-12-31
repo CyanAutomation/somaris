@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
 import {mkdtemp,readdir,readFile,readlink,rm} from 'node:fs/promises';
 import {spawn,type ChildProcess} from 'node:child_process';
-import {createServer,type AddressInfo} from 'node:net';
+import {createServer,type AddressInfo,type Server} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {chromium,webkit,type Browser,type BrowserContext,type BrowserType,type Page} from 'playwright';
@@ -83,80 +83,190 @@ async function waitUntil<T>(description:string,read:()=>Promise<T>,ready:(value:
 // This is a port candidate, not a reservation; startService retries immediately if the OS reuses it.
 async function candidatePort():Promise<number>{
  const listener=createServer();
+ const port=await listenLoopbackServer(listener);
+ await closeServer(listener);
+ return port;
+}
+
+async function listenLoopbackServer(listener:Server):Promise<number>{
  await new Promise<void>((resolveListen,reject)=>{
   listener.once('error',reject);
   listener.listen(0,'127.0.0.1',resolveListen);
  });
  const address=listener.address();
  if(!address||typeof address==='string')throw new Error('Could not reserve an ephemeral loopback port.');
- const port=(address as AddressInfo).port;
- await new Promise<void>((resolveClose,reject)=>listener.close(error=>error?reject(error):resolveClose()));
- return port;
+ return (address as AddressInfo).port;
 }
 
-async function stopChild(child:ChildProcess):Promise<void>{
- if(child.pid===undefined||child.exitCode!==null||child.signalCode!==null)return;
- const exited=new Promise<void>(resolveExit=>{
-  const finish=()=>resolveExit();
-  child.once('exit',finish);
-  child.once('error',finish);
-  if(child.exitCode!==null||child.signalCode!==null)finish();
+async function closeServer(listener:Server):Promise<void>{
+ await new Promise<void>((resolveClose,reject)=>listener.close(error=>error?reject(error):resolveClose()));
+}
+
+type StopTimeouts={graceMs?:number;forceMs?:number};
+
+function isAlreadyStopped(child:ChildProcess):boolean{
+ return child.pid===undefined||child.exitCode!==null||child.signalCode!==null;
+}
+
+function waitForChildStop(child:ChildProcess,timeoutMs:number):Promise<boolean>{
+ if(isAlreadyStopped(child))return Promise.resolve(true);
+ return new Promise(resolveStop=>{
+  let timer:NodeJS.Timeout|undefined;
+  let settled=false;
+  const finish=(stopped:boolean)=>{
+   if(settled)return;
+   settled=true;
+   if(timer)clearTimeout(timer);
+   child.off('exit',onExit);
+   child.off('error',onError);
+   resolveStop(stopped);
+  };
+  const onExit=()=>finish(true);
+  const onError=()=>finish(isAlreadyStopped(child));
+  child.once('exit',onExit);
+  child.once('error',onError);
+  timer=setTimeout(()=>finish(isAlreadyStopped(child)),timeoutMs);
+  if(isAlreadyStopped(child))finish(true);
  });
- if(!child.kill('SIGTERM')){
-  if(child.exitCode!==null||child.signalCode!==null)return;
-  throw new Error('Could not signal the spawned Somaris process during cleanup.');
- }
- const timedOut=await Promise.race([
-  exited.then(()=>false),
-  new Promise<boolean>(resolveTimer=>setTimeout(()=>resolveTimer(true),3_000)),
- ]);
- if(timedOut&&child.exitCode===null&&child.signalCode===null){
-  if(!child.kill('SIGKILL')){
-   if(child.exitCode!==null||child.signalCode!==null)return;
-   throw new Error('Could not force-stop the spawned Somaris process during cleanup.');
+}
+
+async function signalAndWaitForStop(child:ChildProcess,signal:NodeJS.Signals,timeoutMs:number):Promise<boolean>{
+ if(isAlreadyStopped(child))return true;
+ if(!child.kill(signal))return isAlreadyStopped(child);
+ return waitForChildStop(child,timeoutMs);
+}
+
+async function stopChild(child:ChildProcess,timeouts:StopTimeouts={}):Promise<void>{
+ if(isAlreadyStopped(child))return;
+ if(await signalAndWaitForStop(child,'SIGTERM',timeouts.graceMs??3_000))return;
+ if(await signalAndWaitForStop(child,'SIGKILL',timeouts.forceMs??3_000))return;
+ throw new Error('Somaris did not exit after SIGKILL during cleanup.');
+}
+
+async function startSignalTestChild(onTerminate:'exit'|'ignore'):Promise<ChildProcess>{
+ const terminate=onTerminate==='exit'?'process.exit(0)':'void 0';
+ const source=`process.on('SIGTERM',()=>${terminate});process.send?.('ready');setInterval(()=>{},60_000);`;
+ const child=spawn(process.execPath,['-e',source],{stdio:['ignore','ignore','ignore','ipc']});
+ await new Promise<void>((resolveReady,reject)=>{
+  const onError=(error:Error)=>reject(error);
+  child.once('error',onError);
+  child.once('message',message=>{
+   child.off('error',onError);
+   if(message==='ready')resolveReady();
+   else reject(new Error('Signal test process did not report readiness.'));
+  });
+ });
+ return child;
+}
+
+describe('test service process cleanup',()=>{
+ test('an already exited child needs no signal',async()=>{
+  const child=spawn(process.execPath,['-e','process.exit(0)'],{stdio:'ignore'});
+  await new Promise<void>((resolveExit,reject)=>{
+   child.once('error',reject);
+   child.once('exit',()=>resolveExit());
+  });
+  let signalCount=0;
+  child.kill=()=>{signalCount++;return false;};
+  await stopChild(child);
+  assert.equal(child.exitCode,0);
+  assert.equal(child.signalCode,null);
+  assert.equal(signalCount,0);
+ });
+
+ test('a graceful termination handler exits cleanly',async()=>{
+  const child=await startSignalTestChild('exit');
+  await stopChild(child);
+  assert.equal(child.exitCode,0);
+  assert.equal(child.signalCode,null);
+ });
+
+ test('an unresponsive child is force-stopped',async()=>{
+  const child=await startSignalTestChild('ignore');
+  try{
+   await stopChild(child,{graceMs:0});
+   assert.equal(child.signalCode,'SIGKILL');
+  }finally{
+   if(child.exitCode===null&&child.signalCode===null)await stopChild(child);
   }
-  const forceStopTimedOut=await Promise.race([
-   exited.then(()=>false),
-   new Promise<boolean>(resolveTimer=>setTimeout(()=>resolveTimer(true),3_000)),
-  ]);
-  if(forceStopTimedOut&&child.exitCode===null&&child.signalCode===null)throw new Error('Somaris did not exit after SIGKILL during cleanup.');
- }
+ });
+
+ test('a spawn error without an exit event is already stopped',async()=>{
+  const child=spawn(`${process.execPath}.missing`,[],{stdio:'ignore'});
+  await new Promise<void>(resolveError=>child.once('error',()=>resolveError()));
+  await stopChild(child);
+  assert.equal(child.pid,undefined);
+ });
+
+ test('cleanup reports when even the force-stop signal times out',async()=>{
+  const child=await startSignalTestChild('ignore');
+  const sendSignal=child.kill.bind(child);
+  child.kill=(signal?:NodeJS.Signals)=>signal==='SIGKILL'?true:sendSignal(signal);
+  try{
+   await assert.rejects(stopChild(child,{graceMs:0,forceMs:0}),/did not exit after SIGKILL/);
+  }finally{
+   child.kill=sendSignal;
+   if(child.exitCode===null&&child.signalCode===null){
+    const exited=new Promise<void>(resolveExit=>child.once('exit',()=>resolveExit()));
+    sendSignal('SIGKILL');
+    await exited;
+   }
+  }
+ });
+});
+
+async function listeningSocketInodes(port:number):Promise<Set<string>>{
+ const endpoint=`0100007F:${port.toString(16).padStart(4,'0').toUpperCase()}`;
+ try{
+  const tcpTable=await readFile('/proc/net/tcp','utf8');
+  return new Set(tcpTable.split('\n').slice(1).flatMap(line=>{
+   const fields=line.trim().split(/\s+/);
+   return fields[1]===endpoint&&fields[3]==='0A'&&fields[9]?[fields[9]]:[];
+  }));
+ }catch{return new Set();}
+}
+
+async function processSocketInodes(pid:number):Promise<Set<string>>{
+ try{
+  const descriptors=await readdir(`/proc/${pid}/fd`);
+  const inodes=await Promise.all(descriptors.map(async descriptor=>{
+   try{
+    const target=await readlink(`/proc/${pid}/fd/${descriptor}`);
+    return /^socket:\[(\d+)\]$/.exec(target)?.[1];
+   }catch{return undefined;}
+  }));
+  return new Set(inodes.filter((inode):inode is string=>inode!==undefined));
+ }catch{return new Set();}
 }
 
 async function processOwnsLoopbackPort(child:ChildProcess,port:number):Promise<boolean>{
  if(process.platform!=='linux')throw new Error('The service browser integration harness currently requires Linux process socket ownership checks.');
  if(child.pid===undefined)return false;
- const endpoint=`0100007F:${port.toString(16).padStart(4,'0').toUpperCase()}`;
- let socketInodes:Set<string>;
- try{
-  const tcpTable=await readFile('/proc/net/tcp','utf8');
-  socketInodes=new Set(tcpTable.split('\n').slice(1).flatMap(line=>{
-   const fields=line.trim().split(/\s+/);
-   return fields[1]===endpoint&&fields[3]==='0A'&&fields[9]?[fields[9]]:[];
-  }));
- }catch{return false;}
- if(socketInodes.size===0)return false;
- let descriptors:string[];
- try{descriptors=await readdir(`/proc/${child.pid}/fd`);}catch{return false;}
- for(const descriptor of descriptors){
-  try{
-   const target=await readlink(`/proc/${child.pid}/fd/${descriptor}`);
-   const inode=/^socket:\[(\d+)\]$/.exec(target)?.[1];
-   if(inode&&socketInodes.has(inode))return true;
-  }catch{}
+ const [listening,owned]=await Promise.all([listeningSocketInodes(port),processSocketInodes(child.pid)]);
+ return [...listening].some(inode=>owned.has(inode));
+}
+
+async function serviceIsReady(origin:string,port:number,child:ChildProcess):Promise<boolean>{
+ let response:Response;
+ try{response=await fetch(`${origin}/api/v1/health`,{signal:AbortSignal.timeout(500)});}catch{return false;}
+ return response.status===200&&await processOwnsLoopbackPort(child,port);
+}
+
+async function waitForService(origin:string,port:number,child:ChildProcess,spawnError:()=>Error|undefined,startupOutput:()=>string):Promise<void>{
+ const deadline=Date.now()+20_000;
+ while(Date.now()<deadline){
+  const processError=spawnError();
+  if(processError)throw processError;
+  if(isAlreadyStopped(child))throw new Error(`Somaris exited before becoming ready: ${startupOutput().trim()||`exit ${child.exitCode??child.signalCode??'no process'}`}`);
+  if(await serviceIsReady(origin,port,child))return;
+  await new Promise(resolveDelay=>setTimeout(resolveDelay,25));
  }
- return false;
+ throw new Error(`Timed out waiting for the loopback Somaris health endpoint at ${origin}.`);
 }
 
 test('a health response from another process cannot establish service readiness',async()=>{
  const listener=createServer(socket=>socket.once('data',()=>socket.end('HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nhealthy')));
- await new Promise<void>((resolveListen,reject)=>{
-  listener.once('error',reject);
-  listener.listen(0,'127.0.0.1',resolveListen);
- });
- const address=listener.address();
- assert.ok(address&&typeof address!=='string');
- const port=(address as AddressInfo).port;
+ const port=await listenLoopbackServer(listener);
  const unrelatedChild=spawn(process.execPath,['-e','setInterval(()=>{},60_000)'],{stdio:'ignore'});
  try{
   await new Promise<void>((resolveSpawn,reject)=>{
@@ -169,28 +279,12 @@ test('a health response from another process cannot establish service readiness'
  }finally{
   const cleanup=await Promise.allSettled([
    stopChild(unrelatedChild),
-   new Promise<void>((resolveClose,reject)=>listener.close(error=>error?reject(error):resolveClose())),
+   closeServer(listener),
   ]);
   const failures=cleanup.filter((result):result is PromiseRejectedResult=>result.status==='rejected');
   if(failures.length)throw new AggregateError(failures.map(failure=>failure.reason),'False-readiness regression test cleanup failed.');
  }
 });
-
-async function waitForService(origin:string,port:number,child:ChildProcess,spawnError:()=>Error|undefined,startupOutput:()=>string):Promise<void>{
- const deadline=Date.now()+20_000;
- while(Date.now()<deadline){
-  const processError=spawnError();
-  if(processError)throw processError;
-  if(child.exitCode!==null||child.signalCode!==null)throw new Error(`Somaris exited before becoming ready: ${startupOutput().trim()||`exit ${child.exitCode??child.signalCode}`}`);
-  let response:Response|undefined;
-  try{
-   response=await fetch(`${origin}/api/v1/health`,{signal:AbortSignal.timeout(500)});
-  }catch{}
-  if(response?.status===200&&await processOwnsLoopbackPort(child,port))return;
-  await new Promise(resolveDelay=>setTimeout(resolveDelay,25));
- }
- throw new Error(`Timed out waiting for the loopback Somaris health endpoint at ${origin}.`);
-}
 
 async function startServiceAtPort(binary:string,port:number):Promise<RunningService>{
  const origin=`http://127.0.0.1:${port}`;
