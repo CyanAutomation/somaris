@@ -1834,6 +1834,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn demo_mode_does_not_start_the_persistent_config_sync_worker() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut state = AppState::from_data_path_with_environment(
+            directory.path().join("state.json"),
+            HashMap::new(),
+        )
+        .await
+        .unwrap();
+        let transport = Arc::new(FixtureTransport::new(fixture("warn")));
+        state.config_sync.set_transport(transport.clone());
+        state.demo_mode = true;
+
+        state.config_sync.start_worker(state.clone());
+
+        assert_eq!(transport.calls(), 0);
+    }
+
+    #[tokio::test]
     async fn server_preview_accepts_text_plain_portable_v2_example() {
         let directory = tempfile::tempdir().unwrap();
         let state = AppState::from_data_path_with_environment(
@@ -1999,10 +2017,17 @@ mod tests {
         let sync_state = state.config_sync.snapshot().await.unwrap();
         assert_eq!(sync_state.status, ConfigSyncStatus::Applied);
         assert!(sync_state.pending_intent.is_none());
+        let checked_at = sync_state.last_checked_at.expect("successful check time");
+        assert_eq!(
+            sync_state.next_check_at,
+            Some(checked_at + chrono::Duration::hours(24))
+        );
         assert_eq!(
             sync_state.baseline.as_ref().unwrap()["settings"]["log_level"],
             "warn"
         );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        assert_eq!(transport.calls(), 1, "a fresh check is not repeated early");
     }
 
     #[tokio::test]

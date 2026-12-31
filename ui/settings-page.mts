@@ -329,7 +329,6 @@ function startupRuntimeFields(runtime:NonNullable<Diagnostics['runtime']>):Array
   {label:'Demo template',value:templateLabels[config.template_status]},
   {label:'Legacy demo override',value:config.legacy_demo_override?'Active':'Inactive'},
  ];
- if(config.expires_at)fields.push({label:'Startup expires',value:config.expires_at});
  return fields;
 }
 

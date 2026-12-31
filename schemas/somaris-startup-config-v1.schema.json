@@ -4,14 +4,12 @@
   "title": "Somaris startup configuration v1",
   "type": "object",
   "additionalProperties": false,
-  "required": ["format", "version", "revision", "mode", "issued_at", "expires_at"],
+  "required": ["format", "version", "revision", "mode"],
   "properties": {
     "format": { "const": "somaris-startup-config" },
     "version": { "const": 1 },
     "revision": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9._-]+$" },
     "mode": { "enum": ["demo", "standard"] },
-    "issued_at": { "type": "string", "format": "date-time" },
-    "expires_at": { "type": "string", "format": "date-time" },
     "demo_template": {
       "anyOf": [
         { "$ref": "#/$defs/demoTemplate" },

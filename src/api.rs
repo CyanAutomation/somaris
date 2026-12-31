@@ -13486,7 +13486,6 @@ mod security_hardening_tests {
                 source: crate::startup_config::StartupSource::MountedFile,
                 revision: Some("hardware-off-test".into()),
                 sha256: Some("a".repeat(64)),
-                expires_at: None,
                 template_status: crate::startup_config::TemplateStatus::BuiltInDefault,
                 legacy_demo_override: false,
             },

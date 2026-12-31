@@ -284,7 +284,6 @@ export interface RuntimeInfo {
     source: 'legacy_environment'|'remote_url'|'mounted_file';
     revision: string|null;
     sha256: string|null;
-    expires_at: string|null;
     template_status: 'built_in_default'|'configured'|'invalid_fallback';
     legacy_demo_override: boolean;
   };

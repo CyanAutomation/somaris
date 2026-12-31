@@ -2308,13 +2308,12 @@
       },
       "StartupConfigStatus": {
         "type": "object",
-        "required": ["source", "revision", "sha256", "expires_at", "template_status", "legacy_demo_override"],
+        "required": ["source", "revision", "sha256", "template_status", "legacy_demo_override"],
         "description": "Startup source metadata only. The configured URL or mounted file path is never returned.",
         "properties": {
           "source": { "type": "string", "enum": ["legacy_environment", "remote_url", "mounted_file"] },
           "revision": { "type": ["string", "null"] },
           "sha256": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" },
-          "expires_at": { "type": ["string", "null"], "format": "date-time" },
           "template_status": { "type": "string", "enum": ["built_in_default", "configured", "invalid_fallback"] },
           "legacy_demo_override": { "type": "boolean", "description": "Whether local SOMARIS_DEMO_MODE=true forced demo mode over the startup document." }
         }

@@ -8,7 +8,6 @@ use std::{
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 
-use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -22,8 +21,6 @@ use crate::{
 pub const MAX_STARTUP_CONFIG_BYTES: usize = 64 * 1024;
 const MAX_TEMPLATE_ROOMS: usize = 16;
 const MAX_TEMPLATE_DEVICES: usize = 4;
-const MAX_CONFIG_AGE_DAYS: i64 = 30;
-const MAX_CONFIG_VALIDITY_DAYS: i64 = 30;
 const DEMO_DEVICE_IDS: [&str; MAX_TEMPLATE_DEVICES] =
     ["simulator-1", "simulator-2", "simulator-3", "simulator-4"];
 
@@ -55,7 +52,6 @@ pub struct StartupConfigStatus {
     pub source: StartupSource,
     pub revision: Option<String>,
     pub sha256: Option<String>,
-    pub expires_at: Option<DateTime<Utc>>,
     pub template_status: TemplateStatus,
     pub legacy_demo_override: bool,
 }
@@ -66,7 +62,6 @@ impl StartupConfigStatus {
             source: StartupSource::LegacyEnvironment,
             revision: None,
             sha256: None,
-            expires_at: None,
             template_status: TemplateStatus::BuiltInDefault,
             legacy_demo_override,
         }
@@ -190,8 +185,6 @@ struct StartupConfigDocument {
     version: u32,
     revision: String,
     mode: ApplicationMode,
-    issued_at: DateTime<Utc>,
-    expires_at: DateTime<Utc>,
     #[serde(default)]
     demo_template: Option<Value>,
 }
@@ -221,9 +214,9 @@ async fn load_configured_source(
                 .map_err(|_| {
                     invalid_config("could not configure bounded startup config transport")
                 })?;
-            load_remote(&source, &transport, Utc::now()).await.map(Some)
+            load_remote(&source, &transport).await.map(Some)
         }
-        (None, Some(path)) => load_file(Path::new(&path), Utc::now()).map(Some),
+        (None, Some(path)) => load_file(Path::new(&path)).map(Some),
         (None, None) => Ok(None),
     }
 }
@@ -241,7 +234,6 @@ fn configured_startup_url(value: Result<String, std::env::VarError>) -> io::Resu
 pub async fn load_remote<T: ConfigHttpTransport + ?Sized>(
     source: &RawConfigSource,
     transport: &T,
-    now: DateTime<Utc>,
 ) -> io::Result<StartupSelection> {
     if source.as_str().len() > 2_048
         || !source
@@ -275,7 +267,7 @@ pub async fn load_remote<T: ConfigHttpTransport + ?Sized>(
             "startup config response is not JSON content",
         ));
     }
-    parse_document(&response.body, StartupSource::RemoteUrl, now)
+    parse_document(&response.body, StartupSource::RemoteUrl)
 }
 
 fn supported_json_content_type(value: &str) -> bool {
@@ -311,7 +303,7 @@ fn supported_json_content_type(value: &str) -> bool {
         })
 }
 
-pub fn load_file(path: &Path, now: DateTime<Utc>) -> io::Result<StartupSelection> {
+pub fn load_file(path: &Path) -> io::Result<StartupSelection> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -327,14 +319,10 @@ pub fn load_file(path: &Path, now: DateTime<Utc>) -> io::Result<StartupSelection
     if bytes.len() > MAX_STARTUP_CONFIG_BYTES {
         return Err(invalid_config("startup config exceeds the 64 KiB limit"));
     }
-    parse_document(&bytes, StartupSource::MountedFile, now)
+    parse_document(&bytes, StartupSource::MountedFile)
 }
 
-fn parse_document(
-    bytes: &[u8],
-    source: StartupSource,
-    now: DateTime<Utc>,
-) -> io::Result<StartupSelection> {
+fn parse_document(bytes: &[u8], source: StartupSource) -> io::Result<StartupSelection> {
     if bytes.len() > MAX_STARTUP_CONFIG_BYTES {
         return Err(invalid_config("startup config exceeds the 64 KiB limit"));
     }
@@ -354,17 +342,6 @@ fn parse_document(
     {
         return Err(invalid_config("startup config revision is invalid"));
     }
-    if document.issued_at > now + Duration::minutes(5)
-        || document.issued_at < now - Duration::days(MAX_CONFIG_AGE_DAYS)
-        || document.expires_at <= now
-        || document.expires_at > now + Duration::days(MAX_CONFIG_VALIDITY_DAYS)
-        || document.expires_at <= document.issued_at
-    {
-        return Err(invalid_config(
-            "startup config is stale or outside its validity window",
-        ));
-    }
-
     let (demo_template, template_status) = match document.demo_template {
         Some(value) => {
             match serde_json::from_value::<DemoScenarioTemplate>(value).and_then(|template| {
@@ -396,7 +373,6 @@ fn parse_document(
             source,
             revision: Some(document.revision),
             sha256: Some(sha256),
-            expires_at: Some(document.expires_at),
             template_status,
             legacy_demo_override: false,
         },
@@ -423,16 +399,10 @@ fn invalid_config(message: &'static str) -> io::Error {
 mod tests {
     use super::*;
     use async_trait::async_trait;
-    use chrono::TimeZone;
     use std::ffi::OsString;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use crate::config_sync::RawHttpResponse;
-
-    fn now() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 12, 31, 9, 0, 0)
-            .single()
-            .expect("fixed test date is valid")
-    }
 
     #[tokio::test]
     async fn absent_startup_source_is_legacy_but_non_unicode_url_fails_closed() {
@@ -464,7 +434,7 @@ mod tests {
 
     fn document(mode: &str, template: &str) -> Vec<u8> {
         format!(
-            r#"{{"format":"somaris-startup-config","version":1,"revision":"rev-42","mode":"{mode}","issued_at":"2026-12-30T09:00:00Z","expires_at":"2027-01-14T09:00:00Z","demo_template":{template}}}"#
+            r#"{{"format":"somaris-startup-config","version":1,"revision":"rev-42","mode":"{mode}","demo_template":{template}}}"#
         )
         .into_bytes()
     }
@@ -487,6 +457,45 @@ mod tests {
         }))
     }
 
+    struct CountingStartupTransport {
+        calls: AtomicUsize,
+        body: Vec<u8>,
+    }
+
+    #[async_trait]
+    impl ConfigHttpTransport for CountingStartupTransport {
+        async fn get(&self, _url: &Url) -> Result<RawHttpResponse, ConfigSyncError> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            Ok(RawHttpResponse {
+                status: 200,
+                content_type: Some("application/json".into()),
+                retry_after: None,
+                body: self.body.clone(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn startup_source_is_fetched_again_on_each_load_even_with_an_old_revision() {
+        let source = RawConfigSource::parse(
+            "https://raw.githubusercontent.com/CyanAutomation/somaris/main/startup.json",
+        )
+        .unwrap();
+        let transport = CountingStartupTransport {
+            calls: AtomicUsize::new(0),
+            body: br#"{"format":"somaris-startup-config","version":1,"revision":"revision-from-years-ago","mode":"standard"}"#.to_vec(),
+        };
+        for _ in 0..2 {
+            let selection = load_remote(&source, &transport).await.unwrap();
+            assert_eq!(selection.mode, ApplicationMode::Standard);
+            assert_eq!(
+                selection.status.revision.as_deref(),
+                Some("revision-from-years-ago")
+            );
+        }
+        assert_eq!(transport.calls.load(Ordering::Relaxed), 2);
+    }
+
     #[tokio::test]
     async fn accepts_demo_and_standard_modes_from_a_valid_remote_document() {
         let source = RawConfigSource::parse(
@@ -498,7 +507,7 @@ mod tests {
             ("standard", ApplicationMode::Standard),
         ] {
             let transport = response(200, document(mode, "null"));
-            let selection = load_remote(&source, &transport, now()).await.unwrap();
+            let selection = load_remote(&source, &transport).await.unwrap();
             assert_eq!(selection.mode, expected);
             assert_eq!(selection.status.revision.as_deref(), Some("rev-42"));
             assert_eq!(selection.status.sha256.as_deref().unwrap().len(), 64);
@@ -542,12 +551,12 @@ mod tests {
         )
         .unwrap();
         assert!(
-            load_remote(&source, &response(302, Vec::new()), now())
+            load_remote(&source, &response(302, Vec::new()))
                 .await
                 .is_err()
         );
         assert!(
-            load_remote(&source, &response(503, Vec::new()), now())
+            load_remote(&source, &response(503, Vec::new()))
                 .await
                 .is_err()
         );
@@ -555,25 +564,16 @@ mod tests {
         if let StubTransport(Ok(response)) = &mut wrong_content_type {
             response.content_type = Some("text/html".into());
         }
+        assert!(load_remote(&source, &wrong_content_type).await.is_err());
         assert!(
-            load_remote(&source, &wrong_content_type, now())
+            load_remote(&source, &StubTransport(Err(ConfigSyncError::Network)),)
                 .await
                 .is_err()
         );
         assert!(
             load_remote(
                 &source,
-                &StubTransport(Err(ConfigSyncError::Network)),
-                now()
-            )
-            .await
-            .is_err()
-        );
-        assert!(
-            load_remote(
-                &source,
                 &response(200, vec![b' '; MAX_STARTUP_CONFIG_BYTES + 1]),
-                now()
             )
             .await
             .is_err()
@@ -581,7 +581,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_untrusted_urls_and_stale_or_truncated_documents() {
+    fn timeless_documents_accept_old_revisions_and_reject_unknown_metadata_or_modes() {
         assert!(RawConfigSource::parse("https://example.com/user/repo/main/startup.json").is_err());
         assert!(
             RawConfigSource::parse(
@@ -589,9 +589,21 @@ mod tests {
             )
             .is_err()
         );
-        let stale = br#"{"format":"somaris-startup-config","version":1,"revision":"old","mode":"standard","issued_at":"2026-10-01T00:00:00Z","expires_at":"2026-10-02T00:00:00Z"}"#;
-        assert!(parse_document(stale, StartupSource::MountedFile, now()).is_err());
-        assert!(parse_document(b"{\"format\":", StartupSource::MountedFile, now()).is_err());
+        let old_revision = br#"{"format":"somaris-startup-config","version":1,"revision":"revision-from-years-ago","mode":"standard"}"#;
+        let selection = parse_document(old_revision, StartupSource::MountedFile).unwrap();
+        assert_eq!(selection.mode, ApplicationMode::Standard);
+        assert_eq!(
+            selection.status.revision.as_deref(),
+            Some("revision-from-years-ago")
+        );
+
+        let removed_expiry_fields = br#"{"format":"somaris-startup-config","version":1,"revision":"rev-42","mode":"standard","issued_at":"2026-10-01T00:00:00Z","expires_at":"2026-10-02T00:00:00Z"}"#;
+        assert!(parse_document(removed_expiry_fields, StartupSource::MountedFile).is_err());
+        let unknown_field = br#"{"format":"somaris-startup-config","version":1,"revision":"rev-42","mode":"standard","hardware_enabled":true}"#;
+        assert!(parse_document(unknown_field, StartupSource::MountedFile).is_err());
+        let unknown_mode = br#"{"format":"somaris-startup-config","version":1,"revision":"rev-42","mode":"hardware_enabled"}"#;
+        assert!(parse_document(unknown_mode, StartupSource::MountedFile).is_err());
+        assert!(parse_document(b"{\"format\":", StartupSource::MountedFile).is_err());
     }
 
     #[test]
@@ -600,7 +612,7 @@ mod tests {
             "standard",
             r#"{"scenario_id":"bad","rooms":[],"devices":[]}"#,
         );
-        let selection = parse_document(&bytes, StartupSource::MountedFile, now()).unwrap();
+        let selection = parse_document(&bytes, StartupSource::MountedFile).unwrap();
         assert_eq!(selection.mode, ApplicationMode::Standard);
         assert_eq!(
             selection.status.template_status,
@@ -630,7 +642,7 @@ mod tests {
         let path = directory.path().join("startup.json");
         let bytes = document("demo", "null");
         std::fs::write(&path, &bytes).unwrap();
-        let selection = load_file(&path, now()).unwrap();
+        let selection = load_file(&path).unwrap();
         assert_eq!(selection.mode, ApplicationMode::Demo);
         assert_eq!(selection.status.source, StartupSource::MountedFile);
         assert_eq!(selection.status.revision.as_deref(), Some("rev-42"));
@@ -650,7 +662,7 @@ mod tests {
         let link = directory.path().join("link.json");
         std::fs::write(&regular, document("standard", "null")).unwrap();
         std::os::unix::fs::symlink(&regular, &link).unwrap();
-        assert!(load_file(&link, now()).is_err());
+        assert!(load_file(&link).is_err());
 
         let fifo = directory.path().join("startup.fifo");
         let fifo_c = CString::new(fifo.as_os_str().as_bytes()).unwrap();
@@ -658,8 +670,7 @@ mod tests {
         let worker_fifo = fifo.clone();
         let (send, receive) = mpsc::channel();
         let worker = thread::spawn(move || {
-            send.send(load_file(&worker_fifo, now()).map(|_| ()))
-                .unwrap();
+            send.send(load_file(&worker_fifo).map(|_| ())).unwrap();
         });
         match receive.recv_timeout(Duration::from_millis(250)) {
             Ok(result) => assert!(result.is_err()),

@@ -30,7 +30,7 @@ const checks={checks:[
  {key:'storage',label:'Persistent data directory',status:'ok',message:'Writable.'},
  {key:'network',label:'Network access',status:'local_only',message:'Published on localhost only.'},
 ]};
-const diagnostics={demo_mode:false,simulator_ready:true,runtime:{mode:'standard',hardware_enabled:false,hardware_disabled_by_policy:true,startup_config:{source:'remote_url',revision:'cloud-test-7',sha256:'a'.repeat(64),expires_at:'2027-01-30T09:30:00Z',template_status:'configured',legacy_demo_override:false}},scanner:{adapter_available:false,status:'adapter_not_found',last_error_code:'adapter_missing',soma_advertisements_seen:0},history_enabled:false};
+const diagnostics={demo_mode:false,simulator_ready:true,runtime:{mode:'standard',hardware_enabled:false,hardware_disabled_by_policy:true,startup_config:{source:'remote_url',revision:'cloud-test-7',sha256:'a'.repeat(64),template_status:'configured',legacy_demo_override:false}},scanner:{adapter_available:false,status:'adapter_not_found',last_error_code:'adapter_missing',soma_advertisements_seen:0},history_enabled:false};
 const setupChecksRequests:number[]=[];
 
 function fail(message:string,status:number){return {error:{message},status};}
