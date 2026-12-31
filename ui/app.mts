@@ -3288,11 +3288,14 @@ function dispatchClickAction(action: string, argument: string, id: string, apply
 async function saveSimulatorSettings(form: HTMLFormElement): Promise<void> {
  const id=form.dataset.simulator;
  if(!id)return;
+ const travelRate=simulatorIntegerInput(form,'travel_rate_percent_per_second',1,10);
+ const batteryEstimate=simulatorIntegerInput(form,'battery_percent_estimate',0,100);
+ if(travelRate===null||batteryEstimate===null)return;
  const formValues=Object.fromEntries(new FormData(form).entries());
  const values={
   ...formValues,
-  travel_rate_percent_per_second:Number(formValues.travel_rate_percent_per_second),
-  battery_percent_estimate:Number(formValues.battery_percent_estimate),
+  travel_rate_percent_per_second:travelRate,
+  battery_percent_estimate:batteryEstimate,
  };
  try{
   await api(`/api/dev/simulators/${encodeURIComponent(id)}/scenario`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(values)});
@@ -3307,6 +3310,24 @@ async function saveSimulatorSettings(form: HTMLFormElement): Promise<void> {
   snackbarQueue.push({message:`Simulator settings could not be saved: ${errorMessage(error)}`,tone:'error'});
   render();
  }
+}
+
+function simulatorIntegerInput(form:HTMLFormElement,name:string,minimum:number,maximum:number):number|null{
+ const input=form.elements.namedItem(name);
+ if(!(input instanceof HTMLInputElement))return null;
+ const raw=input.value.trim();
+ const value=Number(raw);
+ let message='';
+ if(!raw)message='Enter a value.';
+ else if(!Number.isFinite(value)||!Number.isInteger(value))message='Enter a whole number.';
+ else if(value<minimum||value>maximum)message=`Enter a value from ${minimum} to ${maximum}.`;
+ input.setCustomValidity(message);
+ if(message){input.reportValidity();input.focus();return null;}
+ return value;
+}
+
+function clearSimulatorIntegerValidity(target:EventTarget|null):void{
+ if(target instanceof HTMLInputElement&&target.matches('[data-simulator-integer]'))target.setCustomValidity('');
 }
 
 function submitMotorSpeed(form: HTMLFormElement): void {
@@ -4214,6 +4235,7 @@ if(app){
   const serviceDraftInput=closestHtmlElement(event.target,'[data-service-draft]');
   const serviceForm=serviceDraftInput?.closest<HTMLFormElement>('[data-service-settings]');
   if(serviceForm){updateServiceSettingsDraftStatus(serviceForm);return;}
+  clearSimulatorIntegerValidity(event.target);
   const passphraseInput=closestHtmlElement(event.target,'[data-codepoint-min], [data-codepoint-max]');
   if(passphraseInput instanceof HTMLInputElement){
    syncPassphraseLengthValidity(passphraseInput);

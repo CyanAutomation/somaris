@@ -850,6 +850,20 @@ async fn simulator_profiles_accept_a_bounded_per_device_rate_and_synthetic_batte
     assert_eq!(battery["percent_estimate"], 42);
     assert_eq!(battery["voltage_mv"], serde_json::Value::Null);
     assert_eq!(battery["source"], "simulator");
+
+    let (status, _, simulators) =
+        request(&app, Method::GET, "/api/dev/simulators", &[], None).await;
+    assert_eq!(status, StatusCode::OK);
+    let simulators = simulators.unwrap();
+    let second = simulators["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|simulator| simulator["id"] == "simulator-2")
+        .unwrap();
+    assert_eq!(second["wireless_profile"], "hallway_observed");
+    assert_eq!(second["battery_percent_estimate"], 100);
+    assert_eq!(second["travel_rate_percent_per_second"], 1);
 }
 
 #[tokio::test]
@@ -861,8 +875,16 @@ async fn simulator_profile_numeric_fields_are_bounded() {
             "invalid_travel_rate",
         ),
         (
+            json!({"travel_rate_percent_per_second": 3.5}),
+            "invalid_travel_rate",
+        ),
+        (
             json!({"travel_rate_percent_per_second": 11}),
             "invalid_travel_rate",
+        ),
+        (
+            json!({"battery_percent_estimate": 42.5}),
+            "invalid_battery_estimate",
         ),
         (
             json!({"battery_percent_estimate": 101}),
@@ -880,6 +902,17 @@ async fn simulator_profile_numeric_fields_are_bounded() {
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(error.unwrap()["error"]["code"], error_code);
     }
+
+    let (status, _, response) = request(
+        &app,
+        Method::PUT,
+        "/api/dev/simulator/scenario",
+        &[],
+        Some(json!({"battery_percent_estimate": 0})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(response.unwrap()["data"]["battery_percent_estimate"], 0);
 }
 
 #[tokio::test]
