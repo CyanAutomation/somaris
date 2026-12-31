@@ -428,11 +428,15 @@ test('developer simulator picker switches all controls and reset identity to the
  try{
   const picker=page.locator('[data-simulator-picker]');
   assert.equal(await picker.count(),1);
+  const position=page.locator('[data-simulator-position]');
+  assert.match(await position.innerText(),/Observed telemetry: 100% current, 100% target/);
+  assert.match(await position.locator('[data-simulator-motor]').innerText(),/Synthetic motor: 100% current, 100% target/);
   await picker.selectOption('sim-2');
   const form=page.locator('form[data-simulator]');
   assert.equal(await form.getAttribute('data-simulator'),'sim-2');
   assert.equal(await form.locator('[name="scenario"]').inputValue(),'outcome_unknown');
-  assert.match(await page.locator('[data-simulator-motor]').innerText(),/Synthetic motor: 38% current, 10% target \(stalled\)/);
+  assert.match(await position.innerText(),/Observed telemetry: 40% current, 40% target/);
+  assert.match(await position.locator('[data-simulator-motor]').innerText(),/Synthetic motor: 38% current, 10% target \(stalled\)/);
   assert.equal(await form.locator('[name="scenario"] option[value="outcome_unknown_not_delivered"]').count(),1);
   assert.equal(await form.locator('[name="scenario"] option[value="acknowledged_but_stalled"]').count(),1);
   assert.equal(await form.locator('[name="wireless_profile"]').inputValue(),'agentlab_realistic');
@@ -442,6 +446,8 @@ test('developer simulator picker switches all controls and reset identity to the
 
   await picker.selectOption('sim-1');
   assert.equal(await form.getAttribute('data-simulator'),'sim-1');
+  assert.match(await position.innerText(),/Observed telemetry: 100% current, 100% target/);
+  assert.match(await position.locator('[data-simulator-motor]').innerText(),/Synthetic motor: 100% current, 100% target/);
   assert.equal(await form.locator('[name="travel_rate_percent_per_second"]').inputValue(),'2');
   assert.equal(await form.locator('[name="battery_percent_estimate"]').inputValue(),'0');
   await picker.selectOption('sim-2');
