@@ -1709,7 +1709,10 @@ function syncSimulatorPicker(select) {
     const position = app?.querySelector('[data-simulator-position]');
     if (position) {
         const movement = movementStatusFromPositions(simulator.current_closed_percent, simulator.target_closed_percent);
-        position.innerHTML = `${renderBlindStatus({ positionPercent: simulator.current_closed_percent, movementStatus: movement, compact: true })}<span class="subtle">Simulator ID ${escapeHtml(simulator.id)}</span>`;
+        const motorCurrent = simulator.motor_current_closed_percent ?? simulator.current_closed_percent ?? 100;
+        const motorTarget = simulator.motor_target_closed_percent ?? simulator.target_closed_percent ?? 100;
+        const stalled = simulator.motor_stalled ? ' (stalled)' : '';
+        position.innerHTML = `${renderBlindStatus({ positionPercent: simulator.current_closed_percent, movementStatus: movement, compact: true })}<span class="subtle">Observed telemetry: ${simulator.current_closed_percent ?? 100}% current, ${simulator.target_closed_percent ?? 100}% target</span><span class="subtle" data-simulator-motor>Synthetic motor: ${motorCurrent}% current, ${motorTarget}% target${stalled}</span><span class="subtle">Simulator ID ${escapeHtml(simulator.id)}</span>`;
     }
 }
 function syncSimulatorForm(form, simulator) {

@@ -107,7 +107,7 @@ async fn wait_for_batch(app: &Router, batch_id: &str) -> Value {
 }
 
 #[tokio::test]
-async fn simulator_prewrite_failure_is_retryable() {
+async fn simulator_retries_one_confirmed_prewrite_failure() {
     let app = router(AppState::new());
     let managed_id = enroll_device(&app, "Test window").await;
     let (status, _, _) = request(
@@ -131,16 +131,19 @@ async fn simulator_prewrite_failure_is_retryable() {
     assert_eq!(status, StatusCode::ACCEPTED);
     let id = command.unwrap()["data"]["id"].as_str().unwrap().to_owned();
     let command = wait_for_command(&app, &id).await;
-    assert_eq!(command["status"], "connection_failed");
-    assert_eq!(command["write_state"], "not_sent");
-    assert_eq!(command["retryable"], true);
-    assert_eq!(command["attempt"], 1);
+    assert_eq!(command["status"], "write_acknowledged");
+    assert_eq!(command["write_state"], "acknowledged");
+    assert_eq!(command["retryable"], false);
+    assert_eq!(command["attempt"], 2);
+    assert_eq!(command["attempts"].as_array().unwrap().len(), 2);
     assert_eq!(
         command["attempts"][0]["failure_cause"],
         "connection_aborted_by_local"
     );
     assert!(command["attempts"][0]["phase_timings"]["connect_ms"].is_number());
     assert!(command["attempts"][0]["phase_timings"]["gatt_write_ms"].is_null());
+    assert_eq!(command["attempts"][0]["write_state"], "not_sent");
+    assert_eq!(command["attempts"][1]["write_state"], "acknowledged");
 }
 
 #[tokio::test]
@@ -263,7 +266,10 @@ async fn toggle_uses_observed_closed_percent_and_returns_its_basis() {
     )
     .await;
     assert_eq!(status, StatusCode::ACCEPTED);
-    assert_eq!(toggle.unwrap()["data"]["action"], "close");
+    let toggle = toggle.unwrap()["data"].clone();
+    assert_eq!(toggle["action"], "open");
+    assert_eq!(toggle["toggle_basis"], "observed_target");
+    assert_eq!(toggle["toggle_position"]["target_closed_percent"], 100);
 }
 
 #[tokio::test]

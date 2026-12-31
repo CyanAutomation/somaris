@@ -187,6 +187,38 @@ async fn each_seeded_demo_blind_accepts_its_own_percentage_target() {
     let seeded = devices(&app, &cookie).await;
     let targets = [10, 30, 70, 90];
 
+    let (_, _, initial_simulators) = request(
+        &app,
+        Method::GET,
+        "/api/dev/simulators",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    let initial_simulators = initial_simulators.unwrap()["data"]
+        .as_array()
+        .unwrap()
+        .clone();
+    for device in seeded.as_array().unwrap() {
+        let simulator_id = initial_simulators
+            .iter()
+            .find(|simulator| {
+                simulator["advertised_name"] == device["enrollment"]["advertised_name"]
+            })
+            .unwrap()["id"]
+            .as_str()
+            .unwrap();
+        let (status, _, _) = request(
+            &app,
+            Method::PUT,
+            &format!("/api/dev/simulators/{simulator_id}/scenario"),
+            Some(&cookie),
+            Some(json!({"scenario":"telemetry_paused"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
     for (device, target) in seeded.as_array().unwrap().iter().zip(targets) {
         let id = device["enrollment"]["id"].as_str().unwrap();
         let (status, _, accepted) = request(
@@ -211,8 +243,56 @@ async fn each_seeded_demo_blind_accepts_its_own_percentage_target() {
     }
 
     let controlled = devices(&app, &cookie).await;
-    for (device, target) in controlled.as_array().unwrap().iter().zip(targets) {
-        assert_eq!(device["position"]["target_closed_percent"], target);
+    for (device, initial) in controlled
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(seeded.as_array().unwrap())
+    {
+        assert_eq!(
+            device["position"]["current_closed_percent"],
+            initial["position"]["current_closed_percent"]
+        );
+        assert_eq!(
+            device["position"]["target_closed_percent"],
+            initial["position"]["target_closed_percent"]
+        );
+    }
+    let (_, _, simulator_status) = request(
+        &app,
+        Method::GET,
+        "/api/dev/simulators",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    let simulator_status = simulator_status.unwrap()["data"]
+        .as_array()
+        .unwrap()
+        .clone();
+    for ((device, target), initial) in controlled
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(targets)
+        .zip(seeded.as_array().unwrap())
+    {
+        let simulator = simulator_status
+            .iter()
+            .find(|simulator| {
+                simulator["advertised_name"] == device["enrollment"]["advertised_name"]
+            })
+            .unwrap();
+        assert_eq!(
+            simulator["current_closed_percent"],
+            simulator["motor_current_closed_percent"]
+        );
+        assert_ne!(simulator["target_closed_percent"], target);
+        assert_eq!(simulator["motor_target_closed_percent"], target);
+        assert_eq!(
+            device["position"]["current_closed_percent"],
+            initial["position"]["current_closed_percent"]
+        );
     }
 }
 
@@ -223,14 +303,43 @@ async fn demo_visitors_are_isolated_and_reset_only_the_current_session() {
     let visitor_b = create_session(&app).await;
     let before_a = devices(&app, &visitor_a).await;
     let before_b = devices(&app, &visitor_b).await;
-    let main_id = before_a
+    let main_device = before_a
         .as_array()
         .unwrap()
         .iter()
         .find(|device| device["enrollment"]["label"] == "Living Room — Main Window")
-        .unwrap()["enrollment"]["id"]
+        .unwrap()
+        .clone();
+    let main_id = main_device["enrollment"]["id"].as_str().unwrap();
+    let (_, _, initial_simulators) = request(
+        &app,
+        Method::GET,
+        "/api/dev/simulators",
+        Some(&visitor_a),
+        None,
+    )
+    .await;
+    let simulator_id = initial_simulators.unwrap()["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|simulator| {
+            simulator["advertised_name"] == main_device["enrollment"]["advertised_name"]
+        })
+        .unwrap()["id"]
         .as_str()
-        .unwrap();
+        .unwrap()
+        .to_owned();
+
+    let (status, _, _) = request(
+        &app,
+        Method::PUT,
+        &format!("/api/dev/simulators/{simulator_id}/scenario"),
+        Some(&visitor_a),
+        Some(json!({"scenario":"telemetry_paused"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
 
     let (status, _, command) = request_with_idempotency_key(
         &app,
@@ -288,8 +397,38 @@ async fn demo_visitors_are_isolated_and_reset_only_the_current_session() {
             .iter()
             .find(|device| device["enrollment"]["id"] == main_id)
             .unwrap()["position"]["target_closed_percent"],
-        100
+        75
     );
+    let (_, _, simulators_a) = request(
+        &app,
+        Method::GET,
+        "/api/dev/simulators",
+        Some(&visitor_a),
+        None,
+    )
+    .await;
+    let (_, _, simulators_b) = request(
+        &app,
+        Method::GET,
+        "/api/dev/simulators",
+        Some(&visitor_b),
+        None,
+    )
+    .await;
+    let target_for = |body: &Value| {
+        body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|simulator| {
+                simulator["advertised_name"] == main_device["enrollment"]["advertised_name"]
+            })
+            .unwrap()["motor_target_closed_percent"]
+            .as_u64()
+            .unwrap()
+    };
+    assert_eq!(target_for(&simulators_a.unwrap()), 100);
+    assert_eq!(target_for(&simulators_b.unwrap()), 75);
 
     let (status, _, batch) = request(
         &app,

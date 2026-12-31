@@ -36,8 +36,8 @@ use crate::{
     settings::{self, SettingsDocument},
     simulator::{
         BatteryState, MAX_SIMULATOR_TRAVEL_RATE_PERCENT_PER_SECOND,
-        MIN_SIMULATOR_TRAVEL_RATE_PERCENT_PER_SECOND, SimulatorProfile, SimulatorScenario,
-        WirelessProfile,
+        MIN_SIMULATOR_TRAVEL_RATE_PERCENT_PER_SECOND, SimulatorMotor, SimulatorProfile,
+        SimulatorScenario, SimulatorWriteOutcome, WirelessProfile,
     },
     startup_config::{
         ApplicationMode, DemoScenarioTemplate, StartupConfigStatus,
@@ -515,6 +515,8 @@ struct SimulatorConfig {
     battery_state: BatteryState,
     battery_percent_estimate: u8,
     travel_rate_percent_per_second: u8,
+    #[serde(default)]
+    motor: SimulatorMotor,
     connection_delay_ms: u64,
     write_response_delay_ms: u64,
     telemetry_paused: bool,
@@ -1316,16 +1318,19 @@ impl AppState {
         }
         trim_audit_log(&mut persisted);
         if persisted.simulator_enabled {
-            let primary_config = persisted.simulator_config;
-            refresh_simulator_after_start(&mut persisted.simulator, &primary_config, now);
-            let second_config = persisted.simulator_two_config;
-            if let (Some(device), Some(config)) =
-                (persisted.simulator_two.as_mut(), second_config.as_ref())
-            {
+            refresh_simulator_after_start(
+                &mut persisted.simulator,
+                &mut persisted.simulator_config,
+                now,
+            );
+            if let (Some(device), Some(config)) = (
+                persisted.simulator_two.as_mut(),
+                persisted.simulator_two_config.as_mut(),
+            ) {
                 refresh_simulator_after_start(device, config, now);
             }
             for extra in persisted.extra_simulators.values_mut() {
-                refresh_simulator_after_start(&mut extra.device, &extra.config, now);
+                refresh_simulator_after_start(&mut extra.device, &mut extra.config, now);
             }
         }
         *guard = persisted;
@@ -1642,18 +1647,25 @@ impl AppState {
                     if !inner.simulator_enabled {
                         continue;
                     }
-                    let primary_config = inner.simulator_config;
+                    let primary_config_before = inner.simulator_config.motor;
                     let primary_before = inner.simulator.position.as_ref().map(|position| {
                         (
                             position.current_closed_percent,
                             position.target_closed_percent,
                         )
                     });
-                    if !primary_config.telemetry_paused {
-                        advance_simulator(&mut inner.simulator, &primary_config, now);
+                    {
+                        let Inner {
+                            simulator,
+                            simulator_config,
+                            ..
+                        } = &mut *inner;
+                        advance_simulator(simulator, simulator_config, now);
+                    }
+                    if !inner.simulator_config.telemetry_paused {
                         inner.simulator.last_seen_at = now;
                     }
-                    let second_config = inner.simulator_two_config;
+                    let second_motor_before = inner.simulator_two_config.map(|config| config.motor);
                     let second_before = inner.simulator_two.as_ref().and_then(|device| {
                         device.position.as_ref().map(|position| {
                             (
@@ -1662,25 +1674,44 @@ impl AppState {
                             )
                         })
                     });
-                    if let (Some(device), Some(config)) =
-                        (inner.simulator_two.as_mut(), second_config.as_ref())
-                        && !config.telemetry_paused
+                    if let Inner {
+                        simulator_two: Some(device),
+                        simulator_two_config: Some(config),
+                        ..
+                    } = &mut *inner
                     {
                         advance_simulator(device, config, now);
-                        device.last_seen_at = now;
+                        if !config.telemetry_paused {
+                            device.last_seen_at = now;
+                        }
                     }
                     let mut extra_changed = false;
+                    let mut motor_changed = inner
+                        .simulator_config
+                        .motor
+                        .output_state_changed_from(primary_config_before)
+                        || inner
+                            .simulator_two_config
+                            .zip(second_motor_before)
+                            .is_some_and(|(config, previous)| {
+                                config.motor.output_state_changed_from(previous)
+                            });
                     for simulator in inner.extra_simulators.values_mut() {
+                        let motor_before = simulator.config.motor;
                         let before = simulator.device.position.as_ref().map(|position| {
                             (
                                 position.current_closed_percent,
                                 position.target_closed_percent,
                             )
                         });
+                        advance_simulator(&mut simulator.device, &mut simulator.config, now);
                         if !simulator.config.telemetry_paused {
-                            advance_simulator(&mut simulator.device, &simulator.config, now);
                             simulator.device.last_seen_at = now;
                         }
+                        motor_changed |= simulator
+                            .config
+                            .motor
+                            .output_state_changed_from(motor_before);
                         let after = simulator.device.position.as_ref().map(|position| {
                             (
                                 position.current_closed_percent,
@@ -1706,8 +1737,12 @@ impl AppState {
                     if primary_before != primary_after
                         || second_before != second_after
                         || extra_changed
+                        || motor_changed
                     {
                         state.state_changes.publish();
+                    }
+                    if motor_changed && state.persist(&inner).await.is_err() {
+                        tracing::warn!("Could not persist synthetic motor movement.");
                     }
                     let recorded =
                         record_history(&mut inner, state.history_limit()).unwrap_or(false);
@@ -2291,6 +2326,7 @@ impl Default for SimulatorConfig {
             battery_state: profile.battery_state,
             battery_percent_estimate: profile.battery_percent_estimate,
             travel_rate_percent_per_second: profile.travel_rate_percent_per_second,
+            motor: SimulatorMotor::default(),
             connection_delay_ms,
             write_response_delay_ms,
             telemetry_paused: profile.scenario == SimulatorScenario::TelemetryPaused,
@@ -2308,6 +2344,7 @@ impl From<SimulatorProfile> for SimulatorConfig {
             battery_state: profile.battery_state,
             battery_percent_estimate: profile.battery_percent_estimate,
             travel_rate_percent_per_second: profile.travel_rate_percent_per_second,
+            motor: SimulatorMotor::default(),
             connection_delay_ms,
             write_response_delay_ms,
             telemetry_paused: profile.scenario == SimulatorScenario::TelemetryPaused,
@@ -3519,6 +3556,7 @@ async fn set_simulator_scenario_for(
         config.scenario = scenario;
         if scenario == SimulatorScenario::Normal {
             config.telemetry_paused = false;
+            config.motor.set_stalled(false, Utc::now());
         } else if scenario == SimulatorScenario::TelemetryPaused {
             config.telemetry_paused = true;
         }
@@ -3531,6 +3569,10 @@ async fn set_simulator_scenario_for(
     }
     if let Some(travel_rate) = request.travel_rate_percent_per_second {
         config.travel_rate_percent_per_second = travel_rate as u8;
+        config.motor.advance_to(Utc::now());
+        config
+            .motor
+            .set_travel_rate_percent_per_second(travel_rate as u8);
     }
     if let Some(estimate) = request.battery_percent_estimate {
         config.battery_percent_estimate = estimate as u8;
@@ -3639,6 +3681,10 @@ async fn reset_simulator_for(
     config.scenario = SimulatorScenario::Normal;
     config.telemetry_paused = false;
     let now = Utc::now();
+    config.motor.reset(position, position, now);
+    config
+        .motor
+        .set_travel_rate_percent_per_second(config.travel_rate_percent_per_second);
     device.position = Some(position_value(position, position, now, Source::Simulator));
     device.movement_status = MovementStatus::AtTarget;
     device.last_seen_at = now;
@@ -4068,6 +4114,9 @@ struct SimulatorStatus {
     telemetry_paused: bool,
     current_closed_percent: u8,
     target_closed_percent: u8,
+    motor_current_closed_percent: u8,
+    motor_target_closed_percent: u8,
+    motor_stalled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -5109,7 +5158,7 @@ fn demo_template_device(
     definition: &crate::startup_config::DemoDeviceTemplate,
     now: DateTime<Utc>,
 ) -> (Device, SimulatorConfig) {
-    let config = definition
+    let mut config = definition
         .simulator_profile
         .map(SimulatorConfig::from)
         .unwrap_or_default();
@@ -5120,6 +5169,14 @@ fn demo_template_device(
         definition.position_closed_percent,
         now,
     );
+    config.motor.reset(
+        definition.position_closed_percent,
+        definition.position_closed_percent,
+        now,
+    );
+    config
+        .motor
+        .set_travel_rate_percent_per_second(config.travel_rate_percent_per_second);
     if definition.simulator_profile.is_some() {
         device.rssi_dbm = simulator_rssi(config.wireless_profile, now);
     }
@@ -5218,13 +5275,31 @@ fn retarget_simulated_device(device: &mut Device, id: &str, name: &str) {
 
 fn refresh_simulator_after_start(
     device: &mut Device,
-    config: &SimulatorConfig,
+    config: &mut SimulatorConfig,
     now: DateTime<Utc>,
 ) {
-    device.freshness = Freshness::Fresh;
-    device.last_seen_at = now;
-    if let Some(position) = device.position.as_mut() {
-        position.observed_at = now;
+    if config.motor.is_uninitialized()
+        && let Some(position) = device.position.as_ref()
+    {
+        config.motor.reset(
+            position.current_closed_percent,
+            position.target_closed_percent,
+            now,
+        );
+        config
+            .motor
+            .set_travel_rate_percent_per_second(config.travel_rate_percent_per_second);
+    } else {
+        config.motor.resume_at(now);
+    }
+    if !config.telemetry_paused {
+        device.freshness = Freshness::Fresh;
+        set_simulator_position(
+            device,
+            config.motor.current_closed_percent(),
+            config.motor.target_closed_percent(),
+            now,
+        );
     }
     device.battery =
         simulator_battery_telemetry(config.battery_state, config.battery_percent_estimate, now);
@@ -5326,6 +5401,9 @@ fn simulator_status(device: &Device, config: &SimulatorConfig) -> SimulatorStatu
         target_closed_percent: position
             .map(|value| value.target_closed_percent)
             .unwrap_or(100),
+        motor_current_closed_percent: config.motor.current_closed_percent(),
+        motor_target_closed_percent: config.motor.target_closed_percent(),
+        motor_stalled: config.motor.is_stalled(),
     }
 }
 
@@ -5459,27 +5537,14 @@ fn trim_audit_log(inner: &mut Inner) {
     }
 }
 
-fn advance_simulator(device: &mut Device, config: &SimulatorConfig, now: DateTime<Utc>) {
-    let Some((current, target)) = device.position.as_mut().map(|position| {
-        if position.current_closed_percent < position.target_closed_percent {
-            position.current_closed_percent = position
-                .current_closed_percent
-                .saturating_add(config.travel_rate_percent_per_second)
-                .min(position.target_closed_percent);
-        } else if position.current_closed_percent > position.target_closed_percent {
-            position.current_closed_percent = position
-                .current_closed_percent
-                .saturating_sub(config.travel_rate_percent_per_second)
-                .max(position.target_closed_percent);
-        }
-        position.observed_at = now;
-        (
-            position.current_closed_percent,
-            position.target_closed_percent,
-        )
-    }) else {
+fn advance_simulator(device: &mut Device, config: &mut SimulatorConfig, now: DateTime<Utc>) {
+    config.motor.advance_to(now);
+    if config.telemetry_paused {
         return;
-    };
+    }
+    let current = config.motor.current_closed_percent();
+    let target = config.motor.target_closed_percent();
+    set_simulator_position(device, current, target, now);
     device.movement_status = movement_status(current, target);
     device.rssi_dbm = simulator_rssi(config.wireless_profile, now);
 }
@@ -9981,6 +10046,58 @@ async fn process_command_with_retry_budget(
         }
     }
 
+    if scenario == SimulatorScenario::PreWriteFailure {
+        let failure = BleFailure {
+            stage: BleFailureStage::DeviceConnection,
+            cause: Some(BleFailureCause::ConnectionAbortedByLocal),
+            retryable_before_write: true,
+            write_may_have_been_sent: false,
+            outcome_unknown: false,
+        };
+        finish_command_attempt(
+            &state,
+            &command_id,
+            first_attempt,
+            simulation_started.elapsed(),
+            phase_timings,
+            Err(&failure),
+        )
+        .await;
+        if retry_budget > 0 && retryable_prewrite_failure(&failure) {
+            let mut inner = state.inner.lock().await;
+            if let Some((_, config)) = simulator_by_id_mut(&mut inner, simulator_id) {
+                config.scenario = SimulatorScenario::Normal;
+            }
+            if let Some(command) = inner.commands.get_mut(&command_id)
+                && command.status == CommandStatus::Connecting
+            {
+                command.status = CommandStatus::Queued;
+                command.completed_at = None;
+                command.error_code = None;
+                command.failure_stage = None;
+                command.write_state = WriteState::NotSent;
+                command.retryable = false;
+                update_activity_status(&mut inner, &command_id, "queued", Utc::now());
+                if state.persist(&inner).await.is_err() {
+                    tracing::warn!(%command_id, "Could not persist simulator pre-write recovery.");
+                }
+                drop(inner);
+                drop(_device_permit);
+                Box::pin(process_command_with_retry_budget(
+                    state.clone(),
+                    command_id.clone(),
+                    retry_budget - 1,
+                    false,
+                ))
+                .await;
+                return;
+            }
+        }
+        complete_physical_failure(&state, &command_id, failure, "connection_aborted_by_local")
+            .await;
+        return;
+    }
+
     let mut inner = state.inner.lock().await;
     let now = Utc::now();
     if !inner
@@ -9991,13 +10108,14 @@ async fn process_command_with_retry_budget(
         return;
     }
     let simulator_enabled = inner.simulator_enabled;
-    let Some((device, config)) = simulator_by_id_mut(&mut inner, simulator_id) else {
+    let Some((_, config)) = simulator_by_id_mut(&mut inner, simulator_id) else {
         return;
     };
     if matches!(
         scenario,
         SimulatorScenario::PreWriteFailure
             | SimulatorScenario::OutcomeUnknown
+            | SimulatorScenario::OutcomeUnknownNotDelivered
             | SimulatorScenario::GattWriteError
     ) {
         config.scenario = SimulatorScenario::Normal;
@@ -10005,35 +10123,31 @@ async fn process_command_with_retry_budget(
     if scenario == SimulatorScenario::TelemetryPaused {
         config.telemetry_paused = true;
     }
-    let update_simulator_telemetry = matches!(
-        scenario,
-        SimulatorScenario::Normal | SimulatorScenario::OutcomeUnknown
-    );
-    let simulator_position = if matches!(
-        scenario,
+    let write_outcome = match scenario {
+        SimulatorScenario::PreWriteFailure => SimulatorWriteOutcome::PreWriteFailure,
+        SimulatorScenario::OutcomeUnknown => SimulatorWriteOutcome::PossiblySentDelivered,
+        SimulatorScenario::OutcomeUnknownNotDelivered | SimulatorScenario::GattWriteError => {
+            SimulatorWriteOutcome::PossiblySentNotDelivered
+        }
         SimulatorScenario::Normal
-            | SimulatorScenario::OutcomeUnknown
-            | SimulatorScenario::TelemetryPaused
-    ) && simulator_enabled
-    {
-        device.position.as_mut().map(|position| {
-            let target = action.target_closed_percent(
-                position.current_closed_percent,
-                command_target_closed_percent,
-            );
-            position.target_closed_percent = target;
-            if update_simulator_telemetry {
-                position.observed_at = now;
-            }
-            (position.current_closed_percent, target)
-        })
-    } else {
-        None
+        | SimulatorScenario::AcknowledgedButStalled
+        | SimulatorScenario::TelemetryPaused => SimulatorWriteOutcome::Acknowledged,
     };
-    if let Some((current, target)) = simulator_position {
-        device.movement_status = movement_status(current, target);
-        if update_simulator_telemetry {
-            device.last_seen_at = now;
+    if simulator_enabled {
+        config.motor.advance_to(now);
+        let target = action.target_closed_percent(
+            config.motor.current_closed_percent(),
+            command_target_closed_percent,
+        );
+        if action == Action::Stop && write_outcome == SimulatorWriteOutcome::Acknowledged {
+            config.motor.stop_at(now);
+        } else {
+            config.motor.apply_write(target, write_outcome, now);
+        }
+        if scenario == SimulatorScenario::AcknowledgedButStalled
+            && write_outcome == SimulatorWriteOutcome::Acknowledged
+        {
+            config.motor.set_stalled(true, now);
         }
     }
     if let Some(command) = inner.commands.get_mut(&command_id) {
@@ -10058,7 +10172,7 @@ async fn process_command_with_retry_budget(
                 command.error_code = Some("connection_failed".into());
                 command.failure_stage = Some("device_connection".into());
                 command.write_state = WriteState::NotSent;
-                command.retryable = true;
+                command.retryable = write_outcome.retry_safe();
                 if let Some(attempt) = command.attempts.last_mut() {
                     attempt.phase = "device_connection".into();
                     attempt.failure_stage = Some("device_connection".into());
@@ -10068,7 +10182,7 @@ async fn process_command_with_retry_budget(
                     attempt.write_state = WriteState::NotSent;
                 }
             }
-            SimulatorScenario::OutcomeUnknown => {
+            SimulatorScenario::OutcomeUnknown | SimulatorScenario::OutcomeUnknownNotDelivered => {
                 command.status = CommandStatus::OutcomeUnknown;
                 command.error_code = Some("outcome_unknown".into());
                 command.failure_stage = Some("gatt_write".into());
@@ -10094,7 +10208,9 @@ async fn process_command_with_retry_budget(
                     attempt.write_state = WriteState::PossiblySent;
                 }
             }
-            SimulatorScenario::Normal | SimulatorScenario::TelemetryPaused => {
+            SimulatorScenario::Normal
+            | SimulatorScenario::AcknowledgedButStalled
+            | SimulatorScenario::TelemetryPaused => {
                 command.status = CommandStatus::WriteAcknowledged;
                 command.write_state = WriteState::Acknowledged;
                 command.retryable = false;
@@ -13706,6 +13822,14 @@ mod security_hardening_tests {
                 first_inner.simulator_config.travel_rate_percent_per_second,
                 3
             );
+            assert_eq!(
+                first_inner.simulator_config.motor.current_closed_percent(),
+                20
+            );
+            assert_eq!(
+                first_inner.simulator_config.motor.target_closed_percent(),
+                20
+            );
             assert_eq!(first_inner.simulator.battery.percent_estimate, Some(42));
             assert_eq!(
                 second_inner
@@ -13750,6 +13874,11 @@ mod security_hardening_tests {
             let mut first_inner = first.inner.lock().await;
             set_simulator_position(&mut first_inner.simulator, 0, 0, Utc::now());
             first_inner.simulator_config.travel_rate_percent_per_second = 9;
+            first_inner.simulator_config.motor.reset(0, 0, Utc::now());
+            first_inner
+                .simulator_config
+                .motor
+                .set_travel_rate_percent_per_second(9);
         }
         assert_eq!(
             second
@@ -13771,6 +13900,16 @@ mod security_hardening_tests {
                 .simulator_config
                 .travel_rate_percent_per_second,
             3
+        );
+        assert_eq!(
+            second
+                .inner
+                .lock()
+                .await
+                .simulator_config
+                .motor
+                .current_closed_percent(),
+            20
         );
 
         let response = reset_demo(RequestState(first.clone())).await;
@@ -13799,6 +13938,14 @@ mod security_hardening_tests {
         assert_eq!(
             first_inner.simulator_config.travel_rate_percent_per_second,
             3
+        );
+        assert_eq!(
+            first_inner.simulator_config.motor.current_closed_percent(),
+            20
+        );
+        assert_eq!(
+            first_inner.simulator_config.motor.target_closed_percent(),
+            20
         );
         assert_eq!(first_inner.simulator.battery.percent_estimate, Some(42));
         assert_eq!(
@@ -14702,18 +14849,48 @@ mod security_hardening_tests {
         let now = Utc::now();
         let mut device = make_simulated_device(SIMULATOR_ID, SIMULATOR_NAME, now);
         set_simulator_position(&mut device, 100, 89, now);
-        let config = SimulatorConfig {
+        let mut config = SimulatorConfig {
             travel_rate_percent_per_second: 3,
+            motor: SimulatorMotor::new(100, 89, 3, now),
             ..SimulatorConfig::default()
         };
 
-        advance_simulator(&mut device, &config, now + ChronoDuration::seconds(1));
+        advance_simulator(&mut device, &mut config, now + ChronoDuration::seconds(1));
 
         let position = device
             .position
             .expect("simulator position remains available");
         assert_eq!(position.current_closed_percent, 97);
         assert_eq!(position.target_closed_percent, 89);
+    }
+
+    #[test]
+    fn paused_telemetry_does_not_pause_the_motor_and_resume_publishes_a_fresh_snapshot() {
+        let now = Utc::now();
+        let mut device = make_simulated_device(SIMULATOR_ID, SIMULATOR_NAME, now);
+        let mut config = SimulatorConfig {
+            travel_rate_percent_per_second: 5,
+            telemetry_paused: true,
+            motor: SimulatorMotor::new(100, 0, 5, now),
+            ..SimulatorConfig::default()
+        };
+
+        advance_simulator(&mut device, &mut config, now + ChronoDuration::seconds(4));
+        assert_eq!(config.motor.current_closed_percent(), 80);
+        assert_eq!(config.motor.target_closed_percent(), 0);
+        assert_eq!(device.last_seen_at, now);
+        assert_eq!(
+            device.position.as_ref().unwrap().current_closed_percent,
+            100
+        );
+        assert_eq!(device.position.as_ref().unwrap().target_closed_percent, 100);
+
+        config.telemetry_paused = false;
+        advance_simulator(&mut device, &mut config, now + ChronoDuration::seconds(5));
+        assert_eq!(config.motor.current_closed_percent(), 75);
+        assert_eq!(device.last_seen_at, now + ChronoDuration::seconds(5));
+        assert_eq!(device.position.as_ref().unwrap().current_closed_percent, 75);
+        assert_eq!(device.position.as_ref().unwrap().target_closed_percent, 0);
     }
 
     #[test]

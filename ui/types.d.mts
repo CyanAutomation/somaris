@@ -346,6 +346,9 @@ export interface Simulator {
   advertised_name: string;
   current_closed_percent?: number;
   target_closed_percent?: number;
+  motor_current_closed_percent?: number;
+  motor_target_closed_percent?: number;
+  motor_stalled?: boolean;
   scenario?: string;
   wireless_profile?: string;
   battery_state?: string;

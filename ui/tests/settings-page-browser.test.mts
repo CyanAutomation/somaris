@@ -411,7 +411,7 @@ test('developer simulator picker switches all controls and reset identity to the
  const submissions:Record<string,unknown>[]=[];
  const simulators=[
   {id:'sim-1',advertised_name:'Living room simulator',current_closed_percent:100,target_closed_percent:100,scenario:'normal',wireless_profile:'standard',battery_state:'unavailable',travel_rate_percent_per_second:2,battery_percent_estimate:0},
-  {id:'sim-2',advertised_name:'Guest room simulator',current_closed_percent:40,target_closed_percent:40,scenario:'outcome_unknown',wireless_profile:'agentlab_realistic',battery_state:'observed_sample',travel_rate_percent_per_second:3,battery_percent_estimate:42},
+  {id:'sim-2',advertised_name:'Guest room simulator',current_closed_percent:40,target_closed_percent:40,motor_current_closed_percent:38,motor_target_closed_percent:10,motor_stalled:true,scenario:'outcome_unknown',wireless_profile:'agentlab_realistic',battery_state:'observed_sample',travel_rate_percent_per_second:3,battery_percent_estimate:42},
  ];
  const page=await openSettings(1280,900,'Desktop Chrome','developer',async route=>{
   if(route.request().method()==='GET'&&new URL(route.request().url()).pathname==='/api/dev/simulators'){
@@ -432,6 +432,9 @@ test('developer simulator picker switches all controls and reset identity to the
   const form=page.locator('form[data-simulator]');
   assert.equal(await form.getAttribute('data-simulator'),'sim-2');
   assert.equal(await form.locator('[name="scenario"]').inputValue(),'outcome_unknown');
+  assert.match(await page.locator('[data-simulator-motor]').innerText(),/Synthetic motor: 38% current, 10% target \(stalled\)/);
+  assert.equal(await form.locator('[name="scenario"] option[value="outcome_unknown_not_delivered"]').count(),1);
+  assert.equal(await form.locator('[name="scenario"] option[value="acknowledged_but_stalled"]').count(),1);
   assert.equal(await form.locator('[name="wireless_profile"]').inputValue(),'agentlab_realistic');
   assert.equal(await form.locator('[name="battery_state"]').inputValue(),'observed_sample');
   assert.equal(await form.locator('[name="travel_rate_percent_per_second"]').inputValue(),'3');
