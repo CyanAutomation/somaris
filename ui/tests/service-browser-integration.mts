@@ -328,7 +328,8 @@ for(const {name,engine} of engines){
    await waitForCommand(service.origin,positionCommandId,'write_acknowledged');
    const halfway=await waitUntil('synthetic motor and observed telemetry to reach the requested 50 percent closed target',()=>readSimulator(service.origin),simulator=>simulator.motor_current_closed_percent===50&&simulator.current_closed_percent===50&&simulator.motor_target_closed_percent===50);
    await refreshDashboard(page);
-   assert.equal(await card.locator('[data-position-meter]').getAttribute('aria-valuenow'),'50');
+   const midpointMeter=await waitUntil('the desktop meter to render the refreshed 50 percent position',()=>card.locator('[data-position-meter]').getAttribute('aria-valuenow'),value=>value==='50');
+   assert.equal(midpointMeter,'50');
    assert.equal(halfway.target_closed_percent,50);
 
    const openId=await postCommand(page,deviceId,'open');
@@ -352,9 +353,10 @@ for(const {name,engine} of engines){
    const paused=await waitUntil('actual motor progress while advertisements are paused',()=>readSimulator(service.origin),simulator=>simulator.telemetry_paused&&simulator.motor_current_closed_percent<100&&simulator.current_closed_percent===100&&simulator.motor_target_closed_percent===0);
    assert.notEqual(paused.motor_current_closed_percent,paused.current_closed_percent);
    await setSimulator(service.origin,{scenario:'normal'});
-   const reconciled=await waitUntil('fresh synthetic advertisements to reconcile with actual motor state',()=>readSimulator(service.origin),simulator=>simulator.current_closed_percent===simulator.motor_current_closed_percent&&simulator.target_closed_percent===simulator.motor_target_closed_percent);
+   const reconciled=await waitUntil('fresh synthetic advertisements to reconcile with settled actual motor state',()=>readSimulator(service.origin),simulator=>simulator.current_closed_percent===simulator.motor_current_closed_percent&&simulator.target_closed_percent===simulator.motor_target_closed_percent&&simulator.current_closed_percent===0&&simulator.motor_current_closed_percent===0&&simulator.target_closed_percent===0&&simulator.motor_target_closed_percent===0);
    await refreshDashboard(page);
-   assert.equal(await card.locator('[data-position-meter]').getAttribute('aria-valuenow'),String(100-reconciled.current_closed_percent));
+   const reconciledMeter=String(100-reconciled.current_closed_percent);
+   assert.equal(await waitUntil('the desktop meter to render reconciled telemetry',()=>card.locator('[data-position-meter]').getAttribute('aria-valuenow'),value=>value===reconciledMeter),reconciledMeter);
   });
 
   test('stalled, unavailable, battery, offline reconnect, and retry outcomes use real API feedback',async()=>{
