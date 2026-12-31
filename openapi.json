@@ -14,10 +14,10 @@
     "/api/v1/health": {
       "get": {
         "operationId": "getHealth",
-        "summary": "Check HTTP service availability",
+        "summary": "Check HTTP service availability and effective runtime mode",
         "responses": {
           "200": {
-            "description": "The HTTP API is available. In demo mode a ready simulator reports healthy while Bluetooth adapter telemetry remains truthful.",
+            "description": "The HTTP API is available. The response includes active application mode, effective hardware capability, and startup source metadata. Demo mode and standard mode with deployment-local hardware disabled use simulator readiness while Bluetooth adapter telemetry remains truthful.",
             "content": {
               "application/json": {
                 "schema": {
@@ -47,10 +47,10 @@
     "/api/v1/ready": {
       "get": {
         "operationId": "getReadiness",
-        "summary": "Check demo simulator or physical adapter readiness",
+        "summary": "Check simulator or physical adapter readiness",
         "responses": {
           "200": {
-            "description": "A functioning demo simulator is ready, or the physical Bluetooth adapter is available in normal mode.",
+            "description": "A functioning simulator is ready in demo mode or when deployment-local hardware is disabled; otherwise the physical Bluetooth adapter must be available. The response includes read-only runtime mode and startup source metadata.",
             "content": {
               "application/json": {
                 "schema": {
@@ -63,7 +63,7 @@
             "$ref": "#/components/responses/Error"
           },
           "503": {
-            "description": "The physical adapter is unavailable in normal mode; this response does not apply when a configured demo simulator is ready.",
+            "description": "The active simulator or physical adapter required by the effective local hardware policy is unavailable.",
             "content": {
               "application/json": {
                 "schema": {
@@ -93,7 +93,7 @@
         "summary": "Inspect in-memory service and scanner diagnostics",
         "responses": {
           "200": {
-            "description": "Runtime counters and scanner state without device addresses or raw system error details.",
+            "description": "Runtime counters and scanner state without device addresses or raw system error details. Includes the active mode, effective hardware capability, and startup source metadata.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2246,7 +2246,8 @@
               "generated_at",
               "demo_mode",
               "simulator_ready",
-              "bluetooth_adapter_ready"
+              "bluetooth_adapter_ready",
+              "runtime"
             ],
             "properties": {
               "status": {
@@ -2273,7 +2274,7 @@
               },
               "demo_mode": {
                 "type": "boolean",
-                "description": "Whether SOMARIS_DEMO_MODE is active."
+                "description": "Whether the active application mode is demo. See runtime.mode for the full mode and startup source details."
               },
               "simulator_ready": {
                 "type": "boolean",
@@ -2281,14 +2282,41 @@
               },
               "bluetooth_adapter_ready": {
                 "type": "boolean",
-                "description": "Truthful adapter availability; false does not prevent demo readiness."
+                "description": "Truthful adapter availability; false does not prevent readiness when a simulator is active and physical hardware is locally disabled."
+              },
+              "runtime": {
+                "$ref": "#/components/schemas/RuntimeInfo"
               }
             },
-            "description": "Service availability, simulator readiness, and truthful Bluetooth adapter readiness."
+            "description": "Service availability, simulator readiness, truthful Bluetooth adapter readiness, and read-only startup runtime metadata."
           },
           "meta": {
             "$ref": "#/components/schemas/Meta"
           }
+        }
+      },
+      "RuntimeInfo": {
+        "type": "object",
+        "required": ["mode", "hardware_enabled", "hardware_disabled_by_policy", "startup_config"],
+        "description": "Read-only startup mode and effective physical-hardware capability. Startup documents cannot change the deployment-local hardware-disabled policy.",
+        "properties": {
+          "mode": { "type": "string", "enum": ["demo", "standard"] },
+          "hardware_enabled": { "type": "boolean", "description": "Whether physical Bluetooth and LAN device operations are enabled in this process." },
+          "hardware_disabled_by_policy": { "type": "boolean", "description": "Whether the deployment-local SOMARIS_HARDWARE_DISABLED policy is active." },
+          "startup_config": { "$ref": "#/components/schemas/StartupConfigStatus" }
+        }
+      },
+      "StartupConfigStatus": {
+        "type": "object",
+        "required": ["source", "revision", "sha256", "expires_at", "template_status", "legacy_demo_override"],
+        "description": "Startup source metadata only. The configured URL or mounted file path is never returned.",
+        "properties": {
+          "source": { "type": "string", "enum": ["legacy_environment", "remote_url", "mounted_file"] },
+          "revision": { "type": ["string", "null"] },
+          "sha256": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" },
+          "expires_at": { "type": ["string", "null"], "format": "date-time" },
+          "template_status": { "type": "string", "enum": ["built_in_default", "configured", "invalid_fallback"] },
+          "legacy_demo_override": { "type": "boolean", "description": "Whether local SOMARIS_DEMO_MODE=true forced demo mode over the startup document." }
         }
       },
       "ScannerDiagnostics": {
@@ -2410,7 +2438,8 @@
               "scanner",
               "registry",
               "demo_mode",
-              "simulator_ready"
+              "simulator_ready",
+              "runtime"
             ],
             "properties": {
               "service_started_at": {
@@ -2438,6 +2467,9 @@
               "simulator_ready": {
                 "type": "boolean",
                 "description": "Whether simulated devices are configured and ready."
+              },
+              "runtime": {
+                "$ref": "#/components/schemas/RuntimeInfo"
               }
             }
           },
@@ -4433,7 +4465,8 @@
             "required": [
               "demo_mode",
               "simulator_ready",
-              "bluetooth_adapter_ready"
+              "bluetooth_adapter_ready",
+              "runtime"
             ],
             "properties": {
               "demo_mode": {
@@ -4444,7 +4477,10 @@
               },
               "bluetooth_adapter_ready": {
                 "type": "boolean",
-                "description": "Physical adapter telemetry; demo mode never claims adapter readiness."
+                "description": "Physical adapter telemetry; demo mode and standard mode with hardware disabled never claim adapter readiness."
+              },
+              "runtime": {
+                "$ref": "#/components/schemas/RuntimeInfo"
               }
             }
           },

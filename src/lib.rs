@@ -10,4 +10,5 @@ pub mod mcp;
 pub mod portable_config;
 pub mod rooms;
 pub mod settings;
+pub mod startup_config;
 pub mod telemetry;

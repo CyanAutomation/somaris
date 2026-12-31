@@ -306,7 +306,31 @@ function renderSystemHealth({demoMode,diagnostics,setupChecks,diagnosticsChecked
  summary:HealthSummary;
 }):string {
  const applicableChecks=applicableSetupChecks(setupChecks,demoMode);
- return `${renderHealthStatusCard(summary,diagnosticsCheckedAt,diagnosticsCheckError)}${renderHealthProblemNote(applicableChecks)}${renderBluetoothStatus(demoMode,diagnostics,setupChecks)}${renderSetupChecks(setupChecks,demoMode,setupChecksCheckedAt,setupChecksError)}${renderTechnicalDiagnostics(demoMode,diagnostics)}${renderNetworkAccessNote()}`;
+ return `${renderHealthStatusCard(summary,diagnosticsCheckedAt,diagnosticsCheckError)}${renderStartupRuntime(diagnostics)}${renderHealthProblemNote(applicableChecks)}${renderBluetoothStatus(demoMode,diagnostics,setupChecks)}${renderSetupChecks(setupChecks,demoMode,setupChecksCheckedAt,setupChecksError)}${renderTechnicalDiagnostics(demoMode,diagnostics)}${renderNetworkAccessNote()}`;
+}
+
+function renderStartupRuntime(diagnostics:Diagnostics|null):string {
+ const runtime=diagnostics?.runtime;
+ if(!runtime)return '<section class="settings-runtime" aria-label="Runtime configuration"><h3>Runtime configuration</h3><p>Runtime mode and hardware policy are unavailable.</p></section>';
+ return `<section class="settings-runtime" aria-label="Runtime configuration"><h3>Runtime configuration</h3>${renderInfoGrid(startupRuntimeFields(runtime))}</section>`;
+}
+
+function startupRuntimeFields(runtime:NonNullable<Diagnostics['runtime']>):Array<{label:string;value:string}> {
+ const config=runtime.startup_config;
+ const sourceLabels={legacy_environment:'Legacy environment settings',remote_url:'Trusted remote startup file',mounted_file:'Mounted startup file'} as const;
+ const templateLabels={built_in_default:'Built-in safe template',configured:'Configured template',invalid_fallback:'Invalid template; built-in fallback'} as const;
+ const fields:Array<{label:string;value:string}>=[
+  {label:'Application mode',value:runtime.mode==='demo'?'Demo':'Standard'},
+  {label:'Physical hardware',value:runtime.hardware_enabled?'Enabled':'Disabled'},
+  {label:'Hardware policy',value:runtime.hardware_disabled_by_policy?'Disabled by local deployment policy':'No local hardware block'},
+  {label:'Startup source',value:sourceLabels[config.source]},
+  {label:'Startup revision',value:config.revision||'No external revision'},
+  {label:'Startup SHA-256',value:config.sha256||'Not available'},
+  {label:'Demo template',value:templateLabels[config.template_status]},
+  {label:'Legacy demo override',value:config.legacy_demo_override?'Active':'Inactive'},
+ ];
+ if(config.expires_at)fields.push({label:'Startup expires',value:config.expires_at});
+ return fields;
 }
 
 function renderHealthStatusCard(summary:HealthSummary,checkedAt:string|null,error:string|null):string {
