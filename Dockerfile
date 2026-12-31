@@ -17,6 +17,7 @@ RUN mkdir -p src \
 RUN cargo build --locked --release --bin somaris
 
 COPY openapi.json ./openapi.json
+COPY examples/demo-household-v1.json ./examples/demo-household-v1.json
 RUN rm -rf src
 COPY src ./src
 COPY ui ./ui

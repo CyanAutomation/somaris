@@ -197,7 +197,7 @@ struct StartupConfigDocument {
 }
 
 pub async fn load_configured_from_environment() -> io::Result<Option<StartupSelection>> {
-    let url = std::env::var("SOMARIS_STARTUP_CONFIG_URL").ok();
+    let url = configured_startup_url(std::env::var("SOMARIS_STARTUP_CONFIG_URL"))?;
     let file = std::env::var_os("SOMARIS_STARTUP_CONFIG_FILE");
     match (url, file) {
         (Some(_), Some(_)) => Err(invalid_config(
@@ -215,6 +215,16 @@ pub async fn load_configured_from_environment() -> io::Result<Option<StartupSele
         }
         (None, Some(path)) => load_file(Path::new(&path), Utc::now()).map(Some),
         (None, None) => Ok(None),
+    }
+}
+
+fn configured_startup_url(value: Result<String, std::env::VarError>) -> io::Result<Option<String>> {
+    match value {
+        Ok(value) => Ok(Some(value)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => Err(invalid_config(
+            "SOMARIS_STARTUP_CONFIG_URL must be valid Unicode",
+        )),
     }
 }
 
@@ -295,7 +305,7 @@ pub fn load_file(path: &Path, now: DateTime<Utc>) -> io::Result<StartupSelection
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
-    options.custom_flags(libc::O_NOFOLLOW);
+    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     let mut file = options.open(path)?;
     if !file.metadata()?.is_file() {
         return Err(invalid_config("startup config file must be a regular file"));
@@ -404,6 +414,7 @@ mod tests {
     use super::*;
     use async_trait::async_trait;
     use chrono::TimeZone;
+    use std::ffi::OsString;
 
     use crate::config_sync::RawHttpResponse;
 
@@ -411,6 +422,28 @@ mod tests {
         Utc.with_ymd_and_hms(2026, 12, 31, 9, 0, 0)
             .single()
             .expect("fixed test date is valid")
+    }
+
+    #[test]
+    fn absent_startup_url_is_legacy_but_non_unicode_url_fails_closed() {
+        assert_eq!(
+            configured_startup_url(Err(std::env::VarError::NotPresent)).unwrap(),
+            None
+        );
+        assert_eq!(
+            configured_startup_url(Ok(
+                "https://raw.githubusercontent.com/org/repo/main/startup.json".into()
+            ))
+            .unwrap()
+            .as_deref(),
+            Some("https://raw.githubusercontent.com/org/repo/main/startup.json")
+        );
+        assert!(
+            configured_startup_url(Err(std::env::VarError::NotUnicode(OsString::from(
+                "non-unicode environment value"
+            ),)))
+            .is_err()
+        );
     }
 
     fn document(mode: &str, template: &str) -> Vec<u8> {
@@ -589,5 +622,41 @@ mod tests {
             selection.status.sha256.as_deref(),
             Some(hex::encode(Sha256::digest(bytes)).as_str())
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mounted_file_rejects_symlinks_and_fifo_without_blocking() {
+        use std::{ffi::CString, os::unix::ffi::OsStrExt, sync::mpsc, thread, time::Duration};
+
+        let directory = tempfile::tempdir().unwrap();
+        let regular = directory.path().join("regular.json");
+        let link = directory.path().join("link.json");
+        std::fs::write(&regular, document("standard", "null")).unwrap();
+        std::os::unix::fs::symlink(&regular, &link).unwrap();
+        assert!(load_file(&link, now()).is_err());
+
+        let fifo = directory.path().join("startup.fifo");
+        let fifo_c = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo_c.as_ptr(), 0o600) }, 0);
+        let worker_fifo = fifo.clone();
+        let (send, receive) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            send.send(load_file(&worker_fifo, now()).map(|_| ()))
+                .unwrap();
+        });
+        match receive.recv_timeout(Duration::from_millis(250)) {
+            Ok(result) => assert!(result.is_err()),
+            Err(_) => {
+                let writer = OpenOptions::new().write(true).open(&fifo).unwrap();
+                drop(writer);
+                let _ = receive
+                    .recv_timeout(Duration::from_secs(1))
+                    .expect("writer should unblock a FIFO open without O_NONBLOCK");
+                worker.join().unwrap();
+                panic!("mounted FIFO startup source blocked instead of failing promptly");
+            }
+        }
+        worker.join().unwrap();
     }
 }

@@ -277,6 +277,17 @@ pub struct AppState {
     history_limit: Arc<std::sync::RwLock<usize>>,
 }
 
+struct AppStartupInputs {
+    selection: Option<crate::startup_config::StartupSelection>,
+    legacy_demo_override: bool,
+    hardware_disabled: bool,
+    data_directory: Option<PathBuf>,
+    explicit_history_path: Option<PathBuf>,
+    settings_environment: HashMap<String, String>,
+    driver: Option<Arc<dyn BlindDriver>>,
+    ble_adapter: Option<Arc<dyn BleAdapter>>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BackgroundReadKind {
     Battery,
@@ -865,8 +876,34 @@ impl AppState {
                 )
             })
             .unwrap_or(false);
-        let demo_mode = resolved_demo_mode(startup_selection.as_ref(), legacy_demo_override);
         let hardware_disabled = parse_hardware_disabled_environment()?;
+        let data_directory = std::env::var_os("SOMARIS_DATA_DIR").map(PathBuf::from);
+        let explicit_history_path = std::env::var_os("SOMARIS_HISTORY_PATH").map(PathBuf::from);
+        Self::from_startup_selection(AppStartupInputs {
+            selection: startup_selection,
+            legacy_demo_override,
+            hardware_disabled,
+            data_directory,
+            explicit_history_path,
+            settings_environment: settings::process_environment(),
+            driver: None,
+            ble_adapter: None,
+        })
+        .await
+    }
+
+    async fn from_startup_selection(inputs: AppStartupInputs) -> io::Result<Self> {
+        let AppStartupInputs {
+            selection: startup_selection,
+            legacy_demo_override,
+            hardware_disabled,
+            data_directory,
+            explicit_history_path,
+            settings_environment,
+            driver,
+            ble_adapter,
+        } = inputs;
+        let demo_mode = resolved_demo_mode(startup_selection.as_ref(), legacy_demo_override);
         let mut startup_config_status = startup_selection
             .as_ref()
             .map(|selection| selection.status.clone())
@@ -876,8 +913,9 @@ impl AppState {
             .map(|selection| selection.demo_template)
             .unwrap_or_else(DemoScenarioTemplate::built_in);
         let data_path = (!demo_mode).then(|| {
-            std::env::var_os("SOMARIS_DATA_DIR")
-                .map(|path| PathBuf::from(path).join("state.json"))
+            data_directory
+                .as_ref()
+                .map(|path| path.join("state.json"))
                 .unwrap_or_else(|| PathBuf::from("data/state.json"))
         });
         let settings_path = data_path
@@ -891,12 +929,10 @@ impl AppState {
             .map(SettingsDocument::load)
             .transpose()?
             .unwrap_or_default();
-        let settings_environment = settings::process_environment();
         let resolved = settings::resolve(&settings_document, &settings_environment)
             .map_err(invalid_configuration)?;
         let values = resolved.values;
         let simulator_enabled = demo_mode || values.simulator_enabled.value;
-        let explicit_history_path = std::env::var_os("SOMARIS_HISTORY_PATH").map(PathBuf::from);
         let history_path = (!demo_mode && values.history_api_enabled.value).then(|| {
             explicit_history_path.unwrap_or_else(|| {
                 data_path
@@ -934,6 +970,12 @@ impl AppState {
             state = state.with_demo_mode();
         } else if !hardware_disabled {
             state.ble_enabled = true;
+        }
+        if let Some(driver) = driver {
+            state = state.with_blind_driver(driver);
+        }
+        if let Some(adapter) = ble_adapter {
+            state = state.with_ble_adapter(adapter);
         }
         state.load_history_file().await?;
         state.load_durable_state().await?;
@@ -1522,10 +1564,10 @@ impl AppState {
             return Ok(());
         }
         let mut inner = self.inner.lock().await;
-        let physical_enrollments = inner
+        let simulated_enrollments = inner
             .enrollments
             .values()
-            .filter(|enrollment| !enrollment.is_simulated)
+            .filter(|enrollment| enrollment.is_simulated)
             .map(|enrollment| enrollment.id.clone())
             .collect::<HashSet<_>>();
         let now = Utc::now();
@@ -1534,7 +1576,7 @@ impl AppState {
             .values_mut()
             .filter(|command| {
                 command.status == CommandStatus::Queued
-                    && physical_enrollments.contains(&command.managed_device_id)
+                    && !simulated_enrollments.contains(&command.managed_device_id)
             })
             .map(|command| {
                 command.status = CommandStatus::Cancelled;
@@ -6633,6 +6675,23 @@ async fn enroll_integrated_device(
             return response;
         }
     }
+    // Validate before consuming a scarce network-probe slot. The deployment
+    // policy check above remains earlier so hardware-off mode does not invoke
+    // driver validation at all.
+    if let Err(failure) = driver.validate_config(&driver_config) {
+        if failure.code == "destination_not_allowed" {
+            return error_response(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "destination_not_allowed",
+                "The configured destination is not permitted by this driver's network policy.",
+            );
+        }
+        return error_response(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_driver_config",
+            "The driver configuration is invalid.",
+        );
+    }
     let probe_permit = match state
         .integration_enrollment_probes
         .clone()
@@ -6647,21 +6706,6 @@ async fn enroll_integrated_device(
             );
         }
     };
-    if let Err(failure) = driver.validate_config(&driver_config) {
-        drop(probe_permit);
-        if failure.code == "destination_not_allowed" {
-            return error_response(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "destination_not_allowed",
-                "The configured destination is not permitted by this driver's network policy.",
-            );
-        }
-        return error_response(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "invalid_driver_config",
-            "The driver configuration is invalid.",
-        );
-    }
     let observation =
         match tokio::time::timeout(StdDuration::from_secs(5), driver.observe(&driver_config)).await
         {
@@ -13186,6 +13230,83 @@ mod security_hardening_tests {
         }
     }
 
+    struct SemaphoreTestDriver {
+        validations: Arc<AtomicUsize>,
+        observations: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl BlindDriver for SemaphoreTestDriver {
+        fn id(&self) -> &'static str {
+            "counting_test"
+        }
+
+        fn validate_config(&self, _config: &Value) -> Result<(), DriverFailure> {
+            self.validations.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+
+        async fn observe(&self, _config: &Value) -> Result<BlindObservation, DriverFailure> {
+            self.observations.fetch_add(1, Ordering::Relaxed);
+            Err(DriverFailure::new(
+                DriverFailureKind::NotSent,
+                "should_not_probe",
+            ))
+        }
+
+        async fn execute(
+            &self,
+            _config: &Value,
+            _command: BlindCommand,
+        ) -> Result<(), DriverFailure> {
+            Ok(())
+        }
+    }
+
+    struct CountingBleAdapter(Arc<AtomicUsize>);
+
+    #[async_trait::async_trait]
+    impl BleAdapter for CountingBleAdapter {
+        async fn scan(
+            &self,
+            _observations: mpsc::Sender<BleObservation>,
+            _window: StdDuration,
+        ) -> Result<(), BleFailure> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Err(BleFailure::command_deadline(false))
+        }
+
+        async fn write_action(
+            &self,
+            _peripheral_id: &str,
+            _expected_name: &str,
+            _action: ServiceAction,
+            _control: &BleCommandControl,
+        ) -> Result<(), BleFailure> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Err(BleFailure::command_deadline(false))
+        }
+
+        async fn read_battery(
+            &self,
+            _peripheral_id: &str,
+            _expected_name: &str,
+        ) -> Result<Vec<u8>, BleFailure> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Err(BleFailure::command_deadline(false))
+        }
+
+        async fn read_motor_settings(
+            &self,
+            _peripheral_id: &str,
+            _expected_name: &str,
+            _control: &BleCommandControl,
+        ) -> Result<crate::ble::MotorSettingsReadback, BleFailure> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Err(BleFailure::command_deadline(false))
+        }
+    }
+
     #[tokio::test]
     async fn standard_hardware_disabled_exposes_readonly_capability_and_keeps_simulator_ready() {
         let state = AppState::new().with_hardware_disabled();
@@ -13281,20 +13402,36 @@ mod security_hardening_tests {
     }
 
     #[tokio::test]
-    async fn hardware_disabled_cancels_queued_physical_commands_before_replay_and_keeps_persistence()
-     {
+    async fn startup_hardware_policy_cancels_all_physical_replay_and_blocks_driver_paths() {
         let directory = tempfile::tempdir().unwrap();
         let state_path = directory.path().join("state.json");
-        let state = state_from_data_path(&state_path)
-            .await
-            .with_hardware_disabled();
-        assert!(!state.demo_mode);
-        assert!(state.data_path.is_some());
-        assert!(state.settings_path.is_some());
-        assert!(state.admin_auth.lock().await.setup_code().is_some());
+        let persisted_state = state_from_data_path(&state_path).await;
         let now = Utc::now();
+        let make_command = |id: &str, managed_device_id: &str| Command {
+            id: id.into(),
+            managed_device_id: managed_device_id.into(),
+            action: Action::Close,
+            target_closed_percent: None,
+            motor_speed_percent: None,
+            toggle_basis: None,
+            toggle_position: None,
+            toggle_observed_at: None,
+            status: CommandStatus::Queued,
+            accepted_at: now,
+            queue_wait_ms: None,
+            started_at: None,
+            completed_at: None,
+            expires_at: now + ChronoDuration::minutes(2),
+            attempt: 0,
+            attempts: Vec::new(),
+            error_code: None,
+            failure_stage: None,
+            write_state: WriteState::NotSent,
+            retryable: false,
+            duration_ms: None,
+        };
         {
-            let mut inner = state.inner.lock().await;
+            let mut inner = persisted_state.inner.lock().await;
             inner.enrollments.insert(
                 "physical-queue-item".into(),
                 Enrollment {
@@ -13310,49 +13447,129 @@ mod security_hardening_tests {
                     driver_config: None,
                 },
             );
-            inner.commands.insert(
-                "queued-physical-command".into(),
-                Command {
-                    id: "queued-physical-command".into(),
-                    managed_device_id: "physical-queue-item".into(),
-                    action: Action::Close,
-                    target_closed_percent: None,
-                    motor_speed_percent: None,
-                    toggle_basis: None,
-                    toggle_position: None,
-                    toggle_observed_at: None,
-                    status: CommandStatus::Queued,
-                    accepted_at: now,
-                    queue_wait_ms: None,
-                    started_at: None,
-                    completed_at: None,
-                    expires_at: now + ChronoDuration::minutes(2),
-                    attempt: 0,
-                    attempts: Vec::new(),
-                    error_code: None,
-                    failure_stage: None,
-                    write_state: WriteState::NotSent,
-                    retryable: false,
-                    duration_ms: None,
+            inner.enrollments.insert(
+                "integrated-queue-item".into(),
+                Enrollment {
+                    id: "integrated-queue-item".into(),
+                    label: "Integrated blind".into(),
+                    advertised_name: "LAN blind".into(),
+                    logical_id: "integrated-test-id".into(),
+                    is_simulated: false,
+                    created_at: now,
+                    room_id: None,
+                    room: None,
+                    driver_id: Some("counting_test".into()),
+                    driver_config: Some(serde_json::json!({"device":"mock"})),
                 },
             );
-            state.persist(&inner).await.unwrap();
+            inner.commands.insert(
+                "queued-physical-command".into(),
+                make_command("queued-physical-command", "physical-queue-item"),
+            );
+            inner.commands.insert(
+                "queued-integrated-command".into(),
+                make_command("queued-integrated-command", "integrated-queue-item"),
+            );
+            inner.commands.insert(
+                "queued-orphan-command".into(),
+                make_command("queued-orphan-command", "missing-enrollment"),
+            );
+            persisted_state.persist(&inner).await.unwrap();
         }
 
-        state.disable_queued_physical_commands().await.unwrap();
-        state.resume_queued_commands().await;
+        let driver_calls = Arc::new(AtomicUsize::new(0));
+        let ble_calls = Arc::new(AtomicUsize::new(0));
+        let selection = crate::startup_config::StartupSelection {
+            mode: ApplicationMode::Standard,
+            demo_template: DemoScenarioTemplate::built_in(),
+            status: StartupConfigStatus {
+                source: crate::startup_config::StartupSource::MountedFile,
+                revision: Some("hardware-off-test".into()),
+                sha256: Some("a".repeat(64)),
+                expires_at: None,
+                template_status: crate::startup_config::TemplateStatus::BuiltInDefault,
+                legacy_demo_override: false,
+            },
+        };
+        let state = AppState::from_startup_selection(AppStartupInputs {
+            selection: Some(selection),
+            legacy_demo_override: false,
+            hardware_disabled: true,
+            data_directory: Some(directory.path().to_path_buf()),
+            explicit_history_path: None,
+            settings_environment: HashMap::new(),
+            driver: Some(Arc::new(CountingDriver(driver_calls.clone()))),
+            ble_adapter: Some(Arc::new(CountingBleAdapter(ble_calls.clone()))),
+        })
+        .await
+        .unwrap();
+        assert!(!state.demo_mode);
+        assert!(state.data_path.is_some());
+        assert!(state.settings_path.is_some());
+        assert!(state.admin_auth.lock().await.setup_code().is_some());
+        assert!(!state.ble_enabled);
+
+        state
+            .refresh_integration_observations(Some("integrated-queue-item"), true)
+            .await;
+        let app = router(state.clone());
+        let (status, _, _) = call_json(
+            &app,
+            axum::http::Method::GET,
+            "/api/control/v1/devices/physical-queue-item/motor-settings",
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        let enrollment_response = enroll_integrated_device(
+            state.clone(),
+            EnrollmentRequest {
+                observed_device_id: String::new(),
+                label: "Rejected LAN blind".into(),
+                room: None,
+                room_id: None,
+                driver_id: Some("counting_test".into()),
+                driver_config: Some(serde_json::json!({"device":"mock"})),
+            },
+            "Rejected LAN blind".into(),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(enrollment_response.status(), StatusCode::FORBIDDEN);
+
+        state.spawn_background_tasks();
+        tokio::time::sleep(StdDuration::from_millis(50)).await;
+        state.background_cancel.send_replace(true);
+        assert_eq!(driver_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(ble_calls.load(Ordering::Relaxed), 0);
 
         let inner = state.inner.lock().await;
-        let command = &inner.commands["queued-physical-command"];
-        assert_eq!(command.status, CommandStatus::Cancelled);
-        assert_eq!(command.error_code.as_deref(), Some("hardware_disabled"));
-        assert_eq!(command.write_state, WriteState::NotSent);
+        for id in [
+            "queued-physical-command",
+            "queued-integrated-command",
+            "queued-orphan-command",
+        ] {
+            let command = &inner.commands[id];
+            assert_eq!(command.status, CommandStatus::Cancelled, "{id}");
+            assert_eq!(command.error_code.as_deref(), Some("hardware_disabled"));
+            assert_eq!(command.write_state, WriteState::NotSent);
+        }
         assert!(state.command_controls.lock().await.is_empty());
         assert!(state.data_path.is_some());
         assert!(state.settings_path.is_some());
         let persisted: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
         assert_eq!(
             persisted["commands"]["queued-physical-command"]["status"],
+            "cancelled"
+        );
+        assert_eq!(
+            persisted["commands"]["queued-integrated-command"]["status"],
+            "cancelled"
+        );
+        assert_eq!(
+            persisted["commands"]["queued-orphan-command"]["status"],
             "cancelled"
         );
         assert_eq!(
@@ -13540,8 +13757,12 @@ mod security_hardening_tests {
 
     #[tokio::test]
     async fn lan_enrollment_probes_are_bounded_and_do_not_queue() {
-        let probes = Arc::new(AtomicUsize::new(0));
-        let state = AppState::new().with_blind_driver(Arc::new(CountingDriver(probes.clone())));
+        let validations = Arc::new(AtomicUsize::new(0));
+        let observations = Arc::new(AtomicUsize::new(0));
+        let state = AppState::new().with_blind_driver(Arc::new(SemaphoreTestDriver {
+            validations: validations.clone(),
+            observations: observations.clone(),
+        }));
         let permits = (0..MAX_CONCURRENT_LAN_ENROLLMENT_PROBES)
             .map(|_| {
                 state
@@ -13569,7 +13790,8 @@ mod security_hardening_tests {
         .await;
 
         assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-        assert_eq!(probes.load(Ordering::Relaxed), 0);
+        assert_eq!(validations.load(Ordering::Relaxed), 1);
+        assert_eq!(observations.load(Ordering::Relaxed), 0);
         drop(permits);
     }
 
