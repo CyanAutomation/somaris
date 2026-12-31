@@ -407,13 +407,21 @@ test('maintenance confirmations can be cancelled without sending service mutatio
 });
 
 test('developer simulator picker switches all controls and reset identity to the selected simulator',async()=>{
+ let applied:Record<string,unknown>|null=null;
+ const submissions:Record<string,unknown>[]=[];
  const simulators=[
-  {id:'sim-1',advertised_name:'Living room simulator',current_closed_percent:100,target_closed_percent:100,scenario:'normal',wireless_profile:'standard',battery_state:'unsupported'},
-  {id:'sim-2',advertised_name:'Guest room simulator',current_closed_percent:40,target_closed_percent:40,scenario:'outcome_unknown',wireless_profile:'hallway_slow_link',battery_state:'observed_sample'},
+  {id:'sim-1',advertised_name:'Living room simulator',current_closed_percent:100,target_closed_percent:100,scenario:'normal',wireless_profile:'standard',battery_state:'unavailable',travel_rate_percent_per_second:2,battery_percent_estimate:0},
+  {id:'sim-2',advertised_name:'Guest room simulator',current_closed_percent:40,target_closed_percent:40,scenario:'outcome_unknown',wireless_profile:'agentlab_realistic',battery_state:'observed_sample',travel_rate_percent_per_second:3,battery_percent_estimate:42},
  ];
  const page=await openSettings(1280,900,'Desktop Chrome','developer',async route=>{
   if(route.request().method()==='GET'&&new URL(route.request().url()).pathname==='/api/dev/simulators'){
    await route.fulfill({json:{data:simulators}});return true;
+  }
+  if(route.request().method()==='PUT'&&new URL(route.request().url()).pathname==='/api/dev/simulators/sim-2/scenario'){
+   const body=route.request().postDataJSON() as Record<string,unknown>;
+   submissions.push(body);
+   applied=body;
+   await route.fulfill({json:{data:simulators[1]}});return true;
   }
   return fixtureApi(route);
  });
@@ -424,8 +432,52 @@ test('developer simulator picker switches all controls and reset identity to the
   const form=page.locator('form[data-simulator]');
   assert.equal(await form.getAttribute('data-simulator'),'sim-2');
   assert.equal(await form.locator('[name="scenario"]').inputValue(),'outcome_unknown');
-  assert.equal(await form.locator('[name="wireless_profile"]').inputValue(),'hallway_slow_link');
+  assert.equal(await form.locator('[name="wireless_profile"]').inputValue(),'agentlab_realistic');
   assert.equal(await form.locator('[name="battery_state"]').inputValue(),'observed_sample');
+  assert.equal(await form.locator('[name="travel_rate_percent_per_second"]').inputValue(),'3');
+  assert.equal(await form.locator('[name="battery_percent_estimate"]').inputValue(),'42');
+
+  await picker.selectOption('sim-1');
+  assert.equal(await form.getAttribute('data-simulator'),'sim-1');
+  assert.equal(await form.locator('[name="travel_rate_percent_per_second"]').inputValue(),'2');
+  assert.equal(await form.locator('[name="battery_percent_estimate"]').inputValue(),'0');
+  await picker.selectOption('sim-2');
+  assert.equal(await form.locator('[name="scenario"]').inputValue(),'outcome_unknown');
+  assert.equal(await form.locator('[name="travel_rate_percent_per_second"]').inputValue(),'3');
+  assert.equal(await form.locator('[name="battery_percent_estimate"]').inputValue(),'42');
+
+  const estimate=form.locator('[name="battery_percent_estimate"]');
+  const rate=form.locator('[name="travel_rate_percent_per_second"]');
+  assert.equal(await estimate.getAttribute('required'),'');
+  assert.equal(await estimate.getAttribute('min'),'0');
+  assert.equal(await estimate.getAttribute('max'),'100');
+  assert.equal(await estimate.getAttribute('step'),'1');
+  assert.equal(await rate.getAttribute('required'),'');
+  assert.equal(await rate.getAttribute('min'),'1');
+  assert.equal(await rate.getAttribute('max'),'10');
+  assert.equal(await rate.getAttribute('step'),'1');
+  assert.equal(await estimate.evaluate(node=>(node as HTMLInputElement).checkValidity()),true);
+  await estimate.fill('');
+  await form.evaluate(node=>node.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})));
+  await page.waitForTimeout(50);
+  assert.equal(submissions.length,0);
+  assert.notEqual(await estimate.evaluate(node=>(node as HTMLInputElement).validationMessage),'');
+  await estimate.fill('42.5');
+  await form.evaluate(node=>node.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})));
+  await page.waitForTimeout(50);
+  assert.equal(submissions.length,0);
+  assert.notEqual(await estimate.evaluate(node=>(node as HTMLInputElement).validationMessage),'');
+  await estimate.fill('42');
+  await form.getByRole('button',{name:'Apply settings to selected simulator'}).click();
+  await page.getByRole('status').filter({hasText:'Simulator settings saved.'}).waitFor();
+  assert.deepEqual(applied,{
+   scenario:'outcome_unknown',
+   wireless_profile:'agentlab_realistic',
+   battery_state:'observed_sample',
+   travel_rate_percent_per_second:3,
+   battery_percent_estimate:42,
+  });
+  assert.equal(submissions.length,1);
   assert.equal(await page.locator('[data-action="sim-reset:sim-2"]').count(),1);
  }finally{await page.close();}
 });

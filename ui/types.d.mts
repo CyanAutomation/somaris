@@ -349,6 +349,8 @@ export interface Simulator {
   scenario?: string;
   wireless_profile?: string;
   battery_state?: string;
+  battery_percent_estimate?: number;
+  travel_rate_percent_per_second?: number;
 }
 
 export interface SnackbarAction {

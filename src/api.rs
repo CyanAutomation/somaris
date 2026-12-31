@@ -34,6 +34,11 @@ use crate::{
     },
     rooms::{Room, RoomDirectory, RoomError, RoomId, RoomPresentation, validate_room_name},
     settings::{self, SettingsDocument},
+    simulator::{
+        BatteryState, MAX_SIMULATOR_TRAVEL_RATE_PERCENT_PER_SECOND,
+        MIN_SIMULATOR_TRAVEL_RATE_PERCENT_PER_SECOND, SimulatorProfile, SimulatorScenario,
+        WirelessProfile,
+    },
     startup_config::{
         ApplicationMode, DemoScenarioTemplate, StartupConfigStatus,
         load_configured_from_environment, resolved_demo_mode,
@@ -503,10 +508,13 @@ enum CalibrationSessionStatus {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(default)]
 struct SimulatorConfig {
     scenario: SimulatorScenario,
     wireless_profile: WirelessProfile,
     battery_state: BatteryState,
+    battery_percent_estimate: u8,
+    travel_rate_percent_per_second: u8,
     connection_delay_ms: u64,
     write_response_delay_ms: u64,
     telemetry_paused: bool,
@@ -2274,14 +2282,45 @@ impl Default for AppState {
 
 impl Default for SimulatorConfig {
     fn default() -> Self {
+        let profile = SimulatorProfile::default();
+        let (connection_delay_ms, write_response_delay_ms) =
+            simulator_profile_delays(profile.wireless_profile);
         Self {
-            scenario: SimulatorScenario::Normal,
-            wireless_profile: WirelessProfile::HallwayObserved,
-            battery_state: BatteryState::Unavailable,
-            connection_delay_ms: 80,
-            write_response_delay_ms: 72,
-            telemetry_paused: false,
+            scenario: profile.scenario,
+            wireless_profile: profile.wireless_profile,
+            battery_state: profile.battery_state,
+            battery_percent_estimate: profile.battery_percent_estimate,
+            travel_rate_percent_per_second: profile.travel_rate_percent_per_second,
+            connection_delay_ms,
+            write_response_delay_ms,
+            telemetry_paused: profile.scenario == SimulatorScenario::TelemetryPaused,
         }
+    }
+}
+
+impl From<SimulatorProfile> for SimulatorConfig {
+    fn from(profile: SimulatorProfile) -> Self {
+        let (connection_delay_ms, write_response_delay_ms) =
+            simulator_profile_delays(profile.wireless_profile);
+        Self {
+            scenario: profile.scenario,
+            wireless_profile: profile.wireless_profile,
+            battery_state: profile.battery_state,
+            battery_percent_estimate: profile.battery_percent_estimate,
+            travel_rate_percent_per_second: profile.travel_rate_percent_per_second,
+            connection_delay_ms,
+            write_response_delay_ms,
+            telemetry_paused: profile.scenario == SimulatorScenario::TelemetryPaused,
+        }
+    }
+}
+
+fn simulator_profile_delays(profile: WirelessProfile) -> (u64, u64) {
+    match profile {
+        WirelessProfile::Standard => (0, 0),
+        WirelessProfile::HallwayObserved => (80, 72),
+        WirelessProfile::HallwaySlowLink => (702, 72),
+        WirelessProfile::AgentlabRealistic => (1_440, 109),
     }
 }
 
@@ -3426,9 +3465,34 @@ async fn set_simulator_scenario_for(
         Ok(value) => value,
         Err(response) => return *response,
     };
+    if request.travel_rate_percent_per_second.is_some_and(|rate| {
+        !is_bounded_simulator_integer(
+            rate,
+            MIN_SIMULATOR_TRAVEL_RATE_PERCENT_PER_SECOND,
+            MAX_SIMULATOR_TRAVEL_RATE_PERCENT_PER_SECOND,
+        )
+    }) {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_travel_rate",
+            "travel_rate_percent_per_second must be from 1 to 10.",
+        );
+    }
+    if request
+        .battery_percent_estimate
+        .is_some_and(|estimate| !is_bounded_simulator_integer(estimate, 0, 100))
+    {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_battery_estimate",
+            "battery_percent_estimate must be from 0 to 100.",
+        );
+    }
     if request.scenario.is_none()
         && request.wireless_profile.is_none()
         && request.battery_state.is_none()
+        && request.travel_rate_percent_per_second.is_none()
+        && request.battery_percent_estimate.is_none()
     {
         return error_response(
             StatusCode::BAD_REQUEST,
@@ -3461,17 +3525,25 @@ async fn set_simulator_scenario_for(
     }
     if let Some(profile) = request.wireless_profile {
         config.wireless_profile = profile;
-        (config.connection_delay_ms, config.write_response_delay_ms) = match profile {
-            WirelessProfile::Standard => (0, 0),
-            WirelessProfile::HallwayObserved => (80, 72),
-            WirelessProfile::HallwaySlowLink => (702, 72),
-            WirelessProfile::AgentlabRealistic => (1_440, 109),
-        };
+        (config.connection_delay_ms, config.write_response_delay_ms) =
+            simulator_profile_delays(profile);
         device.rssi_dbm = simulator_rssi(profile, Utc::now());
+    }
+    if let Some(travel_rate) = request.travel_rate_percent_per_second {
+        config.travel_rate_percent_per_second = travel_rate as u8;
+    }
+    if let Some(estimate) = request.battery_percent_estimate {
+        config.battery_percent_estimate = estimate as u8;
     }
     if let Some(battery_state) = request.battery_state {
         config.battery_state = battery_state;
-        device.battery = simulator_battery_telemetry(battery_state, Utc::now());
+    }
+    if request.battery_state.is_some() || request.battery_percent_estimate.is_some() {
+        device.battery = simulator_battery_telemetry(
+            config.battery_state,
+            config.battery_percent_estimate,
+            Utc::now(),
+        );
     }
     let subject = device.advertised_name.clone();
     let detail = [
@@ -3484,6 +3556,12 @@ async fn set_simulator_scenario_for(
         request
             .battery_state
             .map(|value| format!("Battery: {}", serialized_variant(value))),
+        request
+            .travel_rate_percent_per_second
+            .map(|value| format!("Travel rate: {}% per second", value as u8)),
+        request
+            .battery_percent_estimate
+            .map(|value| format!("Synthetic battery estimate: {}%", value as u8)),
     ]
     .into_iter()
     .flatten()
@@ -3956,39 +4034,18 @@ struct HistoryValidator<'a> {
     has_more: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum SimulatorScenario {
-    Normal,
-    PreWriteFailure,
-    OutcomeUnknown,
-    GattWriteError,
-    TelemetryPaused,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum WirelessProfile {
-    Standard,
-    HallwayObserved,
-    HallwaySlowLink,
-    AgentlabRealistic,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum BatteryState {
-    Unsupported,
-    Unavailable,
-    ObservedSample,
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SimulatorScenarioRequest {
     scenario: Option<SimulatorScenario>,
     wireless_profile: Option<WirelessProfile>,
     battery_state: Option<BatteryState>,
+    travel_rate_percent_per_second: Option<f64>,
+    battery_percent_estimate: Option<f64>,
+}
+
+fn is_bounded_simulator_integer(value: f64, minimum: u8, maximum: u8) -> bool {
+    value.is_finite() && value.fract() == 0.0 && (minimum as f64..=maximum as f64).contains(&value)
 }
 
 #[derive(Debug, Deserialize)]
@@ -4004,6 +4061,8 @@ struct SimulatorStatus {
     scenario: SimulatorScenario,
     wireless_profile: WirelessProfile,
     battery_state: BatteryState,
+    battery_percent_estimate: u8,
+    travel_rate_percent_per_second: u8,
     connection_delay_ms: u64,
     write_response_delay_ms: u64,
     telemetry_paused: bool,
@@ -4933,7 +4992,7 @@ fn make_simulated_device(id: &str, name: &str, now: DateTime<Utc>) -> Device {
         position_status: PositionStatus::Observed,
         position: Some(position_value(100, 100, now, Source::Simulator)),
         movement_status: MovementStatus::AtTarget,
-        battery: simulator_battery_telemetry(BatteryState::Unavailable, now),
+        battery: simulator_battery_telemetry(BatteryState::Unavailable, 100, now),
     }
 }
 
@@ -4983,15 +5042,15 @@ fn seed_demo_household(inner: &mut Inner, now: DateTime<Utc>, template: &DemoSce
         .iter()
         .find(|device| device.id == SIMULATOR_ID)
         .expect("validated demo template includes simulator-1");
-    inner.simulator = demo_template_device(primary, now);
-    inner.simulator_config = SimulatorConfig::default();
+    (inner.simulator, inner.simulator_config) = demo_template_device(primary, now);
     let secondary = template
         .devices
         .iter()
         .find(|device| device.id == SECOND_SIMULATOR_ID)
         .expect("validated demo template includes simulator-2");
-    inner.simulator_two = Some(demo_template_device(secondary, now));
-    inner.simulator_two_config = Some(SimulatorConfig::default());
+    let (secondary_device, secondary_config) = demo_template_device(secondary, now);
+    inner.simulator_two = Some(secondary_device);
+    inner.simulator_two_config = Some(secondary_config);
     inner.extra_simulators.clear();
     for simulator_id in DEMO_SIMULATOR_IDS.iter().skip(2) {
         if let Some(definition) = template
@@ -4999,13 +5058,10 @@ fn seed_demo_household(inner: &mut Inner, now: DateTime<Utc>, template: &DemoSce
             .iter()
             .find(|device| device.id == *simulator_id)
         {
-            inner.extra_simulators.insert(
-                definition.id.clone(),
-                ExtraSimulator {
-                    device: demo_template_device(definition, now),
-                    config: SimulatorConfig::default(),
-                },
-            );
+            let (device, config) = demo_template_device(definition, now);
+            inner
+                .extra_simulators
+                .insert(definition.id.clone(), ExtraSimulator { device, config });
         }
     }
 
@@ -5052,7 +5108,11 @@ fn seed_demo_household(inner: &mut Inner, now: DateTime<Utc>, template: &DemoSce
 fn demo_template_device(
     definition: &crate::startup_config::DemoDeviceTemplate,
     now: DateTime<Utc>,
-) -> Device {
+) -> (Device, SimulatorConfig) {
+    let config = definition
+        .simulator_profile
+        .map(SimulatorConfig::from)
+        .unwrap_or_default();
     let mut device = make_simulated_device(&definition.id, &definition.name, now);
     set_simulator_position(
         &mut device,
@@ -5060,7 +5120,12 @@ fn demo_template_device(
         definition.position_closed_percent,
         now,
     );
-    device
+    if definition.simulator_profile.is_some() {
+        device.rssi_dbm = simulator_rssi(config.wireless_profile, now);
+    }
+    device.battery =
+        simulator_battery_telemetry(config.battery_state, config.battery_percent_estimate, now);
+    (device, config)
 }
 
 fn set_simulator_position(
@@ -5161,7 +5226,8 @@ fn refresh_simulator_after_start(
     if let Some(position) = device.position.as_mut() {
         position.observed_at = now;
     }
-    device.battery = simulator_battery_telemetry(config.battery_state, now);
+    device.battery =
+        simulator_battery_telemetry(config.battery_state, config.battery_percent_estimate, now);
 }
 
 fn position_value(
@@ -5249,6 +5315,8 @@ fn simulator_status(device: &Device, config: &SimulatorConfig) -> SimulatorStatu
         scenario: config.scenario,
         wireless_profile: config.wireless_profile,
         battery_state: config.battery_state,
+        battery_percent_estimate: config.battery_percent_estimate,
+        travel_rate_percent_per_second: config.travel_rate_percent_per_second,
         connection_delay_ms: config.connection_delay_ms,
         write_response_delay_ms: config.write_response_delay_ms,
         telemetry_paused: config.telemetry_paused,
@@ -5396,12 +5464,12 @@ fn advance_simulator(device: &mut Device, config: &SimulatorConfig, now: DateTim
         if position.current_closed_percent < position.target_closed_percent {
             position.current_closed_percent = position
                 .current_closed_percent
-                .saturating_add(1)
+                .saturating_add(config.travel_rate_percent_per_second)
                 .min(position.target_closed_percent);
         } else if position.current_closed_percent > position.target_closed_percent {
             position.current_closed_percent = position
                 .current_closed_percent
-                .saturating_sub(1)
+                .saturating_sub(config.travel_rate_percent_per_second)
                 .max(position.target_closed_percent);
         }
         position.observed_at = now;
@@ -5500,7 +5568,11 @@ fn simulated_manufacturer_payload(
     payload
 }
 
-fn simulator_battery_telemetry(state: BatteryState, now: DateTime<Utc>) -> BatteryTelemetry {
+fn simulator_battery_telemetry(
+    state: BatteryState,
+    percent_estimate: u8,
+    now: DateTime<Utc>,
+) -> BatteryTelemetry {
     match state {
         BatteryState::Unsupported => BatteryTelemetry {
             status: BatteryStatus::Unsupported,
@@ -5514,8 +5586,8 @@ fn simulator_battery_telemetry(state: BatteryState, now: DateTime<Utc>) -> Batte
         },
         BatteryState::Unavailable => BatteryTelemetry {
             status: BatteryStatus::Unavailable,
-            voltage_mv: Some(4210),
-            percent_estimate: Some(100),
+            voltage_mv: (percent_estimate == 100).then_some(4210),
+            percent_estimate: Some(percent_estimate),
             observed_at: Some(now - ChronoDuration::minutes(40)),
             last_attempt_at: Some(now - ChronoDuration::minutes(10)),
             error_code: Some("device_disconnected_during_service_resolution".into()),
@@ -5524,8 +5596,8 @@ fn simulator_battery_telemetry(state: BatteryState, now: DateTime<Utc>) -> Batte
         },
         BatteryState::ObservedSample => BatteryTelemetry {
             status: BatteryStatus::Observed,
-            voltage_mv: Some(4230),
-            percent_estimate: Some(100),
+            voltage_mv: (percent_estimate == 100).then_some(4230),
+            percent_estimate: Some(percent_estimate),
             observed_at: Some(now),
             last_attempt_at: Some(now),
             error_code: None,
@@ -13580,9 +13652,24 @@ mod security_hardening_tests {
     #[tokio::test]
     async fn configured_demo_template_is_cloned_for_each_session_and_used_by_reset() {
         let mut template = DemoScenarioTemplate::built_in();
+        let (legacy_device, _) = demo_template_device(&template.devices[0], Utc::now());
+        assert_eq!(legacy_device.rssi_dbm, -84);
         template.scenario_id = "qa-household".into();
         template.devices[0].name = "QA Living Room Window".into();
         template.devices[0].position_closed_percent = 20;
+        template.devices[0].simulator_profile = Some(SimulatorProfile {
+            scenario: SimulatorScenario::TelemetryPaused,
+            wireless_profile: WirelessProfile::Standard,
+            battery_state: BatteryState::ObservedSample,
+            battery_percent_estimate: 42,
+            travel_rate_percent_per_second: 3,
+        });
+        template.devices[1].simulator_profile = Some(SimulatorProfile {
+            wireless_profile: WirelessProfile::AgentlabRealistic,
+            battery_percent_estimate: 76,
+            travel_rate_percent_per_second: 5,
+            ..SimulatorProfile::default()
+        });
         template.rooms[0].name = "QA Living Room".into();
         template.validate().unwrap();
         let mut service = AppState::new();
@@ -13610,6 +13697,17 @@ mod security_hardening_tests {
             );
             assert_eq!(first_inner.rooms.list()[0].name, "QA Living Room");
             assert_eq!(
+                first_inner.simulator_config.wireless_profile,
+                WirelessProfile::Standard
+            );
+            assert!(first_inner.simulator_config.telemetry_paused);
+            assert_eq!(first_inner.simulator.rssi_dbm, -60);
+            assert_eq!(
+                first_inner.simulator_config.travel_rate_percent_per_second,
+                3
+            );
+            assert_eq!(first_inner.simulator.battery.percent_estimate, Some(42));
+            assert_eq!(
                 second_inner
                     .simulator
                     .position
@@ -13618,10 +13716,40 @@ mod security_hardening_tests {
                     .current_closed_percent,
                 20
             );
+            assert_eq!(
+                second_inner.simulator_config.wireless_profile,
+                WirelessProfile::Standard
+            );
+            assert_eq!(
+                second_inner
+                    .simulator_two_config
+                    .as_ref()
+                    .unwrap()
+                    .wireless_profile,
+                WirelessProfile::AgentlabRealistic
+            );
+            assert_eq!(
+                second_inner
+                    .simulator_two_config
+                    .as_ref()
+                    .unwrap()
+                    .travel_rate_percent_per_second,
+                5
+            );
+            assert_eq!(
+                second_inner
+                    .simulator_two
+                    .as_ref()
+                    .unwrap()
+                    .battery
+                    .percent_estimate,
+                Some(76)
+            );
         }
         {
             let mut first_inner = first.inner.lock().await;
             set_simulator_position(&mut first_inner.simulator, 0, 0, Utc::now());
+            first_inner.simulator_config.travel_rate_percent_per_second = 9;
         }
         assert_eq!(
             second
@@ -13634,6 +13762,15 @@ mod security_hardening_tests {
                 .unwrap()
                 .current_closed_percent,
             20
+        );
+        assert_eq!(
+            second
+                .inner
+                .lock()
+                .await
+                .simulator_config
+                .travel_rate_percent_per_second,
+            3
         );
 
         let response = reset_demo(RequestState(first.clone())).await;
@@ -13654,6 +13791,32 @@ mod security_hardening_tests {
         );
         assert_eq!(first_inner.rooms.list()[0].name, "QA Living Room");
         assert_eq!(first_inner.enrollments.len(), DEMO_SIMULATOR_IDS.len());
+        assert_eq!(
+            first_inner.simulator_config.wireless_profile,
+            WirelessProfile::Standard
+        );
+        assert!(first_inner.simulator_config.telemetry_paused);
+        assert_eq!(
+            first_inner.simulator_config.travel_rate_percent_per_second,
+            3
+        );
+        assert_eq!(first_inner.simulator.battery.percent_estimate, Some(42));
+        assert_eq!(
+            first_inner
+                .simulator_two_config
+                .as_ref()
+                .unwrap()
+                .wireless_profile,
+            WirelessProfile::AgentlabRealistic
+        );
+        assert_eq!(
+            first_inner
+                .simulator_two_config
+                .as_ref()
+                .unwrap()
+                .travel_rate_percent_per_second,
+            5
+        );
     }
 
     #[test]
@@ -14492,7 +14655,7 @@ mod security_hardening_tests {
     #[test]
     fn battery_retry_schedule_distinguishes_unavailable_from_success() {
         let now = Utc::now();
-        let mut battery = simulator_battery_telemetry(BatteryState::Unavailable, now);
+        let mut battery = simulator_battery_telemetry(BatteryState::Unavailable, 100, now);
         battery.last_attempt_at = None;
         assert!(battery_read_due(&battery, now));
         battery.last_attempt_at = Some(now);
@@ -14532,6 +14695,35 @@ mod security_hardening_tests {
         assert_eq!(decoded.advertised_name, "Study Blinds1");
         assert_eq!(decoded.current_closed_percent, 23);
         assert_eq!(decoded.target_closed_percent, 57);
+    }
+
+    #[test]
+    fn simulator_uses_the_configured_travel_rate_for_each_tick() {
+        let now = Utc::now();
+        let mut device = make_simulated_device(SIMULATOR_ID, SIMULATOR_NAME, now);
+        set_simulator_position(&mut device, 100, 89, now);
+        let config = SimulatorConfig {
+            travel_rate_percent_per_second: 3,
+            ..SimulatorConfig::default()
+        };
+
+        advance_simulator(&mut device, &config, now + ChronoDuration::seconds(1));
+
+        let position = device
+            .position
+            .expect("simulator position remains available");
+        assert_eq!(position.current_closed_percent, 97);
+        assert_eq!(position.target_closed_percent, 89);
+    }
+
+    #[test]
+    fn simulator_numeric_settings_require_finite_integers_within_bounds() {
+        assert!(is_bounded_simulator_integer(0.0, 0, 100));
+        assert!(is_bounded_simulator_integer(10.0, 1, 10));
+        assert!(!is_bounded_simulator_integer(f64::NAN, 0, 100));
+        assert!(!is_bounded_simulator_integer(f64::INFINITY, 0, 100));
+        assert!(!is_bounded_simulator_integer(42.5, 0, 100));
+        assert!(!is_bounded_simulator_integer(11.0, 1, 10));
     }
 
     async fn fill_registry(state: &AppState) {

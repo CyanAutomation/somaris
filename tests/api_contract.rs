@@ -740,7 +740,7 @@ async fn position_commands_validate_targets_and_preserve_idempotency() {
         .find(|device| device["enrollment"]["id"] == enrollment_id)
         .unwrap();
     assert_eq!(device["capabilities"]["set_position"], true);
-    assert_eq!(device["capabilities"]["set_motor_speed"], true);
+    assert_eq!(device["capabilities"]["set_motor_speed"], false);
     assert_eq!(device["capabilities"]["calibrate_endpoints"], true);
     assert_eq!(device["position"]["target_closed_percent"], 50);
     assert_eq!(device["requested_position_closed_percent"], 50);
@@ -939,7 +939,7 @@ async fn motor_speed_and_endpoint_calibration_are_typed_and_sequenced() {
         assert_eq!(error.unwrap()["error"]["code"], expected);
     }
 
-    let (status, _, response) = request(
+    let (status, _, unsupported_speed) = request(
         &app,
         Method::POST,
         &command_url,
@@ -947,28 +947,10 @@ async fn motor_speed_and_endpoint_calibration_are_typed_and_sequenced() {
         Some(json!({"action": "set_motor_speed", "motor_speed_percent": 37})),
     )
     .await;
-    assert_eq!(status, StatusCode::ACCEPTED);
-    let command = response.unwrap()["data"].clone();
-    assert_eq!(command["motor_speed_percent"], 37);
+    assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(
-        wait_for_command(&app, command["id"].as_str().unwrap()).await["status"],
-        "write_acknowledged"
-    );
-
-    let (status, _, response) = request(
-        &app,
-        Method::POST,
-        &command_url,
-        &[("idempotency-key", "speed-zero")],
-        Some(json!({"action": "set_motor_speed", "motor_speed_percent": 0})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::ACCEPTED);
-    let command = response.unwrap()["data"].clone();
-    assert_eq!(command["motor_speed_percent"], 0);
-    assert_eq!(
-        wait_for_command(&app, command["id"].as_str().unwrap()).await["status"],
-        "write_acknowledged"
+        unsupported_speed.unwrap()["error"]["code"],
+        "unsupported_action"
     );
 
     let (status, _, before_start) = request(
@@ -1985,6 +1967,26 @@ async fn documented_routes_are_registered_and_openapi_paths_are_complete() {
         contract["components"]["schemas"]["SimulatorStatus"]["properties"]["write_response_delay_ms"]
             ["maximum"],
         699
+    );
+    assert_eq!(
+        contract["components"]["schemas"]["SimulatorStatus"]["properties"]["travel_rate_percent_per_second"]
+            ["minimum"],
+        1
+    );
+    assert_eq!(
+        contract["components"]["schemas"]["SimulatorStatus"]["properties"]["travel_rate_percent_per_second"]
+            ["maximum"],
+        10
+    );
+    assert_eq!(
+        contract["components"]["schemas"]["SimulatorStatus"]["properties"]["battery_percent_estimate"]
+            ["maximum"],
+        100
+    );
+    assert_eq!(
+        contract["components"]["schemas"]["SimulatorScenarioRequest"]["properties"]["travel_rate_percent_per_second"]
+            ["minimum"],
+        1
     );
     let command_request = &contract["components"]["schemas"]["CommandRequest"];
     assert_eq!(
