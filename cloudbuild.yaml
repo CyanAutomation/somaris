@@ -58,7 +58,7 @@ steps:
       - --memory
       - 512Mi
       - --set-env-vars
-      - SOMARIS_DEMO_MODE=true
+      - SOMARIS_DEMO_MODE=true,SOMARIS_HARDWARE_DISABLED=true
     waitFor:
       - build-and-push
 

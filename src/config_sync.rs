@@ -127,17 +127,25 @@ pub trait ConfigHttpTransport: Send + Sync {
 
 pub struct ReqwestConfigTransport {
     client: Client,
+    max_bytes: usize,
 }
 
 impl ReqwestConfigTransport {
     pub fn new() -> Result<Self, ConfigSyncError> {
+        Self::with_max_bytes(MAX_PORTABLE_CONFIG_BYTES)
+    }
+
+    pub fn with_max_bytes(max_bytes: usize) -> Result<Self, ConfigSyncError> {
+        if max_bytes == 0 || max_bytes > MAX_PORTABLE_CONFIG_BYTES {
+            return Err(ConfigSyncError::TooLarge);
+        }
         let client = Client::builder()
             .timeout(CONFIG_SYNC_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .build()
             .map_err(|_| ConfigSyncError::Network)?;
-        Ok(Self { client })
+        Ok(Self { client, max_bytes })
     }
 }
 
@@ -177,7 +185,7 @@ impl ConfigHttpTransport for ReqwestConfigTransport {
         let mut stream = response.bytes_stream();
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|_| ConfigSyncError::Network)?;
-            if body.len().saturating_add(chunk.len()) > MAX_PORTABLE_CONFIG_BYTES {
+            if body.len().saturating_add(chunk.len()) > self.max_bytes {
                 return Err(ConfigSyncError::TooLarge);
             }
             body.extend_from_slice(&chunk);
@@ -1128,7 +1136,10 @@ mod tests {
             .resolve_to_addrs("raw.githubusercontent.com", &[address])
             .build()
             .unwrap();
-        let transport = ReqwestConfigTransport { client };
+        let transport = ReqwestConfigTransport {
+            client,
+            max_bytes: MAX_PORTABLE_CONFIG_BYTES,
+        };
         let url = Url::parse(&format!(
             "http://raw.githubusercontent.com:{}/example/config/commit/config.json",
             address.port()

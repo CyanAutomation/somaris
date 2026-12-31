@@ -34,6 +34,10 @@ use crate::{
     },
     rooms::{Room, RoomDirectory, RoomError, RoomId, RoomPresentation, validate_room_name},
     settings::{self, SettingsDocument},
+    startup_config::{
+        ApplicationMode, DemoScenarioTemplate, StartupConfigStatus,
+        load_configured_from_environment, resolved_demo_mode,
+    },
 };
 use axum::{
     Json, Router,
@@ -215,6 +219,19 @@ fn invalid_configuration(message: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
 
+fn parse_hardware_disabled_environment() -> io::Result<bool> {
+    let Some(value) = std::env::var_os("SOMARIS_HARDWARE_DISABLED") else {
+        return Ok(false);
+    };
+    match value.to_string_lossy().trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "on" => Ok(true),
+        "0" | "false" | "off" => Ok(false),
+        _ => Err(invalid_configuration(
+            "SOMARIS_HARDWARE_DISABLED must be true or false".into(),
+        )),
+    }
+}
+
 #[derive(Clone)]
 pub struct AppState {
     inner: Arc<Mutex<Inner>>,
@@ -250,11 +267,25 @@ pub struct AppState {
     config_sync: ConfigSyncRuntime,
     state_changes: StateChangePublisher,
     demo_mode: bool,
+    hardware_disabled: bool,
+    startup_config_status: StartupConfigStatus,
+    demo_template: DemoScenarioTemplate,
     demo_sessions: Option<Arc<Mutex<DemoSessionStore>>>,
     background_cancel: watch::Sender<bool>,
     retained_command_limit: usize,
     retained_batch_limit: usize,
     history_limit: Arc<std::sync::RwLock<usize>>,
+}
+
+struct AppStartupInputs {
+    selection: Option<crate::startup_config::StartupSelection>,
+    legacy_demo_override: bool,
+    hardware_disabled: bool,
+    data_directory: Option<PathBuf>,
+    explicit_history_path: Option<PathBuf>,
+    settings_environment: HashMap<String, String>,
+    driver: Option<Arc<dyn BlindDriver>>,
+    ble_adapter: Option<Arc<dyn BleAdapter>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -554,6 +585,9 @@ impl AppState {
     }
 
     async fn refresh_integration_observations(&self, only_device_id: Option<&str>, force: bool) {
+        if !self.physical_hardware_enabled() {
+            return;
+        }
         let now = Utc::now();
         let targets = {
             let inner = self.inner.lock().await;
@@ -716,9 +750,21 @@ impl AppState {
             .try_lock()
             .expect("new service state is not locked");
         inner.simulator_enabled = true;
-        seed_demo_household(&mut inner, Utc::now());
+        seed_demo_household(&mut inner, Utc::now(), &self.demo_template);
         drop(inner);
         self
+    }
+
+    /// Apply a deployment-owned policy that prevents every physical device path.
+    /// Simulator operations remain available in standard mode.
+    pub fn with_hardware_disabled(mut self) -> Self {
+        self.hardware_disabled = true;
+        self.ble_enabled = false;
+        self
+    }
+
+    fn physical_hardware_enabled(&self) -> bool {
+        !self.demo_mode && !self.hardware_disabled
     }
 
     /// Construct a demo-mode service for embedded use and deterministic tests.
@@ -738,7 +784,7 @@ impl AppState {
 
     pub fn with_ble_adapter(mut self, adapter: Arc<dyn BleAdapter>) -> Self {
         self.ble_adapter = Arc::new(RwLock::new(Some(adapter)));
-        self.ble_enabled = true;
+        self.ble_enabled = self.physical_hardware_enabled();
         self
     }
 
@@ -818,7 +864,11 @@ impl AppState {
     }
 
     pub async fn from_environment() -> io::Result<Self> {
-        let demo_mode = std::env::var("SOMARIS_DEMO_MODE")
+        // Resolve and validate the source before touching persistent settings,
+        // authentication state, adapters, or background tasks. A configured
+        // but unavailable source is a startup error, never a standard-mode fallback.
+        let startup_selection = load_configured_from_environment().await?;
+        let legacy_demo_override = std::env::var("SOMARIS_DEMO_MODE")
             .map(|value| {
                 matches!(
                     value.trim().to_ascii_lowercase().as_str(),
@@ -826,9 +876,46 @@ impl AppState {
                 )
             })
             .unwrap_or(false);
+        let hardware_disabled = parse_hardware_disabled_environment()?;
+        let data_directory = std::env::var_os("SOMARIS_DATA_DIR").map(PathBuf::from);
+        let explicit_history_path = std::env::var_os("SOMARIS_HISTORY_PATH").map(PathBuf::from);
+        Self::from_startup_selection(AppStartupInputs {
+            selection: startup_selection,
+            legacy_demo_override,
+            hardware_disabled,
+            data_directory,
+            explicit_history_path,
+            settings_environment: settings::process_environment(),
+            driver: None,
+            ble_adapter: None,
+        })
+        .await
+    }
+
+    async fn from_startup_selection(inputs: AppStartupInputs) -> io::Result<Self> {
+        let AppStartupInputs {
+            selection: startup_selection,
+            legacy_demo_override,
+            hardware_disabled,
+            data_directory,
+            explicit_history_path,
+            settings_environment,
+            driver,
+            ble_adapter,
+        } = inputs;
+        let demo_mode = resolved_demo_mode(startup_selection.as_ref(), legacy_demo_override);
+        let mut startup_config_status = startup_selection
+            .as_ref()
+            .map(|selection| selection.status.clone())
+            .unwrap_or_else(|| StartupConfigStatus::legacy(legacy_demo_override));
+        startup_config_status.legacy_demo_override = legacy_demo_override;
+        let demo_template = startup_selection
+            .map(|selection| selection.demo_template)
+            .unwrap_or_else(DemoScenarioTemplate::built_in);
         let data_path = (!demo_mode).then(|| {
-            std::env::var_os("SOMARIS_DATA_DIR")
-                .map(|path| PathBuf::from(path).join("state.json"))
+            data_directory
+                .as_ref()
+                .map(|path| path.join("state.json"))
                 .unwrap_or_else(|| PathBuf::from("data/state.json"))
         });
         let settings_path = data_path
@@ -842,12 +929,10 @@ impl AppState {
             .map(SettingsDocument::load)
             .transpose()?
             .unwrap_or_default();
-        let settings_environment = settings::process_environment();
         let resolved = settings::resolve(&settings_document, &settings_environment)
             .map_err(invalid_configuration)?;
         let values = resolved.values;
         let simulator_enabled = demo_mode || values.simulator_enabled.value;
-        let explicit_history_path = std::env::var_os("SOMARIS_HISTORY_PATH").map(PathBuf::from);
         let history_path = (!demo_mode && values.history_api_enabled.value).then(|| {
             explicit_history_path.unwrap_or_else(|| {
                 data_path
@@ -864,6 +949,9 @@ impl AppState {
             queue_wait_timeout_seconds: values.queue_wait_timeout_seconds.value as i64,
         };
         let mut state = Self::configured(simulator_enabled, history_path, data_path);
+        state.hardware_disabled = hardware_disabled;
+        state.startup_config_status = startup_config_status;
+        state.demo_template = demo_template;
         state = state
             .with_queue_config(queue_config)
             .map_err(invalid_configuration)?;
@@ -880,11 +968,18 @@ impl AppState {
         state.admin_auth = Arc::new(Mutex::new(AdminAuth::load(auth_path)?));
         if demo_mode {
             state = state.with_demo_mode();
-        } else {
+        } else if !hardware_disabled {
             state.ble_enabled = true;
+        }
+        if let Some(driver) = driver {
+            state = state.with_blind_driver(driver);
+        }
+        if let Some(adapter) = ble_adapter {
+            state = state.with_ble_adapter(adapter);
         }
         state.load_history_file().await?;
         state.load_durable_state().await?;
+        state.disable_queued_physical_commands().await?;
         state.resume_queued_commands().await;
         Ok(state)
     }
@@ -1016,6 +1111,9 @@ impl AppState {
             config_sync,
             state_changes: StateChangePublisher::default(),
             demo_mode: false,
+            hardware_disabled: false,
+            startup_config_status: StartupConfigStatus::legacy(false),
+            demo_template: DemoScenarioTemplate::built_in(),
             demo_sessions: None,
             background_cancel,
             retained_command_limit: MAX_COMMANDS,
@@ -1028,6 +1126,9 @@ impl AppState {
         let mut state = Self::configured(true, None, None);
         state.demo_mode = true;
         state.ble_enabled = false;
+        state.hardware_disabled = self.hardware_disabled;
+        state.startup_config_status = self.startup_config_status.clone();
+        state.demo_template = self.demo_template.clone();
         let queue_config = self.queue_config_snapshot();
         state.queue_config = Arc::new(std::sync::RwLock::new(queue_config));
         state.adapter_slots = Arc::new(Semaphore::new(queue_config.adapter_concurrency));
@@ -1043,7 +1144,7 @@ impl AppState {
             .inner
             .try_lock()
             .expect("new session state is not locked");
-        seed_demo_household(&mut inner, Utc::now());
+        seed_demo_household(&mut inner, Utc::now(), &state.demo_template);
         drop(inner);
         state
     }
@@ -1438,7 +1539,14 @@ impl AppState {
             inner
                 .commands
                 .values()
-                .filter(|command| command.status == CommandStatus::Queued)
+                .filter(|command| {
+                    command.status == CommandStatus::Queued
+                        && (self.physical_hardware_enabled()
+                            || inner
+                                .enrollments
+                                .get(&command.managed_device_id)
+                                .is_some_and(|enrollment| enrollment.is_simulated))
+                })
                 .map(|command| command.id.clone())
                 .collect()
         };
@@ -1449,6 +1557,46 @@ impl AppState {
                 .insert(id.clone(), BleCommandControl::new());
             tokio::spawn(process_command(self.clone(), id));
         }
+    }
+
+    async fn disable_queued_physical_commands(&self) -> io::Result<()> {
+        if !self.hardware_disabled {
+            return Ok(());
+        }
+        let mut inner = self.inner.lock().await;
+        let simulated_enrollments = inner
+            .enrollments
+            .values()
+            .filter(|enrollment| enrollment.is_simulated)
+            .map(|enrollment| enrollment.id.clone())
+            .collect::<HashSet<_>>();
+        let now = Utc::now();
+        let command_ids = inner
+            .commands
+            .values_mut()
+            .filter(|command| {
+                command.status == CommandStatus::Queued
+                    && !simulated_enrollments.contains(&command.managed_device_id)
+            })
+            .map(|command| {
+                command.status = CommandStatus::Cancelled;
+                command.completed_at = Some(now);
+                command.error_code = Some("hardware_disabled".into());
+                command.failure_stage = Some("deployment_policy".into());
+                command.write_state = WriteState::NotSent;
+                command.retryable = false;
+                command.id.clone()
+            })
+            .collect::<Vec<_>>();
+        for command_id in &command_ids {
+            update_activity_status(&mut inner, command_id, "cancelled", now);
+        }
+        if !command_ids.is_empty() {
+            self.persist(&inner).await.map_err(|_| {
+                io::Error::other("Could not persist the hardware-disabled queue state.")
+            })?;
+        }
+        Ok(())
     }
 
     pub fn spawn_background_tasks(&self) {
@@ -2725,7 +2873,7 @@ async fn reset_demo(RequestState(state): RequestState) -> Response {
     }
     {
         let mut inner = state.inner.lock().await;
-        seed_demo_household(&mut inner, Utc::now());
+        seed_demo_household(&mut inner, Utc::now(), &state.demo_template);
     }
     state.command_controls.lock().await.clear();
     state.background_read_controls.lock().await.clear();
@@ -2952,17 +3100,19 @@ async fn health(State(state): State<AppState>) -> Response {
     let scanner_status = inner.scanner.status.clone();
     let bluetooth_adapter_ready = inner.scanner.adapter_available;
     let simulator_ready = inner.simulator_enabled;
-    let status = if (state.demo_mode && simulator_ready) || bluetooth_adapter_ready {
-        "healthy"
+    let ready = if state.physical_hardware_enabled() {
+        bluetooth_adapter_ready
     } else {
-        "degraded"
+        simulator_ready
     };
+    let status = if ready { "healthy" } else { "degraded" };
     let data = HealthData {
         status: status.to_owned(),
         scanner_status,
         demo_mode: state.demo_mode,
         simulator_ready,
         bluetooth_adapter_ready,
+        runtime: runtime_info(&state),
         generated_at: Utc::now(),
     };
     Json(envelope(data, None)).into_response()
@@ -2972,13 +3122,18 @@ async fn ready(State(state): State<AppState>) -> Response {
     let inner = state.inner.lock().await;
     let bluetooth_adapter_ready = inner.scanner.adapter_available;
     let simulator_ready = inner.simulator_enabled;
-    let ready = (state.demo_mode && simulator_ready) || bluetooth_adapter_ready;
+    let ready = if state.physical_hardware_enabled() {
+        bluetooth_adapter_ready
+    } else {
+        simulator_ready
+    };
     let data = HealthData {
         status: if ready { "healthy" } else { "degraded" }.to_owned(),
         scanner_status: inner.scanner.status.clone(),
         demo_mode: state.demo_mode,
         simulator_ready,
         bluetooth_adapter_ready,
+        runtime: runtime_info(&state),
         generated_at: Utc::now(),
     };
     let status = if ready {
@@ -2995,6 +3150,7 @@ async fn demo_info(State(state): State<AppState>) -> Response {
         demo_mode: state.demo_mode,
         simulator_ready: inner.simulator_enabled,
         bluetooth_adapter_ready: inner.scanner.adapter_available,
+        runtime: runtime_info(&state),
     };
     Json(envelope(data, None)).into_response()
 }
@@ -3019,6 +3175,7 @@ async fn diagnostics(RequestState(state): RequestState, headers: HeaderMap) -> R
         history_enabled: state.history_api_enabled.load(Ordering::Acquire),
         demo_mode: state.demo_mode,
         simulator_ready: inner.simulator_enabled,
+        runtime: runtime_info(&state),
         scanner: ScannerDiagnostics {
             status: inner.scanner.status.clone(),
             adapter_available: inner.scanner.adapter_available,
@@ -3046,6 +3203,7 @@ async fn diagnostics(RequestState(state): RequestState, headers: HeaderMap) -> R
         history_enabled: data.history_enabled,
         demo_mode: data.demo_mode,
         simulator_ready: data.simulator_ready,
+        runtime: &data.runtime,
         scanner: &data.scanner,
         registry: &data.registry,
     };
@@ -3606,12 +3764,34 @@ struct ApiError {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+struct RuntimeInfo {
+    mode: ApplicationMode,
+    hardware_enabled: bool,
+    hardware_disabled_by_policy: bool,
+    startup_config: StartupConfigStatus,
+}
+
+fn runtime_info(state: &AppState) -> RuntimeInfo {
+    RuntimeInfo {
+        mode: if state.demo_mode {
+            ApplicationMode::Demo
+        } else {
+            ApplicationMode::Standard
+        },
+        hardware_enabled: state.physical_hardware_enabled(),
+        hardware_disabled_by_policy: state.hardware_disabled,
+        startup_config: state.startup_config_status.clone(),
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct HealthData {
     status: String,
     scanner_status: String,
     demo_mode: bool,
     simulator_ready: bool,
     bluetooth_adapter_ready: bool,
+    runtime: RuntimeInfo,
     generated_at: DateTime<Utc>,
 }
 
@@ -3620,6 +3800,7 @@ struct DemoModeInfo {
     demo_mode: bool,
     simulator_ready: bool,
     bluetooth_adapter_ready: bool,
+    runtime: RuntimeInfo,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3641,6 +3822,7 @@ struct Diagnostics {
     history_enabled: bool,
     demo_mode: bool,
     simulator_ready: bool,
+    runtime: RuntimeInfo,
     scanner: ScannerDiagnostics,
     registry: RegistryDiagnostics,
 }
@@ -3651,6 +3833,7 @@ struct DiagnosticsValidator<'a> {
     history_enabled: bool,
     demo_mode: bool,
     simulator_ready: bool,
+    runtime: &'a RuntimeInfo,
     scanner: &'a ScannerDiagnostics,
     registry: &'a RegistryDiagnostics,
 }
@@ -4793,70 +4976,61 @@ fn migrate_legacy_room_assignments(inner: &mut Inner) -> Result<(), String> {
     Ok(())
 }
 
-fn seed_demo_household(inner: &mut Inner, now: DateTime<Utc>) {
-    let fixtures = [
-        (SIMULATOR_ID, "Living Room — Main Window", "Living Room", 75),
-        (
-            SECOND_SIMULATOR_ID,
-            "Living Room — Side Window",
-            "Living Room",
-            50,
-        ),
-        ("simulator-3", "Bedroom — Blackout Blind", "Bedroom", 100),
-        ("simulator-4", "Study — Desk Window", "Study", 25),
-    ];
+fn seed_demo_household(inner: &mut Inner, now: DateTime<Utc>, template: &DemoScenarioTemplate) {
     inner.simulator_enabled = true;
-    retarget_simulated_device(&mut inner.simulator, SIMULATOR_ID, fixtures[0].1);
-    if inner.simulator_two.is_none() {
-        inner.simulator_two = Some(make_simulated_device(
-            SECOND_SIMULATOR_ID,
-            fixtures[1].1,
-            now,
-        ));
-    }
-    if let Some(device) = inner.simulator_two.as_mut() {
-        retarget_simulated_device(device, SECOND_SIMULATOR_ID, fixtures[1].1);
-    }
+    let primary = template
+        .devices
+        .iter()
+        .find(|device| device.id == SIMULATOR_ID)
+        .expect("validated demo template includes simulator-1");
+    inner.simulator = demo_template_device(primary, now);
     inner.simulator_config = SimulatorConfig::default();
+    let secondary = template
+        .devices
+        .iter()
+        .find(|device| device.id == SECOND_SIMULATOR_ID)
+        .expect("validated demo template includes simulator-2");
+    inner.simulator_two = Some(demo_template_device(secondary, now));
     inner.simulator_two_config = Some(SimulatorConfig::default());
     inner.extra_simulators.clear();
-    for (id, name, _, _) in fixtures.iter().skip(2) {
-        inner.extra_simulators.insert(
-            (*id).to_owned(),
-            ExtraSimulator {
-                device: make_simulated_device(id, name, now),
-                config: SimulatorConfig::default(),
-            },
-        );
-    }
-    for (id, _, _, position) in fixtures {
-        if let Some((device, _)) = simulator_by_id_mut(inner, id) {
-            set_simulator_position(device, position, position, now);
+    for simulator_id in DEMO_SIMULATOR_IDS.iter().skip(2) {
+        if let Some(definition) = template
+            .devices
+            .iter()
+            .find(|device| device.id == *simulator_id)
+        {
+            inner.extra_simulators.insert(
+                definition.id.clone(),
+                ExtraSimulator {
+                    device: demo_template_device(definition, now),
+                    config: SimulatorConfig::default(),
+                },
+            );
         }
     }
 
     inner.devices.clear();
     inner.rooms = RoomDirectory::new();
+    inner
+        .rooms
+        .merge_imported(&template.rooms)
+        .expect("validated demo template rooms merge without conflicts");
     inner.enrollments.clear();
-    for (id, name, room, _) in fixtures {
-        let Some((device, _)) = simulator_by_id(inner, id) else {
+    for definition in &template.devices {
+        let Some((device, _)) = simulator_by_id(inner, &definition.id) else {
             continue;
         };
         let Some(logical_id) = device.logical_id.clone() else {
             continue;
         };
-        let room = inner
-            .rooms
-            .get_or_create(room)
-            .expect("demo room names are valid");
         let enrollment = Enrollment {
-            id: format!("demo-{id}"),
-            label: name.to_owned(),
-            advertised_name: name.to_owned(),
+            id: format!("demo-{}", definition.id),
+            label: definition.name.clone(),
+            advertised_name: definition.name.clone(),
             logical_id,
             is_simulated: true,
             created_at: now,
-            room_id: Some(room.id),
+            room_id: Some(definition.room_id),
             room: None,
             driver_id: None,
             driver_config: None,
@@ -4873,6 +5047,20 @@ fn seed_demo_household(inner: &mut Inner, now: DateTime<Utc>) {
     inner.latest_history_by_device.clear();
     inner.next_cursor = 1;
     inner.scanner = ScannerCounters::unavailable();
+}
+
+fn demo_template_device(
+    definition: &crate::startup_config::DemoDeviceTemplate,
+    now: DateTime<Utc>,
+) -> Device {
+    let mut device = make_simulated_device(&definition.id, &definition.name, now);
+    set_simulator_position(
+        &mut device,
+        definition.position_closed_percent,
+        definition.position_closed_percent,
+        now,
+    );
+    device
 }
 
 fn set_simulator_position(
@@ -5572,7 +5760,11 @@ async fn list_device_commands(
 }
 
 async fn list_blind_drivers(RequestState(state): RequestState, headers: HeaderMap) -> Response {
-    let drivers = state.blind_drivers.driver_ids();
+    let drivers = if state.physical_hardware_enabled() {
+        state.blind_drivers.driver_ids()
+    } else {
+        Vec::new()
+    };
     conditional_json(
         &headers,
         drivers.clone(),
@@ -6288,6 +6480,13 @@ async fn enroll_device(
             "Physical devices cannot be enrolled in demo mode.",
         );
     }
+    if !state.physical_hardware_enabled() && !observed.is_simulated {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "hardware_disabled",
+            "Physical-device enrollment is disabled by local deployment policy.",
+        );
+    }
     if observed.freshness != Freshness::Fresh {
         return error_response(
             StatusCode::CONFLICT,
@@ -6438,6 +6637,13 @@ async fn enroll_integrated_device(
             "LAN devices cannot be enrolled in demo mode.",
         );
     }
+    if !state.physical_hardware_enabled() {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "hardware_disabled",
+            "LAN device enrollment is disabled by local deployment policy.",
+        );
+    }
     if let Some(room_id) = requested_room_id
         && state.inner.lock().await.rooms.get(room_id).is_none()
     {
@@ -6461,6 +6667,17 @@ async fn enroll_integrated_device(
             "The requested blind driver is not registered.",
         );
     };
+    let config_bytes = serde_json::to_vec(&driver_config).unwrap_or_default();
+    let logical_id = format!("{driver_id}:{}", hex::encode(Sha256::digest(config_bytes)));
+    {
+        let inner = state.inner.lock().await;
+        if let Some(response) = integration_enrollment_guard(&inner, &driver_id, &logical_id) {
+            return response;
+        }
+    }
+    // Validate before consuming a scarce network-probe slot. The deployment
+    // policy check above remains earlier so hardware-off mode does not invoke
+    // driver validation at all.
     if let Err(failure) = driver.validate_config(&driver_config) {
         if failure.code == "destination_not_allowed" {
             return error_response(
@@ -6474,14 +6691,6 @@ async fn enroll_integrated_device(
             "invalid_driver_config",
             "The driver configuration is invalid.",
         );
-    }
-    let config_bytes = serde_json::to_vec(&driver_config).unwrap_or_default();
-    let logical_id = format!("{driver_id}:{}", hex::encode(Sha256::digest(config_bytes)));
-    {
-        let inner = state.inner.lock().await;
-        if let Some(response) = integration_enrollment_guard(&inner, &driver_id, &logical_id) {
-            return response;
-        }
     }
     let probe_permit = match state
         .integration_enrollment_probes
@@ -8973,6 +9182,13 @@ async fn submit_command(
             "Managed-device enrollment was not found.",
         ));
     };
+    if !state.physical_hardware_enabled() && !enrollment.is_simulated {
+        return Err(ApiFailure::new(
+            StatusCode::FORBIDDEN,
+            "hardware_disabled",
+            "Physical-device commands are disabled by local deployment policy.",
+        ));
+    }
     if expected_label.is_some_and(|expected| expected != enrollment.label) {
         return Err(ApiFailure::new(
             StatusCode::CONFLICT,
@@ -9895,7 +10111,12 @@ async fn process_integrated_command(state: &AppState, execution: IntegratedComma
         | Action::CalibrationSetOpenLimit
         | Action::CalibrationSetClosedLimit => None,
     };
-    let result = if let Some(driver_command) = driver_command {
+    let result = if !state.physical_hardware_enabled() {
+        Err(DriverFailure::new(
+            DriverFailureKind::NotSent,
+            "hardware_disabled",
+        ))
+    } else if let Some(driver_command) = driver_command {
         if !control.begin_write() {
             Err(DriverFailure::new(
                 DriverFailureKind::NotSent,
@@ -12985,6 +13206,7 @@ mod security_hardening_tests {
         }
 
         fn validate_config(&self, _config: &Value) -> Result<(), DriverFailure> {
+            self.0.fetch_add(1, Ordering::Relaxed);
             Ok(())
         }
 
@@ -13003,8 +13225,435 @@ mod security_hardening_tests {
             _config: &Value,
             _command: BlindCommand,
         ) -> Result<(), DriverFailure> {
+            self.0.fetch_add(1, Ordering::Relaxed);
             Ok(())
         }
+    }
+
+    struct SemaphoreTestDriver {
+        validations: Arc<AtomicUsize>,
+        observations: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl BlindDriver for SemaphoreTestDriver {
+        fn id(&self) -> &'static str {
+            "counting_test"
+        }
+
+        fn validate_config(&self, _config: &Value) -> Result<(), DriverFailure> {
+            self.validations.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+
+        async fn observe(&self, _config: &Value) -> Result<BlindObservation, DriverFailure> {
+            self.observations.fetch_add(1, Ordering::Relaxed);
+            Err(DriverFailure::new(
+                DriverFailureKind::NotSent,
+                "should_not_probe",
+            ))
+        }
+
+        async fn execute(
+            &self,
+            _config: &Value,
+            _command: BlindCommand,
+        ) -> Result<(), DriverFailure> {
+            Ok(())
+        }
+    }
+
+    struct CountingBleAdapter(Arc<AtomicUsize>);
+
+    #[async_trait::async_trait]
+    impl BleAdapter for CountingBleAdapter {
+        async fn scan(
+            &self,
+            _observations: mpsc::Sender<BleObservation>,
+            _window: StdDuration,
+        ) -> Result<(), BleFailure> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Err(BleFailure::command_deadline(false))
+        }
+
+        async fn write_action(
+            &self,
+            _peripheral_id: &str,
+            _expected_name: &str,
+            _action: ServiceAction,
+            _control: &BleCommandControl,
+        ) -> Result<(), BleFailure> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Err(BleFailure::command_deadline(false))
+        }
+
+        async fn read_battery(
+            &self,
+            _peripheral_id: &str,
+            _expected_name: &str,
+        ) -> Result<Vec<u8>, BleFailure> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Err(BleFailure::command_deadline(false))
+        }
+
+        async fn read_motor_settings(
+            &self,
+            _peripheral_id: &str,
+            _expected_name: &str,
+            _control: &BleCommandControl,
+        ) -> Result<crate::ble::MotorSettingsReadback, BleFailure> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Err(BleFailure::command_deadline(false))
+        }
+    }
+
+    #[tokio::test]
+    async fn standard_hardware_disabled_exposes_readonly_capability_and_keeps_simulator_ready() {
+        let state = AppState::new().with_hardware_disabled();
+        assert!(!state.ble_enabled);
+        assert!(state.data_path.is_none());
+        let app = router(state);
+        let (status, _, health) =
+            call_json(&app, axum::http::Method::GET, "/api/v1/health", &[], None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(health["data"]["runtime"]["mode"], "standard");
+        assert_eq!(health["data"]["runtime"]["hardware_enabled"], false);
+        assert_eq!(
+            health["data"]["runtime"]["hardware_disabled_by_policy"],
+            true
+        );
+        assert_eq!(
+            health["data"]["runtime"]["startup_config"]["source"],
+            "legacy_environment"
+        );
+        let (status, _, drivers) = call_json(
+            &app,
+            axum::http::Method::GET,
+            "/api/control/v1/drivers",
+            &[],
+            None,
+        )
+        .await;
+        assert!(status.is_success());
+        assert_eq!(drivers["data"], serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn hardware_disabled_blocks_lan_validation_and_physical_command_queueing() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let state = AppState::new()
+            .with_blind_driver(Arc::new(CountingDriver(calls.clone())))
+            .with_hardware_disabled();
+        let response = enroll_integrated_device(
+            state.clone(),
+            EnrollmentRequest {
+                observed_device_id: String::new(),
+                label: "LAN blind".into(),
+                room: None,
+                room_id: None,
+                driver_id: Some("counting_test".into()),
+                driver_config: Some(serde_json::json!({"device":"fake"})),
+            },
+            "LAN blind".into(),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+        let enrollment_id = "physical-hardware-disabled";
+        {
+            let mut inner = state.inner.lock().await;
+            inner.enrollments.insert(
+                enrollment_id.into(),
+                Enrollment {
+                    id: enrollment_id.into(),
+                    label: "Physical blind".into(),
+                    advertised_name: "SOMA_Test".into(),
+                    logical_id: "physical-test-id".into(),
+                    is_simulated: false,
+                    created_at: Utc::now(),
+                    room_id: None,
+                    room: None,
+                    driver_id: None,
+                    driver_config: None,
+                },
+            );
+        }
+        let command = submit_command(
+            &state,
+            CommandSubmission {
+                managed_device_id: enrollment_id,
+                action: Action::Close,
+                target_closed_percent: None,
+                motor_speed_percent: None,
+                expected_label: None,
+                key: "hardware-policy-test".into(),
+                toggle: None,
+            },
+        )
+        .await;
+        assert_eq!(command.unwrap_err().code, "hardware_disabled");
+        state
+            .refresh_integration_observations(Some(enrollment_id), true)
+            .await;
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        assert!(state.inner.lock().await.commands.is_empty());
+    }
+
+    #[tokio::test]
+    async fn startup_hardware_policy_cancels_all_physical_replay_and_blocks_driver_paths() {
+        let directory = tempfile::tempdir().unwrap();
+        let state_path = directory.path().join("state.json");
+        let persisted_state = state_from_data_path(&state_path).await;
+        let now = Utc::now();
+        let make_command = |id: &str, managed_device_id: &str| Command {
+            id: id.into(),
+            managed_device_id: managed_device_id.into(),
+            action: Action::Close,
+            target_closed_percent: None,
+            motor_speed_percent: None,
+            toggle_basis: None,
+            toggle_position: None,
+            toggle_observed_at: None,
+            status: CommandStatus::Queued,
+            accepted_at: now,
+            queue_wait_ms: None,
+            started_at: None,
+            completed_at: None,
+            expires_at: now + ChronoDuration::minutes(2),
+            attempt: 0,
+            attempts: Vec::new(),
+            error_code: None,
+            failure_stage: None,
+            write_state: WriteState::NotSent,
+            retryable: false,
+            duration_ms: None,
+        };
+        {
+            let mut inner = persisted_state.inner.lock().await;
+            inner.enrollments.insert(
+                "physical-queue-item".into(),
+                Enrollment {
+                    id: "physical-queue-item".into(),
+                    label: "Physical blind".into(),
+                    advertised_name: "SOMA_Test".into(),
+                    logical_id: "physical-test-id".into(),
+                    is_simulated: false,
+                    created_at: now,
+                    room_id: None,
+                    room: None,
+                    driver_id: None,
+                    driver_config: None,
+                },
+            );
+            inner.enrollments.insert(
+                "integrated-queue-item".into(),
+                Enrollment {
+                    id: "integrated-queue-item".into(),
+                    label: "Integrated blind".into(),
+                    advertised_name: "LAN blind".into(),
+                    logical_id: "integrated-test-id".into(),
+                    is_simulated: false,
+                    created_at: now,
+                    room_id: None,
+                    room: None,
+                    driver_id: Some("counting_test".into()),
+                    driver_config: Some(serde_json::json!({"device":"mock"})),
+                },
+            );
+            inner.commands.insert(
+                "queued-physical-command".into(),
+                make_command("queued-physical-command", "physical-queue-item"),
+            );
+            inner.commands.insert(
+                "queued-integrated-command".into(),
+                make_command("queued-integrated-command", "integrated-queue-item"),
+            );
+            inner.commands.insert(
+                "queued-orphan-command".into(),
+                make_command("queued-orphan-command", "missing-enrollment"),
+            );
+            persisted_state.persist(&inner).await.unwrap();
+        }
+
+        let driver_calls = Arc::new(AtomicUsize::new(0));
+        let ble_calls = Arc::new(AtomicUsize::new(0));
+        let selection = crate::startup_config::StartupSelection {
+            mode: ApplicationMode::Standard,
+            demo_template: DemoScenarioTemplate::built_in(),
+            status: StartupConfigStatus {
+                source: crate::startup_config::StartupSource::MountedFile,
+                revision: Some("hardware-off-test".into()),
+                sha256: Some("a".repeat(64)),
+                template_status: crate::startup_config::TemplateStatus::BuiltInDefault,
+                legacy_demo_override: false,
+            },
+        };
+        let state = AppState::from_startup_selection(AppStartupInputs {
+            selection: Some(selection),
+            legacy_demo_override: false,
+            hardware_disabled: true,
+            data_directory: Some(directory.path().to_path_buf()),
+            explicit_history_path: None,
+            settings_environment: HashMap::new(),
+            driver: Some(Arc::new(CountingDriver(driver_calls.clone()))),
+            ble_adapter: Some(Arc::new(CountingBleAdapter(ble_calls.clone()))),
+        })
+        .await
+        .unwrap();
+        assert!(!state.demo_mode);
+        assert!(state.data_path.is_some());
+        assert!(state.settings_path.is_some());
+        assert!(state.admin_auth.lock().await.setup_code().is_some());
+        assert!(!state.ble_enabled);
+
+        state
+            .refresh_integration_observations(Some("integrated-queue-item"), true)
+            .await;
+        let app = router(state.clone());
+        let (status, _, _) = call_json(
+            &app,
+            axum::http::Method::GET,
+            "/api/control/v1/devices/physical-queue-item/motor-settings",
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        let enrollment_response = enroll_integrated_device(
+            state.clone(),
+            EnrollmentRequest {
+                observed_device_id: String::new(),
+                label: "Rejected LAN blind".into(),
+                room: None,
+                room_id: None,
+                driver_id: Some("counting_test".into()),
+                driver_config: Some(serde_json::json!({"device":"mock"})),
+            },
+            "Rejected LAN blind".into(),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(enrollment_response.status(), StatusCode::FORBIDDEN);
+
+        state.spawn_background_tasks();
+        tokio::time::sleep(StdDuration::from_millis(50)).await;
+        state.background_cancel.send_replace(true);
+        assert_eq!(driver_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(ble_calls.load(Ordering::Relaxed), 0);
+
+        let inner = state.inner.lock().await;
+        for id in [
+            "queued-physical-command",
+            "queued-integrated-command",
+            "queued-orphan-command",
+        ] {
+            let command = &inner.commands[id];
+            assert_eq!(command.status, CommandStatus::Cancelled, "{id}");
+            assert_eq!(command.error_code.as_deref(), Some("hardware_disabled"));
+            assert_eq!(command.write_state, WriteState::NotSent);
+        }
+        assert!(state.command_controls.lock().await.is_empty());
+        assert!(state.data_path.is_some());
+        assert!(state.settings_path.is_some());
+        let persisted: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+        assert_eq!(
+            persisted["commands"]["queued-physical-command"]["status"],
+            "cancelled"
+        );
+        assert_eq!(
+            persisted["commands"]["queued-integrated-command"]["status"],
+            "cancelled"
+        );
+        assert_eq!(
+            persisted["commands"]["queued-orphan-command"]["status"],
+            "cancelled"
+        );
+        assert_eq!(
+            persisted["commands"]["queued-physical-command"]["error_code"],
+            "hardware_disabled"
+        );
+    }
+
+    #[tokio::test]
+    async fn configured_demo_template_is_cloned_for_each_session_and_used_by_reset() {
+        let mut template = DemoScenarioTemplate::built_in();
+        template.scenario_id = "qa-household".into();
+        template.devices[0].name = "QA Living Room Window".into();
+        template.devices[0].position_closed_percent = 20;
+        template.rooms[0].name = "QA Living Room".into();
+        template.validate().unwrap();
+        let mut service = AppState::new();
+        service.demo_template = template.clone();
+        service.demo_mode = true;
+        service.demo_sessions = Some(Arc::new(Mutex::new(DemoSessionStore::default())));
+        let first = service.new_demo_session_state();
+        let second = service.new_demo_session_state();
+
+        {
+            let first_inner = first.inner.lock().await;
+            let second_inner = second.inner.lock().await;
+            assert_eq!(
+                first_inner.simulator.advertised_name,
+                "QA Living Room Window"
+            );
+            assert_eq!(
+                first_inner
+                    .simulator
+                    .position
+                    .as_ref()
+                    .unwrap()
+                    .current_closed_percent,
+                20
+            );
+            assert_eq!(first_inner.rooms.list()[0].name, "QA Living Room");
+            assert_eq!(
+                second_inner
+                    .simulator
+                    .position
+                    .as_ref()
+                    .unwrap()
+                    .current_closed_percent,
+                20
+            );
+        }
+        {
+            let mut first_inner = first.inner.lock().await;
+            set_simulator_position(&mut first_inner.simulator, 0, 0, Utc::now());
+        }
+        assert_eq!(
+            second
+                .inner
+                .lock()
+                .await
+                .simulator
+                .position
+                .as_ref()
+                .unwrap()
+                .current_closed_percent,
+            20
+        );
+
+        let response = reset_demo(RequestState(first.clone())).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let first_inner = first.inner.lock().await;
+        assert_eq!(
+            first_inner
+                .simulator
+                .position
+                .as_ref()
+                .unwrap()
+                .current_closed_percent,
+            20
+        );
+        assert_eq!(
+            first_inner.simulator.advertised_name,
+            "QA Living Room Window"
+        );
+        assert_eq!(first_inner.rooms.list()[0].name, "QA Living Room");
+        assert_eq!(first_inner.enrollments.len(), DEMO_SIMULATOR_IDS.len());
     }
 
     #[test]
@@ -13107,8 +13756,12 @@ mod security_hardening_tests {
 
     #[tokio::test]
     async fn lan_enrollment_probes_are_bounded_and_do_not_queue() {
-        let probes = Arc::new(AtomicUsize::new(0));
-        let state = AppState::new().with_blind_driver(Arc::new(CountingDriver(probes.clone())));
+        let validations = Arc::new(AtomicUsize::new(0));
+        let observations = Arc::new(AtomicUsize::new(0));
+        let state = AppState::new().with_blind_driver(Arc::new(SemaphoreTestDriver {
+            validations: validations.clone(),
+            observations: observations.clone(),
+        }));
         let permits = (0..MAX_CONCURRENT_LAN_ENROLLMENT_PROBES)
             .map(|_| {
                 state
@@ -13136,7 +13789,8 @@ mod security_hardening_tests {
         .await;
 
         assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-        assert_eq!(probes.load(Ordering::Relaxed), 0);
+        assert_eq!(validations.load(Ordering::Relaxed), 1);
+        assert_eq!(observations.load(Ordering::Relaxed), 0);
         drop(permits);
     }
 

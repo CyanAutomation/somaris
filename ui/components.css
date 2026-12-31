@@ -456,6 +456,9 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .setup-check--local_only{border-left-color:var(--color-accent)}
 .settings-diagnostics{margin-top:16px;padding:0 14px;border:1px solid var(--color-border);border-radius:14px;background:var(--color-surface)}
 .settings-diagnostics .info-grid{margin:0 0 14px}
+.settings-runtime{margin:14px 0;padding:14px;border:1px solid var(--color-border);border-radius:14px;background:var(--color-surface)}
+.settings-runtime h3{margin:0 0 10px;font-size:16px}
+.settings-runtime .info-grid{margin:0}
 .health-problem-count{margin:12px 0 0;color:var(--color-warn);font-weight:700}
 .settings-network-note{margin-top:15px}
 .settings-network-note a{display:inline-flex;align-items:center;min-height:44px;margin-top:5px;color:var(--token-focus);font-weight:650}

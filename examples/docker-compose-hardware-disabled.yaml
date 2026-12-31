@@ -1,0 +1,4 @@
+services:
+  somaris:
+    environment:
+      SOMARIS_HARDWARE_DISABLED: "true"

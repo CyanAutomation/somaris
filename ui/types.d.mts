@@ -265,6 +265,7 @@ export interface BatchState {
 export interface Diagnostics {
   demo_mode?: boolean;
   simulator_ready?: boolean;
+  runtime?: RuntimeInfo;
   scanner?: {
     adapter_available?: boolean;
     scan_active?: boolean;
@@ -273,6 +274,19 @@ export interface Diagnostics {
     last_error_code?: string | null;
   };
   history_enabled?: boolean;
+}
+
+export interface RuntimeInfo {
+  mode: 'demo'|'standard';
+  hardware_enabled: boolean;
+  hardware_disabled_by_policy: boolean;
+  startup_config: {
+    source: 'legacy_environment'|'remote_url'|'mounted_file';
+    revision: string|null;
+    sha256: string|null;
+    template_status: 'built_in_default'|'configured'|'invalid_fallback';
+    legacy_demo_override: boolean;
+  };
 }
 
 export type RefreshSectionName = 'managed'|'observations'|'diagnostics'|'simulators'|'activity'|'rooms';

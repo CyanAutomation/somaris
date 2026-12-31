@@ -30,7 +30,7 @@ const checks={checks:[
  {key:'storage',label:'Persistent data directory',status:'ok',message:'Writable.'},
  {key:'network',label:'Network access',status:'local_only',message:'Published on localhost only.'},
 ]};
-const diagnostics={demo_mode:false,simulator_ready:true,scanner:{adapter_available:false,status:'adapter_not_found',last_error_code:'adapter_missing',soma_advertisements_seen:0},history_enabled:false};
+const diagnostics={demo_mode:false,simulator_ready:true,runtime:{mode:'standard',hardware_enabled:false,hardware_disabled_by_policy:true,startup_config:{source:'remote_url',revision:'cloud-test-7',sha256:'a'.repeat(64),template_status:'configured',legacy_demo_override:false}},scanner:{adapter_available:false,status:'adapter_not_found',last_error_code:'adapter_missing',soma_advertisements_seen:0},history_enabled:false};
 const setupChecksRequests:number[]=[];
 
 function fail(message:string,status:number){return {error:{message},status};}
@@ -231,6 +231,11 @@ test('system health reports synthetic adapter problems and network caveats witho
   assert.doesNotMatch(await page.locator('.settings-view').innerText(),/Everything is working/);
   assert.match(await page.locator('.settings-network-note').innerText(),/does not authenticate requests to the physical blind-control API/);
   assert.match(await page.locator('.settings-bluetooth').innerText(),/not reported available/);
+  assert.match(await page.locator('.settings-runtime').innerText(),/Application mode\s+Standard/i);
+  assert.match(await page.locator('.settings-runtime').innerText(),/Physical hardware\s+Disabled/i);
+  assert.match(await page.locator('.settings-runtime').innerText(),/Disabled by local deployment policy/i);
+  assert.match(await page.locator('.settings-runtime').innerText(),/cloud-test-7/);
+  assert.match(await page.locator('.settings-runtime').innerText(),/a{64}/);
   const before=setupChecksRequests.length;
   const refreshedChecks=page.waitForResponse(response=>response.request().method()==='GET'&&new URL(response.url()).pathname==='/api/control/v1/setup-checks');
   await page.getByRole('button',{name:'Refresh checks'}).click();
