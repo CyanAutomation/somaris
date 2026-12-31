@@ -1,7 +1,7 @@
 import {after,before,describe,test} from 'node:test';
 import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
-import {mkdtemp,rm} from 'node:fs/promises';
+import {mkdtemp,readdir,readFile,readlink,rm} from 'node:fs/promises';
 import {spawn,type ChildProcess} from 'node:child_process';
 import {createServer,type AddressInfo} from 'node:net';
 import {tmpdir} from 'node:os';
@@ -95,29 +95,98 @@ async function candidatePort():Promise<number>{
 }
 
 async function stopChild(child:ChildProcess):Promise<void>{
- if(child.exitCode!==null||child.signalCode!==null)return;
- const exited=new Promise<void>(resolveExit=>child.once('exit',()=>resolveExit()));
- child.kill('SIGTERM');
+ if(child.pid===undefined||child.exitCode!==null||child.signalCode!==null)return;
+ const exited=new Promise<void>(resolveExit=>{
+  const finish=()=>resolveExit();
+  child.once('exit',finish);
+  child.once('error',finish);
+  if(child.exitCode!==null||child.signalCode!==null)finish();
+ });
+ if(!child.kill('SIGTERM')){
+  if(child.exitCode!==null||child.signalCode!==null)return;
+  throw new Error('Could not signal the spawned Somaris process during cleanup.');
+ }
  const timedOut=await Promise.race([
   exited.then(()=>false),
   new Promise<boolean>(resolveTimer=>setTimeout(()=>resolveTimer(true),3_000)),
  ]);
  if(timedOut&&child.exitCode===null&&child.signalCode===null){
-  child.kill('SIGKILL');
-  await exited;
+  if(!child.kill('SIGKILL')){
+   if(child.exitCode!==null||child.signalCode!==null)return;
+   throw new Error('Could not force-stop the spawned Somaris process during cleanup.');
+  }
+  const forceStopTimedOut=await Promise.race([
+   exited.then(()=>false),
+   new Promise<boolean>(resolveTimer=>setTimeout(()=>resolveTimer(true),3_000)),
+  ]);
+  if(forceStopTimedOut&&child.exitCode===null&&child.signalCode===null)throw new Error('Somaris did not exit after SIGKILL during cleanup.');
  }
 }
 
-async function waitForService(origin:string,child:ChildProcess,spawnError:()=>Error|undefined,startupOutput:()=>string):Promise<void>{
+async function processOwnsLoopbackPort(child:ChildProcess,port:number):Promise<boolean>{
+ if(process.platform!=='linux')throw new Error('The service browser integration harness currently requires Linux process socket ownership checks.');
+ if(child.pid===undefined)return false;
+ const endpoint=`0100007F:${port.toString(16).padStart(4,'0').toUpperCase()}`;
+ let socketInodes:Set<string>;
+ try{
+  const tcpTable=await readFile('/proc/net/tcp','utf8');
+  socketInodes=new Set(tcpTable.split('\n').slice(1).flatMap(line=>{
+   const fields=line.trim().split(/\s+/);
+   return fields[1]===endpoint&&fields[3]==='0A'&&fields[9]?[fields[9]]:[];
+  }));
+ }catch{return false;}
+ if(socketInodes.size===0)return false;
+ let descriptors:string[];
+ try{descriptors=await readdir(`/proc/${child.pid}/fd`);}catch{return false;}
+ for(const descriptor of descriptors){
+  try{
+   const target=await readlink(`/proc/${child.pid}/fd/${descriptor}`);
+   const inode=/^socket:\[(\d+)\]$/.exec(target)?.[1];
+   if(inode&&socketInodes.has(inode))return true;
+  }catch{}
+ }
+ return false;
+}
+
+test('a health response from another process cannot establish service readiness',async()=>{
+ const listener=createServer(socket=>socket.once('data',()=>socket.end('HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nhealthy')));
+ await new Promise<void>((resolveListen,reject)=>{
+  listener.once('error',reject);
+  listener.listen(0,'127.0.0.1',resolveListen);
+ });
+ const address=listener.address();
+ assert.ok(address&&typeof address!=='string');
+ const port=(address as AddressInfo).port;
+ const unrelatedChild=spawn(process.execPath,['-e','setInterval(()=>{},60_000)'],{stdio:'ignore'});
+ try{
+  await new Promise<void>((resolveSpawn,reject)=>{
+   unrelatedChild.once('spawn',resolveSpawn);
+   unrelatedChild.once('error',reject);
+  });
+  const health=await fetch(`http://127.0.0.1:${port}/api/v1/health`,{signal:AbortSignal.timeout(1_000)});
+  assert.equal(health.status,200);
+  assert.equal(await processOwnsLoopbackPort(unrelatedChild,port),false);
+ }finally{
+  const cleanup=await Promise.allSettled([
+   stopChild(unrelatedChild),
+   new Promise<void>((resolveClose,reject)=>listener.close(error=>error?reject(error):resolveClose())),
+  ]);
+  const failures=cleanup.filter((result):result is PromiseRejectedResult=>result.status==='rejected');
+  if(failures.length)throw new AggregateError(failures.map(failure=>failure.reason),'False-readiness regression test cleanup failed.');
+ }
+});
+
+async function waitForService(origin:string,port:number,child:ChildProcess,spawnError:()=>Error|undefined,startupOutput:()=>string):Promise<void>{
  const deadline=Date.now()+20_000;
  while(Date.now()<deadline){
   const processError=spawnError();
   if(processError)throw processError;
   if(child.exitCode!==null||child.signalCode!==null)throw new Error(`Somaris exited before becoming ready: ${startupOutput().trim()||`exit ${child.exitCode??child.signalCode}`}`);
+  let response:Response|undefined;
   try{
-   const response=await fetch(`${origin}/api/v1/health`,{signal:AbortSignal.timeout(500)});
-   if(response.status===200)return;
+   response=await fetch(`${origin}/api/v1/health`,{signal:AbortSignal.timeout(500)});
   }catch{}
+  if(response?.status===200&&await processOwnsLoopbackPort(child,port))return;
   await new Promise(resolveDelay=>setTimeout(resolveDelay,25));
  }
  throw new Error(`Timed out waiting for the loopback Somaris health endpoint at ${origin}.`);
@@ -143,11 +212,10 @@ async function startServiceAtPort(binary:string,port:number):Promise<RunningServ
  child.stderr?.on('data',chunk=>{startupOutput+=String(chunk);});
  child.once('error',error=>{spawnError=error;});
  try{
-  await waitForService(origin,child,()=>spawnError,()=>startupOutput);
-  return {origin,dataDirectory,child,stop:async()=>{await stopChild(child);await rm(dataDirectory,{recursive:true,force:true});}};
+  await waitForService(origin,port,child,()=>spawnError,()=>startupOutput);
+  return {origin,dataDirectory,child,stop:async()=>{try{await stopChild(child);}finally{await rm(dataDirectory,{recursive:true,force:true});}}};
  }catch(error){
-  await stopChild(child);
-  await rm(dataDirectory,{recursive:true,force:true});
+  try{await stopChild(child);}finally{await rm(dataDirectory,{recursive:true,force:true});}
   if(/address already in use|AddrInUse|EADDRINUSE/i.test(startupOutput))throw new AddressInUseError(startupOutput);
   throw error;
  }
@@ -254,9 +322,12 @@ for(const {name,engine} of engines){
   });
 
   after(async()=>{
-   if(context)await context.close();
-   if(browser)await browser.close();
-   if(service)await service.stop();
+   const failures:unknown[]=[];
+   for(const close of [()=>page?.close(),()=>context?.close(),()=>browser?.close()]){
+    try{await close();}catch(error){failures.push(error);}
+   }
+   try{if(service)await service.stop();}catch(error){failures.push(error);}
+   if(failures.length)throw new AggregateError(failures,'Browser integration resources failed to close.');
   });
 
   test('real discovery and enrollment drive desktop, mobile, and 480 square panel layouts',async()=>{
