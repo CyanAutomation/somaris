@@ -1036,12 +1036,16 @@ impl AppState {
             SECOND_SIMULATOR_NAME,
             started_at,
         ));
+        let mut simulator_config = SimulatorConfig::default();
+        simulator_config.motor.reset(100, 100, started_at);
+        let mut simulator_two_config = SimulatorConfig::default();
+        simulator_two_config.motor.reset(100, 100, started_at);
         let mut inner = Inner {
             simulator_enabled,
             simulator,
-            simulator_config: SimulatorConfig::default(),
+            simulator_config,
             simulator_two,
-            simulator_two_config: Some(SimulatorConfig::default()),
+            simulator_two_config: Some(simulator_two_config),
             extra_simulators: HashMap::new(),
             rooms: RoomDirectory::new(),
             enrollments: HashMap::new(),
@@ -1317,22 +1321,7 @@ impl AppState {
             update_activity_status(&mut persisted, &id, &status, completed_at);
         }
         trim_audit_log(&mut persisted);
-        if persisted.simulator_enabled {
-            refresh_simulator_after_start(
-                &mut persisted.simulator,
-                &mut persisted.simulator_config,
-                now,
-            );
-            if let (Some(device), Some(config)) = (
-                persisted.simulator_two.as_mut(),
-                persisted.simulator_two_config.as_mut(),
-            ) {
-                refresh_simulator_after_start(device, config, now);
-            }
-            for extra in persisted.extra_simulators.values_mut() {
-                refresh_simulator_after_start(&mut extra.device, &mut extra.config, now);
-            }
-        }
+        refresh_simulators_after_start(&mut persisted, now);
         *guard = persisted;
         guard.latest_history_by_device = guard
             .history
@@ -1740,9 +1729,6 @@ impl AppState {
                         || motor_changed
                     {
                         state.state_changes.publish();
-                    }
-                    if motor_changed && state.persist(&inner).await.is_err() {
-                        tracing::warn!("Could not persist synthetic motor movement.");
                     }
                     let recorded =
                         record_history(&mut inner, state.history_limit()).unwrap_or(false);
@@ -2326,11 +2312,29 @@ impl Default for SimulatorConfig {
             battery_state: profile.battery_state,
             battery_percent_estimate: profile.battery_percent_estimate,
             travel_rate_percent_per_second: profile.travel_rate_percent_per_second,
-            motor: SimulatorMotor::default(),
+            motor: SimulatorMotor::uninitialized_with_travel_rate(
+                profile.travel_rate_percent_per_second,
+            ),
             connection_delay_ms,
             write_response_delay_ms,
             telemetry_paused: profile.scenario == SimulatorScenario::TelemetryPaused,
         }
+    }
+}
+
+impl SimulatorConfig {
+    fn synchronize_motor_rate(&mut self) {
+        self.motor
+            .set_travel_rate_percent_per_second(self.travel_rate_percent_per_second);
+    }
+
+    fn set_travel_rate_percent_per_second(&mut self, rate: u8, now: DateTime<Utc>) {
+        self.motor.advance_to(now);
+        self.travel_rate_percent_per_second = rate.clamp(
+            MIN_SIMULATOR_TRAVEL_RATE_PERCENT_PER_SECOND,
+            MAX_SIMULATOR_TRAVEL_RATE_PERCENT_PER_SECOND,
+        );
+        self.synchronize_motor_rate();
     }
 }
 
@@ -2344,7 +2348,9 @@ impl From<SimulatorProfile> for SimulatorConfig {
             battery_state: profile.battery_state,
             battery_percent_estimate: profile.battery_percent_estimate,
             travel_rate_percent_per_second: profile.travel_rate_percent_per_second,
-            motor: SimulatorMotor::default(),
+            motor: SimulatorMotor::uninitialized_with_travel_rate(
+                profile.travel_rate_percent_per_second,
+            ),
             connection_delay_ms,
             write_response_delay_ms,
             telemetry_paused: profile.scenario == SimulatorScenario::TelemetryPaused,
@@ -3568,11 +3574,7 @@ async fn set_simulator_scenario_for(
         device.rssi_dbm = simulator_rssi(profile, Utc::now());
     }
     if let Some(travel_rate) = request.travel_rate_percent_per_second {
-        config.travel_rate_percent_per_second = travel_rate as u8;
-        config.motor.advance_to(Utc::now());
-        config
-            .motor
-            .set_travel_rate_percent_per_second(travel_rate as u8);
+        config.set_travel_rate_percent_per_second(travel_rate as u8, Utc::now());
     }
     if let Some(estimate) = request.battery_percent_estimate {
         config.battery_percent_estimate = estimate as u8;
@@ -3682,9 +3684,7 @@ async fn reset_simulator_for(
     config.telemetry_paused = false;
     let now = Utc::now();
     config.motor.reset(position, position, now);
-    config
-        .motor
-        .set_travel_rate_percent_per_second(config.travel_rate_percent_per_second);
+    config.synchronize_motor_rate();
     device.position = Some(position_value(position, position, now, Source::Simulator));
     device.movement_status = MovementStatus::AtTarget;
     device.last_seen_at = now;
@@ -5174,9 +5174,7 @@ fn demo_template_device(
         definition.position_closed_percent,
         now,
     );
-    config
-        .motor
-        .set_travel_rate_percent_per_second(config.travel_rate_percent_per_second);
+    config.synchronize_motor_rate();
     if definition.simulator_profile.is_some() {
         device.rssi_dbm = simulator_rssi(config.wireless_profile, now);
     }
@@ -5277,22 +5275,25 @@ fn refresh_simulator_after_start(
     device: &mut Device,
     config: &mut SimulatorConfig,
     now: DateTime<Utc>,
+    publish_telemetry: bool,
 ) {
-    if config.motor.is_uninitialized()
-        && let Some(position) = device.position.as_ref()
-    {
-        config.motor.reset(
-            position.current_closed_percent,
-            position.target_closed_percent,
-            now,
-        );
-        config
-            .motor
-            .set_travel_rate_percent_per_second(config.travel_rate_percent_per_second);
+    if config.motor.is_uninitialized() {
+        let (current, target) = device
+            .position
+            .as_ref()
+            .map(|position| {
+                (
+                    position.current_closed_percent,
+                    position.target_closed_percent,
+                )
+            })
+            .unwrap_or((100, 100));
+        config.motor.reset(current, target, now);
     } else {
         config.motor.resume_at(now);
     }
-    if !config.telemetry_paused {
+    config.synchronize_motor_rate();
+    if publish_telemetry && !config.telemetry_paused {
         device.freshness = Freshness::Fresh;
         set_simulator_position(
             device,
@@ -5301,8 +5302,56 @@ fn refresh_simulator_after_start(
             now,
         );
     }
-    device.battery =
-        simulator_battery_telemetry(config.battery_state, config.battery_percent_estimate, now);
+    if publish_telemetry {
+        device.battery =
+            simulator_battery_telemetry(config.battery_state, config.battery_percent_estimate, now);
+    }
+}
+
+fn refresh_simulators_after_start(inner: &mut Inner, now: DateTime<Utc>) {
+    let publish_telemetry = inner.simulator_enabled;
+    refresh_simulator_after_start(
+        &mut inner.simulator,
+        &mut inner.simulator_config,
+        now,
+        publish_telemetry,
+    );
+    if let (Some(device), Some(config)) = (
+        inner.simulator_two.as_mut(),
+        inner.simulator_two_config.as_mut(),
+    ) {
+        refresh_simulator_after_start(device, config, now, publish_telemetry);
+    }
+    for extra in inner.extra_simulators.values_mut() {
+        refresh_simulator_after_start(&mut extra.device, &mut extra.config, now, publish_telemetry);
+    }
+}
+
+fn advance_simulators(inner: &mut Inner, now: DateTime<Utc>) {
+    advance_simulator(&mut inner.simulator, &mut inner.simulator_config, now);
+    if let (Some(device), Some(config)) = (
+        inner.simulator_two.as_mut(),
+        inner.simulator_two_config.as_mut(),
+    ) {
+        advance_simulator(device, config, now);
+    }
+    for extra in inner.extra_simulators.values_mut() {
+        advance_simulator(&mut extra.device, &mut extra.config, now);
+    }
+}
+
+fn set_simulator_enabled(inner: &mut Inner, enabled: bool, now: DateTime<Utc>) -> bool {
+    if inner.simulator_enabled == enabled {
+        return false;
+    }
+    if enabled {
+        inner.simulator_enabled = true;
+        refresh_simulators_after_start(inner, now);
+    } else {
+        advance_simulators(inner, now);
+        inner.simulator_enabled = false;
+    }
+    true
 }
 
 fn position_value(
@@ -8633,7 +8682,8 @@ async fn apply_runtime_settings(state: &AppState, settings: &settings::SettingsS
         }
     }
     let mut inner = state.inner.lock().await;
-    inner.simulator_enabled = desired.simulator_enabled.value;
+    let simulator_enabled_changed =
+        set_simulator_enabled(&mut inner, desired.simulator_enabled.value, Utc::now());
     prune_history(&mut inner, desired.history_retention.value);
     let history = if retention_changed {
         state.history_revision.fetch_add(1, Ordering::AcqRel);
@@ -8641,6 +8691,9 @@ async fn apply_runtime_settings(state: &AppState, settings: &settings::SettingsS
     } else {
         None
     };
+    if simulator_enabled_changed && state.persist(&inner).await.is_err() {
+        tracing::warn!("Could not persist simulator enablement transition.");
+    }
     drop(inner);
     if let (Some(path), Some(history)) = (&state.history_storage_path, history) {
         let cursor = history.last().map_or(0, |record| record.cursor);
@@ -13873,12 +13926,10 @@ mod security_hardening_tests {
         {
             let mut first_inner = first.inner.lock().await;
             set_simulator_position(&mut first_inner.simulator, 0, 0, Utc::now());
-            first_inner.simulator_config.travel_rate_percent_per_second = 9;
             first_inner.simulator_config.motor.reset(0, 0, Utc::now());
             first_inner
                 .simulator_config
-                .motor
-                .set_travel_rate_percent_per_second(9);
+                .set_travel_rate_percent_per_second(9, Utc::now());
         }
         assert_eq!(
             second
@@ -14720,12 +14771,72 @@ mod security_hardening_tests {
             !persisted.as_object().unwrap().contains_key("history"),
             "high-churn telemetry must not be copied into every durable state snapshot"
         );
+        assert_eq!(
+            persisted["simulator_config"]["motor"]["clock_initialized"], true,
+            "durable simulator snapshots retain motor state without embedding telemetry history"
+        );
+        assert_eq!(
+            persisted["simulator_config"]["motor"]["current_closed_percent"],
+            100
+        );
         assert_eq!(read_history(&history_path).unwrap().len(), 1);
 
         let restored = AppState::configured(true, None, Some(path.clone()));
         restored.load_history_file().await.unwrap();
         restored.load_durable_state().await.unwrap();
         assert_eq!(restored.inner.lock().await.history.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn legacy_simulator_motor_is_migrated_while_disabled_then_resumes_without_offline_time() {
+        let directory = tempfile::tempdir().unwrap();
+        let state_path = directory.path().join("state.json");
+        let seed = AppState::configured(true, None, Some(state_path.clone()));
+        {
+            let mut inner = seed.inner.lock().await;
+            let observed_at = Utc::now() - ChronoDuration::minutes(10);
+            set_simulator_position(&mut inner.simulator, 42, 0, observed_at);
+            inner.simulator_config.travel_rate_percent_per_second = 4;
+            let mut legacy = serde_json::to_value(&*inner).unwrap();
+            legacy["simulator_enabled"] = Value::Bool(true);
+            legacy["simulator_config"]
+                .as_object_mut()
+                .unwrap()
+                .remove("motor");
+            fs::write(&state_path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        }
+
+        let restored = AppState::configured(false, None, Some(state_path.clone()));
+        restored.load_durable_state().await.unwrap();
+        {
+            let mut inner = restored.inner.lock().await;
+            assert!(!inner.simulator_enabled);
+            assert_eq!(inner.simulator_config.motor.current_closed_percent(), 42);
+            assert_eq!(inner.simulator_config.motor.target_closed_percent(), 0);
+            assert_eq!(
+                inner
+                    .simulator_config
+                    .motor
+                    .travel_rate_percent_per_second(),
+                4
+            );
+
+            let enabled_at = Utc::now() + ChronoDuration::seconds(30);
+            assert!(set_simulator_enabled(&mut inner, true, enabled_at));
+            assert_eq!(inner.simulator_config.motor.current_closed_percent(), 42);
+            advance_simulators(&mut inner, enabled_at + ChronoDuration::seconds(1));
+            assert_eq!(inner.simulator_config.motor.current_closed_percent(), 38);
+        }
+
+        let persisted: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+        assert_eq!(
+            persisted["simulator_config"]["motor"]["travel_rate_percent_per_second"],
+            4
+        );
+        assert_eq!(
+            persisted["simulator_config"]["motor"]["current_closed_percent"], 42,
+            "advancing the in-memory motor does not add a whole-state write every tick"
+        );
     }
 
     #[tokio::test]
@@ -14862,6 +14973,154 @@ mod security_hardening_tests {
             .expect("simulator position remains available");
         assert_eq!(position.current_closed_percent, 97);
         assert_eq!(position.target_closed_percent, 89);
+    }
+
+    #[test]
+    fn simulator_profile_conversion_seeds_the_motor_with_the_profile_rate() {
+        let profile = SimulatorProfile {
+            travel_rate_percent_per_second: 7,
+            ..SimulatorProfile::default()
+        };
+
+        let mut config = SimulatorConfig::from(profile);
+
+        assert_eq!(config.travel_rate_percent_per_second, 7);
+        assert_eq!(config.motor.travel_rate_percent_per_second(), 7);
+        config.set_travel_rate_percent_per_second(
+            9,
+            DateTime::<Utc>::from_timestamp(1_750_000_000, 0).unwrap(),
+        );
+        assert_eq!(config.travel_rate_percent_per_second, 9);
+        assert_eq!(config.motor.travel_rate_percent_per_second(), 9);
+    }
+
+    #[test]
+    fn simulator_disabled_startup_migrates_legacy_rate_and_rebases_initialized_motors() {
+        let now = DateTime::<Utc>::from_timestamp(1_750_000_000, 0).unwrap();
+        let app = AppState::configured(false, None, None);
+        let mut inner = app.inner.try_lock().unwrap();
+        set_simulator_position(
+            &mut inner.simulator,
+            42,
+            0,
+            now - ChronoDuration::minutes(10),
+        );
+        inner.simulator_config.travel_rate_percent_per_second = 4;
+        inner.simulator_config.motor = SimulatorMotor::uninitialized_with_travel_rate(1);
+
+        let secondary = inner.simulator_two.as_mut().unwrap();
+        set_simulator_position(secondary, 70, 10, now - ChronoDuration::minutes(20));
+        let secondary_config = inner.simulator_two_config.as_mut().unwrap();
+        secondary_config.travel_rate_percent_per_second = 3;
+        secondary_config.motor = SimulatorMotor::new(70, 10, 3, now - ChronoDuration::minutes(20));
+
+        refresh_simulators_after_start(&mut inner, now);
+
+        assert!(!inner.simulator_enabled);
+        assert_eq!(inner.simulator_config.motor.current_closed_percent(), 42);
+        assert_eq!(inner.simulator_config.motor.target_closed_percent(), 0);
+        assert_eq!(
+            inner
+                .simulator_config
+                .motor
+                .travel_rate_percent_per_second(),
+            4
+        );
+        assert_eq!(
+            inner.simulator.last_seen_at,
+            now - ChronoDuration::minutes(10)
+        );
+        let secondary_config = inner.simulator_two_config.as_ref().unwrap();
+        assert_eq!(secondary_config.motor.current_closed_percent(), 70);
+        assert_eq!(secondary_config.motor.target_closed_percent(), 10);
+        assert_eq!(secondary_config.motor.travel_rate_percent_per_second(), 3);
+
+        assert!(set_simulator_enabled(
+            &mut inner,
+            true,
+            now + ChronoDuration::seconds(30)
+        ));
+        assert_eq!(inner.simulator_config.motor.current_closed_percent(), 42);
+        assert_eq!(
+            inner
+                .simulator_two_config
+                .as_ref()
+                .unwrap()
+                .motor
+                .current_closed_percent(),
+            70
+        );
+
+        advance_simulators(&mut inner, now + ChronoDuration::seconds(31));
+        assert_eq!(inner.simulator_config.motor.current_closed_percent(), 38);
+        assert_eq!(
+            inner
+                .simulator_two_config
+                .as_ref()
+                .unwrap()
+                .motor
+                .current_closed_percent(),
+            67
+        );
+    }
+
+    #[test]
+    fn simulator_disable_and_reenable_does_not_replay_the_disabled_gap() {
+        let now = DateTime::<Utc>::from_timestamp(1_750_000_000, 0).unwrap();
+        let app = AppState::configured(true, None, None);
+        let mut inner = app.inner.try_lock().unwrap();
+        inner.simulator_config.travel_rate_percent_per_second = 2;
+        inner.simulator_config.motor = SimulatorMotor::new(100, 0, 2, now);
+        inner
+            .simulator_two_config
+            .as_mut()
+            .unwrap()
+            .travel_rate_percent_per_second = 3;
+        inner.simulator_two_config.as_mut().unwrap().motor = SimulatorMotor::new(50, 100, 3, now);
+
+        assert!(set_simulator_enabled(
+            &mut inner,
+            false,
+            now + ChronoDuration::seconds(3)
+        ));
+        assert_eq!(inner.simulator_config.motor.current_closed_percent(), 94);
+        assert_eq!(
+            inner
+                .simulator_two_config
+                .as_ref()
+                .unwrap()
+                .motor
+                .current_closed_percent(),
+            59
+        );
+
+        assert!(set_simulator_enabled(
+            &mut inner,
+            true,
+            now + ChronoDuration::seconds(30)
+        ));
+        assert_eq!(inner.simulator_config.motor.current_closed_percent(), 94);
+        assert_eq!(
+            inner
+                .simulator_two_config
+                .as_ref()
+                .unwrap()
+                .motor
+                .current_closed_percent(),
+            59
+        );
+
+        advance_simulators(&mut inner, now + ChronoDuration::seconds(31));
+        assert_eq!(inner.simulator_config.motor.current_closed_percent(), 92);
+        assert_eq!(
+            inner
+                .simulator_two_config
+                .as_ref()
+                .unwrap()
+                .motor
+                .current_closed_percent(),
+            62
+        );
     }
 
     #[test]

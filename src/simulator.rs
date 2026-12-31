@@ -2,7 +2,6 @@
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::time::SystemTime;
 
 pub const MIN_SIMULATOR_TRAVEL_RATE_PERCENT_PER_SECOND: u8 = 1;
 pub const MAX_SIMULATOR_TRAVEL_RATE_PERCENT_PER_SECOND: u8 = 10;
@@ -60,8 +59,8 @@ impl SimulatorWriteOutcome {
 }
 
 /// Deterministic synthetic motor state, distinct from advertisement telemetry.
-/// The timestamp is persisted with the model so a service restart can resume
-/// from actual synthetic state without simulating movement while offline.
+/// The model is part of durable service state. Its clock is rebased at startup
+/// and enable transitions, so disabled or offline time never becomes travel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SimulatorMotor {
@@ -71,6 +70,7 @@ pub struct SimulatorMotor {
     stalled: bool,
     fractional_milliseconds: u16,
     last_advanced_at: DateTime<Utc>,
+    clock_initialized: bool,
 }
 
 impl Default for SimulatorMotor {
@@ -81,7 +81,8 @@ impl Default for SimulatorMotor {
             travel_rate_percent_per_second: MIN_SIMULATOR_TRAVEL_RATE_PERCENT_PER_SECOND,
             stalled: false,
             fractional_milliseconds: 0,
-            last_advanced_at: DateTime::<Utc>::from(SystemTime::UNIX_EPOCH),
+            last_advanced_at: DateTime::<Utc>::default(),
+            clock_initialized: false,
         }
     }
 }
@@ -103,7 +104,14 @@ impl SimulatorMotor {
             stalled: false,
             fractional_milliseconds: 0,
             last_advanced_at: now,
+            clock_initialized: true,
         }
+    }
+
+    pub fn uninitialized_with_travel_rate(travel_rate_percent_per_second: u8) -> Self {
+        let mut motor = Self::default();
+        motor.set_travel_rate_percent_per_second(travel_rate_percent_per_second);
+        motor
     }
 
     pub fn current_closed_percent(self) -> u8 {
@@ -129,7 +137,7 @@ impl SimulatorMotor {
     }
 
     pub fn is_uninitialized(self) -> bool {
-        self.last_advanced_at == DateTime::<Utc>::from(SystemTime::UNIX_EPOCH)
+        !self.clock_initialized && self.last_advanced_at == DateTime::<Utc>::default()
     }
 
     pub fn set_travel_rate_percent_per_second(&mut self, rate: u8) {
@@ -142,6 +150,7 @@ impl SimulatorMotor {
     pub fn resume_at(&mut self, now: DateTime<Utc>) {
         self.last_advanced_at = now;
         self.fractional_milliseconds = 0;
+        self.clock_initialized = true;
     }
 
     pub fn reset(
@@ -155,9 +164,14 @@ impl SimulatorMotor {
         self.stalled = false;
         self.fractional_milliseconds = 0;
         self.last_advanced_at = now;
+        self.clock_initialized = true;
     }
 
     pub fn advance_to(&mut self, now: DateTime<Utc>) {
+        if !self.clock_initialized {
+            self.resume_at(now);
+            return;
+        }
         let elapsed_ms = now
             .signed_duration_since(self.last_advanced_at)
             .num_milliseconds()
@@ -305,6 +319,32 @@ mod tests {
         assert_eq!(motor.current_closed_percent(), 100);
         motor.advance_to(at(2_000));
         assert_eq!(motor.current_closed_percent(), 90);
+    }
+
+    #[test]
+    fn simulator_uninitialized_motor_does_not_treat_epoch_as_travel_time() {
+        let mut motor = SimulatorMotor {
+            target_closed_percent: 0,
+            ..SimulatorMotor::default()
+        };
+
+        motor.advance_to(at(1_000_000));
+
+        assert_eq!(motor.current_closed_percent(), 100);
+        assert_eq!(motor.target_closed_percent(), 0);
+    }
+
+    #[test]
+    fn simulator_motor_with_saved_clock_from_previous_schema_migrates_as_initialized() {
+        let motor = SimulatorMotor {
+            current_closed_percent: 40,
+            target_closed_percent: 0,
+            last_advanced_at: at(1_000),
+            clock_initialized: false,
+            ..SimulatorMotor::default()
+        };
+
+        assert!(!motor.is_uninitialized());
     }
 }
 
