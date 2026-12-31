@@ -44,8 +44,18 @@ impl DeviceCapabilities {
         position_feedback: true,
     };
 
-    /// Simulators support the same command and observation contract as hardware.
-    pub const SIMULATOR: Self = Self::WAZOMBI;
+    /// Simulators model movement, position feedback, and endpoint-calibration
+    /// sequencing. They do not model SOMA firmware or Shade Config readback, so
+    /// motor-speed writes remain unsupported.
+    pub const SIMULATOR: Self = Self {
+        open: true,
+        close: true,
+        stop: true,
+        set_position: true,
+        set_motor_speed: false,
+        calibrate_endpoints: true,
+        position_feedback: true,
+    };
 
     /// A LAN cover that supports the standard movement primitives and position
     /// feedback, but has no SOMA-specific settings or calibration operations.

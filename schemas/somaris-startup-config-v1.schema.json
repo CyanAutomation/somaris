@@ -64,7 +64,19 @@
         "id": { "enum": ["simulator-1", "simulator-2", "simulator-3", "simulator-4"] },
         "name": { "type": "string", "minLength": 1, "maxLength": 64 },
         "room_id": { "type": "string", "format": "uuid" },
-        "position_closed_percent": { "type": "integer", "minimum": 0, "maximum": 100 }
+        "position_closed_percent": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "simulator_profile": { "$ref": "#/$defs/simulatorProfile" }
+      }
+    },
+    "simulatorProfile": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scenario": { "enum": ["normal", "pre_write_failure", "outcome_unknown", "gatt_write_error", "telemetry_paused"] },
+        "wireless_profile": { "enum": ["standard", "hallway_observed", "hallway_slow_link", "agentlab_realistic"] },
+        "battery_state": { "enum": ["unsupported", "unavailable", "observed_sample"] },
+        "battery_percent_estimate": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "travel_rate_percent_per_second": { "type": "integer", "minimum": 1, "maximum": 10 }
       }
     }
   }

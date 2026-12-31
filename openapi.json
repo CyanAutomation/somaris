@@ -567,7 +567,9 @@
             "type": "string",
             "enum": [
               "simulator-1",
-              "simulator-2"
+              "simulator-2",
+              "simulator-3",
+              "simulator-4"
             ]
           }
         },
@@ -3143,6 +3145,8 @@
           "scenario",
           "wireless_profile",
           "battery_state",
+          "battery_percent_estimate",
+          "travel_rate_percent_per_second",
           "connection_delay_ms",
           "write_response_delay_ms",
           "telemetry_paused",
@@ -3181,7 +3185,7 @@
               "hallway_slow_link",
               "agentlab_realistic"
             ],
-            "description": "The default hallway_observed profile uses fixed 80 ms connection and 72 ms write-response delays, one simulated position update per second (about 100 seconds for full travel), and capture-informed synthetic RSSI samples. hallway_slow_link uses a fixed 702 ms connection delay and 72 ms write delay. agentlab_realistic selects deterministic per-command delays in the observed Agentlab ranges: 1,440\u20135,240 ms for connection and 109\u2013699 ms for the GATT write; simulated attempts report those phases separately. standard has no transport delay and fixed -60 dBm synthetic RSSI. Select the one-shot pre_write_failure scenario to inject a local connection abort before any GATT write."
+            "description": "The default hallway_observed profile uses fixed 80 ms connection and 72 ms write-response delays, capture-informed synthetic RSSI samples, and the configured per-blind travel rate (1 percentage point per second by default). hallway_slow_link uses a fixed 702 ms connection delay and 72 ms write delay. agentlab_realistic selects deterministic per-command delays in the observed Agentlab ranges: 1,440\u20135,240 ms for connection and 109\u2013699 ms for the GATT write; simulated attempts report those phases separately. standard has no transport delay and fixed -60 dBm synthetic RSSI. Select the one-shot pre_write_failure scenario to inject a local connection abort before any GATT write."
           },
           "battery_state": {
             "type": "string",
@@ -3190,7 +3194,19 @@
               "unavailable",
               "observed_sample"
             ],
-            "description": "The default unavailable state retains a synthetic 4210 mV, 100% last-good sample and reports a later service-resolution failure, matching the observed Hallway cache. observed_sample replays a synthetic 4230 mV Hallway BA71 read, with a 100% estimate from an uncalibrated community curve."
+            "description": "unavailable reports a synthetic failed read while retaining the default 4210 mV, 100% last-good sample. observed_sample returns a synthetic 4230 mV sample with a 100% default estimate. Custom estimates other than 100 omit voltage because no calibration mapping is used. These are simulator values, not physical measurements."
+          },
+          "battery_percent_estimate": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "Synthetic battery percentage used for simulator telemetry. It is not a physical measurement; simulator output may omit voltage when this value differs from the sample's default 100%."
+          },
+          "travel_rate_percent_per_second": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10,
+            "description": "Synthetic per-blind motor travel rate in percent closed per simulator tick, where ticks run once per second. The default 1 gives an illustrative 100-second full travel."
           },
           "connection_delay_ms": {
             "type": "integer",
@@ -3265,6 +3281,18 @@
               "unavailable",
               "observed_sample"
             ]
+          },
+          "battery_percent_estimate": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "Synthetic battery percentage; it does not represent a physical measurement."
+          },
+          "travel_rate_percent_per_second": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10,
+            "description": "Synthetic per-blind travel rate from 1 to 10 percentage points per simulator tick."
           }
         }
       },

@@ -819,6 +819,70 @@ async fn simulator_profiles_drive_battery_and_wireless_snapshots() {
 }
 
 #[tokio::test]
+async fn simulator_profiles_accept_a_bounded_per_device_rate_and_synthetic_battery_estimate() {
+    let app = router(AppState::new());
+    let (status, _, response) = request(
+        &app,
+        Method::PUT,
+        "/api/dev/simulators/simulator-1/scenario",
+        &[],
+        Some(json!({
+            "wireless_profile": "agentlab_realistic",
+            "scenario": "pre_write_failure",
+            "travel_rate_percent_per_second": 3,
+            "battery_state": "observed_sample",
+            "battery_percent_estimate": 42
+        })),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    let simulator = response.unwrap()["data"].clone();
+    assert_eq!(simulator["wireless_profile"], "agentlab_realistic");
+    assert_eq!(simulator["scenario"], "pre_write_failure");
+    assert_eq!(simulator["travel_rate_percent_per_second"], 3);
+    assert_eq!(simulator["battery_percent_estimate"], 42);
+
+    let (status, _, devices) = request(&app, Method::GET, "/api/v1/devices", &[], None).await;
+    assert_eq!(status, StatusCode::OK);
+    let battery = &devices.unwrap()["data"][0]["battery"];
+    assert_eq!(battery["status"], "observed");
+    assert_eq!(battery["percent_estimate"], 42);
+    assert_eq!(battery["voltage_mv"], serde_json::Value::Null);
+    assert_eq!(battery["source"], "simulator");
+}
+
+#[tokio::test]
+async fn simulator_profile_numeric_fields_are_bounded() {
+    let app = router(AppState::new());
+    for (body, error_code) in [
+        (
+            json!({"travel_rate_percent_per_second": 0}),
+            "invalid_travel_rate",
+        ),
+        (
+            json!({"travel_rate_percent_per_second": 11}),
+            "invalid_travel_rate",
+        ),
+        (
+            json!({"battery_percent_estimate": 101}),
+            "invalid_battery_estimate",
+        ),
+    ] {
+        let (status, _, error) = request(
+            &app,
+            Method::PUT,
+            "/api/dev/simulator/scenario",
+            &[],
+            Some(body),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(error.unwrap()["error"]["code"], error_code);
+    }
+}
+
+#[tokio::test]
 async fn agentlab_realistic_profile_is_selectable_and_reports_its_baseline_delays() {
     let app = router(AppState::new());
     let (status, _, response) = request(

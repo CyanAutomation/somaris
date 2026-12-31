@@ -23,7 +23,18 @@
       }
     ],
     "devices": [
-      { "id": "simulator-1", "name": "Living Room — Main Window", "room_id": "11111111-1111-4111-8111-111111111111", "position_closed_percent": 75 },
+      {
+        "id": "simulator-1",
+        "name": "Living Room — Main Window",
+        "room_id": "11111111-1111-4111-8111-111111111111",
+        "position_closed_percent": 75,
+        "simulator_profile": {
+          "wireless_profile": "agentlab_realistic",
+          "battery_state": "observed_sample",
+          "battery_percent_estimate": 76,
+          "travel_rate_percent_per_second": 2
+        }
+      },
       { "id": "simulator-2", "name": "Living Room — Side Window", "room_id": "11111111-1111-4111-8111-111111111111", "position_closed_percent": 50 },
       { "id": "simulator-3", "name": "Bedroom — Blackout Blind", "room_id": "22222222-2222-4222-8222-222222222222", "position_closed_percent": 100 },
       { "id": "simulator-4", "name": "Study — Desk Window", "room_id": "33333333-3333-4333-8333-333333333333", "position_closed_percent": 25 }

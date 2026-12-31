@@ -1702,12 +1702,7 @@ function syncSimulatorPicker(select) {
     const form = app?.querySelector('form[data-simulator]');
     if (!form)
         return;
-    form.dataset.simulator = simulator.id;
-    for (const [name, value] of [['scenario', simulator.scenario || 'normal'], ['wireless_profile', simulator.wireless_profile || 'standard'], ['battery_state', simulator.battery_state || 'unsupported']]) {
-        const control = form.elements.namedItem(name);
-        if (control instanceof HTMLSelectElement)
-            control.value = value;
-    }
+    syncSimulatorForm(form, simulator);
     const reset = app?.querySelector('[data-action^="sim-reset:"]');
     if (reset)
         reset.dataset.action = `sim-reset:${encodeURIComponent(simulator.id)}`;
@@ -1716,6 +1711,21 @@ function syncSimulatorPicker(select) {
         const movement = movementStatusFromPositions(simulator.current_closed_percent, simulator.target_closed_percent);
         position.innerHTML = `${renderBlindStatus({ positionPercent: simulator.current_closed_percent, movementStatus: movement, compact: true })}<span class="subtle">Simulator ID ${escapeHtml(simulator.id)}</span>`;
     }
+}
+function syncSimulatorForm(form, simulator) {
+    form.dataset.simulator = simulator.id;
+    for (const [name, value] of [['scenario', simulator.scenario || 'normal'], ['wireless_profile', simulator.wireless_profile || 'standard'], ['battery_state', simulator.battery_state || 'unsupported']]) {
+        const control = form.elements.namedItem(name);
+        if (control instanceof HTMLSelectElement)
+            control.value = value;
+    }
+    setSimulatorNumberInput(form, 'travel_rate_percent_per_second', simulator.travel_rate_percent_per_second ?? 1);
+    setSimulatorNumberInput(form, 'battery_percent_estimate', simulator.battery_percent_estimate ?? 100);
+}
+function setSimulatorNumberInput(form, name, value) {
+    const input = form.elements.namedItem(name);
+    if (input instanceof HTMLInputElement)
+        input.value = String(value);
 }
 function persistPortableConfigUrl(input) {
     if (portableConfigImporting)
@@ -3515,10 +3525,20 @@ async function saveSimulatorSettings(form) {
     const id = form.dataset.simulator;
     if (!id)
         return;
-    const values = Object.fromEntries(new FormData(form).entries());
+    const formValues = Object.fromEntries(new FormData(form).entries());
+    const values = {
+        ...formValues,
+        travel_rate_percent_per_second: Number(formValues.travel_rate_percent_per_second),
+        battery_percent_estimate: Number(formValues.battery_percent_estimate),
+    };
     try {
         await api(`/api/dev/simulators/${encodeURIComponent(id)}/scenario`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(values) });
         await refresh();
+        const picker = app?.querySelector('[data-simulator-picker]');
+        if (picker && state.simulators?.some(simulator => simulator.id === id)) {
+            picker.value = id;
+            syncSimulatorPicker(picker);
+        }
         snackbarQueue.push({ message: 'Simulator settings saved.', tone: 'success' });
     }
     catch (error) {

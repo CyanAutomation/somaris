@@ -16,6 +16,7 @@ use url::Url;
 use crate::{
     config_sync::{ConfigHttpTransport, ConfigSyncError, RawConfigSource, ReqwestConfigTransport},
     rooms::{Room, RoomDirectory, RoomId, validate_room_name},
+    simulator::SimulatorProfile,
 };
 
 pub const MAX_STARTUP_CONFIG_BYTES: usize = 64 * 1024;
@@ -102,6 +103,8 @@ pub struct DemoDeviceTemplate {
     pub name: String,
     pub room_id: RoomId,
     pub position_closed_percent: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub simulator_profile: Option<SimulatorProfile>,
 }
 
 impl DemoScenarioTemplate {
@@ -163,6 +166,9 @@ impl DemoScenarioTemplate {
             }
             if device.position_closed_percent > 100 {
                 return Err("demo positions must stay between 0 and 100 percent closed".into());
+            }
+            if let Some(profile) = device.simulator_profile {
+                profile.validate()?;
             }
             if !names.insert(device.name.to_lowercase()) {
                 return Err("demo device names must be unique".into());
@@ -626,6 +632,12 @@ mod tests {
         let template = DemoScenarioTemplate::built_in();
         template.validate().unwrap();
         assert_eq!(template.devices.len(), 4);
+        assert!(
+            template
+                .devices
+                .iter()
+                .all(|device| device.simulator_profile.is_none())
+        );
         assert_eq!(
             template
                 .devices
@@ -634,6 +646,34 @@ mod tests {
                 .collect::<Vec<_>>(),
             [75, 50, 100, 25]
         );
+    }
+
+    #[test]
+    fn optional_simulator_profiles_are_typed_bounded_and_round_trip() {
+        let mut template = DemoScenarioTemplate::built_in();
+        template.devices[0].simulator_profile = Some(SimulatorProfile {
+            wireless_profile: crate::simulator::WirelessProfile::AgentlabRealistic,
+            battery_state: crate::simulator::BatteryState::ObservedSample,
+            battery_percent_estimate: 42,
+            travel_rate_percent_per_second: 3,
+            ..SimulatorProfile::default()
+        });
+        template.validate().unwrap();
+
+        let encoded = serde_json::to_value(&template).unwrap();
+        let decoded: DemoScenarioTemplate = serde_json::from_value(encoded).unwrap();
+        assert_eq!(
+            decoded.devices[0].simulator_profile,
+            template.devices[0].simulator_profile
+        );
+        assert!(decoded.devices[1].simulator_profile.is_none());
+
+        template.devices[0]
+            .simulator_profile
+            .as_mut()
+            .unwrap()
+            .travel_rate_percent_per_second = 11;
+        assert!(template.validate().is_err());
     }
 
     #[test]
