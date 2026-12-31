@@ -8,6 +8,7 @@
     "build:ui": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.tests.json",
     "test:ui": "node --test ui/tests/*.test.mts",
+    "test:service-browser": "node --test ui/tests/service-browser-integration.mts",
     "check:ui": "npm run typecheck && npm run build:ui && npm run test:ui",
     "fallow:audit": "fallow audit --gate new-only"
   },
