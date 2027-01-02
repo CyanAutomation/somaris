@@ -1,6 +1,7 @@
 import {after,before,test} from 'node:test';
 import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
+import {readFile} from 'node:fs/promises';
 import {chromium,webkit,type Browser,type Route} from 'playwright';
 import {openDashboard} from './dashboard-browser.mjs';
 
@@ -12,6 +13,21 @@ before(async()=>{
  if(webkitAvailable)webkitBrowser=await webkit.launch();
 });
 after(async()=>{await Promise.all([chromiumBrowser?.close(),webkitBrowser?.close()]);});
+
+async function captureActivityState(page:import('playwright').Page){
+ return page.evaluate(()=>{
+  const app=document.querySelector<HTMLElement>('#app')!;
+  const heading=app.querySelector<HTMLElement>('[data-page-heading]')!;
+  return {
+   title:document.title,
+   heading:heading.textContent!.trim(),
+   headingCount:app.querySelectorAll('[data-page-heading]').length,
+   busy:app.getAttribute('aria-busy'),
+   loadingStatusCount:app.querySelectorAll('.page-loading[role="status"]').length,
+   headingFocused:document.activeElement===heading,
+  };
+ });
+}
 
 for(const engine of ['Chromium','WebKit'] as const){
 
@@ -85,31 +101,48 @@ test(engine+' compact panel keeps a single hidden route heading and a keyboard-a
 });
 
 test(engine+' abandons a pending lazy page after navigation and keeps the loading state accessible',{skip:engine==='WebKit'&&!webkitAvailable?'WebKit browser binary is unavailable in this environment.':false},async()=>{
+ const roomsModuleSource=await readFile(new URL('../rooms-page.mjs',import.meta.url),'utf8');
  let releaseModule!:()=>void;
- let reportModuleRequest!:()=>void;
+ let finishModuleRoute!:()=>void;
  const moduleGate=new Promise<void>(resolve=>{releaseModule=resolve;});
- const moduleRequested=new Promise<void>(resolve=>{reportModuleRequest=resolve;});
+ const moduleRouteFinished=new Promise<void>(resolve=>{finishModuleRoute=resolve;});
+ let moduleRouteStarted=false;
  const holdRoomsModule=async(route:Route):Promise<boolean>=>{
   if(new URL(route.request().url()).pathname!=='/ui/rooms-page.mjs')return false;
-  reportModuleRequest();
-  await moduleGate;
-  return false;
+  moduleRouteStarted=true;
+  try{
+   await moduleGate;
+   // Two frames after module evaluation let its dynamic-import promise and render continuation settle.
+   await route.fulfill({
+    status:200,
+    contentType:'text/javascript',
+    body:`${roomsModuleSource}\n;requestAnimationFrame(()=>requestAnimationFrame(()=>{globalThis.__somarisRoomsModuleEvaluationCheckpoint=true;}));`,
+   });
+   return true;
+  }finally{finishModuleRoute();}
  };
  const page=await openDashboard(engine==='Chromium'?chromiumBrowser:webkitBrowser!,engine==='Chromium'?'Desktop Chrome':'Desktop Safari',1280,560,holdRoomsModule);
  try{
+  const moduleRequest=page.waitForRequest(request=>new URL(request.url()).pathname==='/ui/rooms-page.mjs',{timeout:5000});
   await page.evaluate(()=>{location.hash='#rooms';});
-  await moduleRequested;
-  await page.locator('#app[aria-busy="true"] .page-loading[role="status"]').waitFor();
+  await moduleRequest;
+  await page.locator('#app[aria-busy="true"] .page-loading[role="status"]').waitFor({timeout:5000});
   await page.evaluate(()=>{location.hash='#activity';});
-  await page.locator('[data-page-heading]',{hasText:'Activity'}).waitFor();
-  assert.equal(await page.title(),'Activity · Somaris');
-  assert.equal(await page.evaluate(()=>document.activeElement?.getAttribute('data-page-heading')),'','the replacement route receives keyboard focus');
+  await page.locator('[data-page-heading]',{hasText:'Activity'}).waitFor({timeout:5000});
+  const activityState=await captureActivityState(page);
+  assert.equal(activityState.title,'Activity · Somaris');
+  assert.equal(activityState.heading,'Activity');
+  assert.equal(activityState.headingFocused,true,'the replacement route receives keyboard focus');
+  const moduleResponse=page.waitForResponse(response=>new URL(response.url()).pathname==='/ui/rooms-page.mjs',{timeout:5000});
   releaseModule();
-  await page.waitForTimeout(50);
-  assert.equal(await page.locator('#app[aria-busy="true"]').count(),0,'the obsolete loading state is removed');
-  assert.equal(await page.locator('[data-page-heading]').innerText(),'Activity','the late page result cannot replace the current route');
+  const response=await moduleResponse;
+  assert.equal(response.status(),200,'the delayed Rooms module response completed');
+  await page.waitForFunction(()=>Boolean((globalThis as typeof globalThis&{__somarisRoomsModuleEvaluationCheckpoint?:boolean}).__somarisRoomsModuleEvaluationCheckpoint),undefined,{timeout:5000});
+  const completedState=await captureActivityState(page);
+  assert.deepEqual(completedState,activityState,'the resolved lazy import cannot change the current route DOM, busy state, title, or focus');
  }finally{
   releaseModule();
+  if(moduleRouteStarted)await moduleRouteFinished;
   await page.close();
  }
 });
