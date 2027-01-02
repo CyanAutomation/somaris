@@ -1,7 +1,7 @@
 import {after,before,test} from 'node:test';
 import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
-import {chromium,webkit,type Browser} from 'playwright';
+import {chromium,webkit,type Browser,type Route} from 'playwright';
 import {openDashboard} from './dashboard-browser.mjs';
 
 let chromiumBrowser:Browser;
@@ -82,5 +82,35 @@ test(engine+' compact panel keeps a single hidden route heading and a keyboard-a
   await page.waitForFunction(()=>document.title==='Rooms · Somaris');
   assert.equal(await page.evaluate(()=>document.activeElement?.getAttribute('data-page-heading')),'','route heading receives focus after navigation');
  }finally{await page.close();}
+});
+
+test(engine+' abandons a pending lazy page after navigation and keeps the loading state accessible',{skip:engine==='WebKit'&&!webkitAvailable?'WebKit browser binary is unavailable in this environment.':false},async()=>{
+ let releaseModule!:()=>void;
+ let reportModuleRequest!:()=>void;
+ const moduleGate=new Promise<void>(resolve=>{releaseModule=resolve;});
+ const moduleRequested=new Promise<void>(resolve=>{reportModuleRequest=resolve;});
+ const holdRoomsModule=async(route:Route):Promise<boolean>=>{
+  if(new URL(route.request().url()).pathname!=='/ui/rooms-page.mjs')return false;
+  reportModuleRequest();
+  await moduleGate;
+  return false;
+ };
+ const page=await openDashboard(engine==='Chromium'?chromiumBrowser:webkitBrowser!,engine==='Chromium'?'Desktop Chrome':'Desktop Safari',1280,560,holdRoomsModule);
+ try{
+  await page.evaluate(()=>{location.hash='#rooms';});
+  await moduleRequested;
+  await page.locator('#app[aria-busy="true"] .page-loading[role="status"]').waitFor();
+  await page.evaluate(()=>{location.hash='#activity';});
+  await page.locator('[data-page-heading]',{hasText:'Activity'}).waitFor();
+  assert.equal(await page.title(),'Activity · Somaris');
+  assert.equal(await page.evaluate(()=>document.activeElement?.getAttribute('data-page-heading')),'','the replacement route receives keyboard focus');
+  releaseModule();
+  await page.waitForTimeout(50);
+  assert.equal(await page.locator('#app[aria-busy="true"]').count(),0,'the obsolete loading state is removed');
+  assert.equal(await page.locator('[data-page-heading]').innerText(),'Activity','the late page result cannot replace the current route');
+ }finally{
+  releaseModule();
+  await page.close();
+ }
 });
 }

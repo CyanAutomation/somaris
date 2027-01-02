@@ -2000,6 +2000,157 @@ function syncConnectionScreen() {
         app?.focus({ preventScroll: true });
     return blocked;
 }
+function captureRenderFocusSnapshot(target) {
+    const focused = document.activeElement;
+    if (!(focused instanceof HTMLElement))
+        return {
+            focusedBatchHeading: false,
+            focusedSummaryIndex: -1,
+            focusedPositionGraphic: null,
+            focusedPositionInput: null,
+            focusedInputId: '',
+            focusedAction: null,
+        };
+    const isInsideTarget = target.contains(focused);
+    return {
+        focusedBatchHeading: focused.hasAttribute('data-batch-heading'),
+        focusedSummaryIndex: focused.tagName === 'SUMMARY' && isInsideTarget ? [...target.querySelectorAll('summary')].indexOf(focused) : -1,
+        focusedPositionGraphic: focused.dataset.positionGraphic,
+        focusedPositionInput: focused.dataset.positionInput,
+        focusedInputId: focused.matches('input,select,textarea') ? focused.id : '',
+        focusedAction: isInsideTarget ? focused.dataset.action ?? null : null,
+    };
+}
+function captureRenderContext(route, target) {
+    const routeChanged = route !== lastCommittedRoute;
+    const focus = captureRenderFocusSnapshot(target);
+    const advancedSettings = target.querySelector('[data-settings-advanced]');
+    serviceSettingsAdvancedExpanded = advancedSettings?.open ?? serviceSettingsAdvancedExpanded;
+    return {
+        ...focus,
+        target,
+        route,
+        revision: ++pageRenderRevision,
+        routeChanged,
+        scrollY: window.scrollY,
+        openDisclosures: routeChanged ? [] : captureOpenDisclosures(target),
+        mobileScrollTop: target.querySelector('.device-list--mobile')?.scrollTop ?? 0,
+    };
+}
+function restoreCommittedRenderControlFocus(context) {
+    const { target, routeChanged } = context;
+    restoreRenderFocus(target, { action: context.focusedAction, positionGraphic: context.focusedPositionGraphic, positionInput: context.focusedPositionInput, inputId: context.focusedInputId, summaryIndex: context.focusedSummaryIndex, routeChanged });
+    if (!routeChanged && context.focusedBatchHeading)
+        target.querySelector('[data-batch-heading]')?.focus({ preventScroll: true });
+}
+function commitRenderedPage(context, content, forceReplace) {
+    if (context.revision !== pageRenderRevision || context.route !== page())
+        return;
+    const { target, route, routeChanged } = context;
+    target.removeAttribute('aria-busy');
+    target.removeAttribute('aria-label');
+    const markup = `${updateStatusMarkup()}${state.demoMode ? renderDemoBanner() : ''}${refreshStatusMarkup()}${content}`;
+    commitMarkup(target, markup, forceReplace, routeChanged);
+    restoreOpenDisclosures(target, context.openDisclosures);
+    for (const input of target.querySelectorAll('[data-codepoint-min], [data-codepoint-max]'))
+        syncPassphraseLengthValidity(input);
+    updateTopbar();
+    const mobileScroll = target.querySelector('.device-list--mobile');
+    if (mobileScroll)
+        mobileScroll.scrollTop = context.mobileScrollTop;
+    restoreCommittedRenderControlFocus(context);
+    document.title = documentTitleForRoute(route);
+    if (routeChanged)
+        focusRouteHeading(target);
+    serviceWorkerUpdateHandler?.onSafeStateChange();
+    window.scrollTo({ top: scrollPositionAfterRender({ routeChanged, scrollY: context.scrollY, routeScrollY: routeScrollPositions.get(route) }), behavior: 'instant' });
+    lastCommittedRoute = route;
+}
+function addPageMarkup(renderPage) {
+    return renderPage({
+        observations: state.observations,
+        managed: state.managed,
+        rooms: roomNamesFromDevices(state.managed, state.rooms),
+        demoMode: state.demoMode,
+        adapterAvailable: state.diagnostics?.scanner?.adapter_available === true,
+        visibleCount: visibleNearbyCount,
+    });
+}
+function settingsPageMarkup(renderPage, route) {
+    return renderPage({
+        themePreference,
+        displayPreference,
+        panelMode: document.documentElement.dataset.displayMode === 'panel',
+        pwaStatus: pwaStatus(),
+        demoMode: state.demoMode,
+        diagnostics: state.diagnostics,
+        simulators: state.simulators,
+        managedCount: state.managed.length,
+        serviceError: state.serviceError,
+        serverSettings,
+        serverSettingsError,
+        adminAuth,
+        adminAuthError,
+        setupChecks,
+        view: route.slice('settings/'.length),
+        serviceDraft: serviceSettingsDraft,
+        serviceHasChanges: serviceSettingsHasChanges(serviceSettingsDraft, serverSettings),
+        serviceFormInvalid: serviceSettingsDraftIsInvalid(serviceSettingsDraft, serverSettings),
+        serviceSaveStatus: serviceSettingsSaveStatus,
+        serviceSaving: serviceSettingsSaving,
+        advancedExpanded: serviceSettingsAdvancedExpanded,
+        ...healthFreshnessRenderProps(),
+        ...portableConfigRenderProps(),
+        ...configSyncRenderProps(),
+    });
+}
+function roomsPageMarkup(renderPage) {
+    const rooms = roomSummariesFromDevices(state.managed, state.rooms);
+    if (!selectedMobileRoomName || !rooms.some(room => room.name === selectedMobileRoomName))
+        selectedMobileRoomName = rooms[0]?.name || null;
+    return renderPage({
+        rooms,
+        devices: state.managed.map(device => ({ id: device.enrollment.id, label: device.enrollment.label || 'Blind', room: device.enrollment.room, room_id: device.enrollment.room_id })),
+        editingRoomName,
+        editingRoomPresentationId,
+        confirmingRoomRemoval,
+        creatingRoom,
+        selectedRoomName: selectedMobileRoomName,
+        mobileMode: document.documentElement.dataset.displayMode === 'mobile',
+        batchMarkupForRoom: roomManagementBatchMarkup,
+    });
+}
+function loadedRouteMarkup(route) {
+    if (route === 'add' && addPageModule.loaded)
+        return addPageMarkup(addPageModule.loaded.renderAddDevicePage);
+    if (isSettingsRoute(route) && settingsPageModule.loaded)
+        return settingsPageMarkup(settingsPageModule.loaded.renderSettingsPage, route);
+    if (route === 'rooms' && roomsPageModule.loaded)
+        return roomsPageMarkup(roomsPageModule.loaded.renderRoomsPage);
+    return null;
+}
+function lazyRouteMarkup(route) {
+    if (route === 'add')
+        return addPageModule.load().then(({ renderAddDevicePage }) => addPageMarkup(renderAddDevicePage));
+    if (route === 'rooms')
+        return roomsPageModule.load().then(({ renderRoomsPage }) => roomsPageMarkup(renderRoomsPage));
+    if (isSettingsRoute(route))
+        return settingsPageModule.load().then(({ renderSettingsPage }) => settingsPageMarkup(renderSettingsPage, route));
+    return null;
+}
+function showPageLoading(target) {
+    target.setAttribute('aria-busy', 'true');
+    target.innerHTML = '<p class="page-loading" role="status">Loading page…</p>';
+    updateTopbar();
+}
+function prepareRenderRoute(route) {
+    document.documentElement.dataset.mobileScreen = document.documentElement.dataset.displayMode === 'mobile' && route === 'home' ? 'focus' : 'scroll';
+    maintainConfigSyncPolling(route);
+    if (isSettingsRoute(route) && !serverSettings && !serverSettingsError)
+        loadServerSettings();
+    else if (route === 'settings/health' && lastCommittedRoute !== route)
+        loadServerSettings(true);
+}
 function render(forceReplace = false) {
     if (!app)
         return;
@@ -2007,170 +2158,19 @@ function render(forceReplace = false) {
         return;
     pendingQuietRender = false;
     const route = page();
-    document.documentElement.dataset.mobileScreen = document.documentElement.dataset.displayMode === 'mobile' && route === 'home' ? 'focus' : 'scroll';
-    maintainConfigSyncPolling(route);
-    if (isSettingsRoute(route) && !serverSettings && !serverSettingsError)
-        loadServerSettings();
-    else if (route === 'settings/health' && lastCommittedRoute !== route)
-        loadServerSettings(true);
-    const revision = ++pageRenderRevision;
-    const routeChanged = route !== lastCommittedRoute;
-    const scrollY = window.scrollY;
-    const openDisclosures = !routeChanged ? captureOpenDisclosures(app) : [];
-    const mobileScrollTop = app.querySelector('.device-list--mobile')?.scrollTop ?? 0;
-    const activeElement = document.activeElement;
-    const focusedBatchHeading = activeElement instanceof HTMLElement && activeElement.hasAttribute('data-batch-heading');
-    const focusedSummaryIndex = activeElement instanceof HTMLElement && activeElement.tagName === 'SUMMARY' && app.contains(activeElement)
-        ? [...app.querySelectorAll('summary')].indexOf(activeElement)
-        : -1;
-    const advancedSettings = app.querySelector('[data-settings-advanced]');
-    if (advancedSettings)
-        serviceSettingsAdvancedExpanded = advancedSettings.open;
-    const focusedPositionGraphic = activeElement instanceof HTMLElement ? activeElement.dataset.positionGraphic : null;
-    const focusedPositionInput = activeElement instanceof HTMLElement ? activeElement.dataset.positionInput : null;
-    const focusedInputId = activeElement instanceof HTMLElement && activeElement.matches('input,select,textarea') ? activeElement.id : '';
-    const focusedAction = activeElement instanceof HTMLElement && app.contains(activeElement)
-        ? activeElement.dataset.action ?? null
-        : null;
+    prepareRenderRoute(route);
+    const context = captureRenderContext(route, app);
     document.documentElement.dataset.theme = themePreference;
-    const commit = (content) => {
-        if (!app || revision !== pageRenderRevision || route !== page())
-            return;
-        app.removeAttribute('aria-busy');
-        app.removeAttribute('aria-label');
-        const markup = `${updateStatusMarkup()}${state.demoMode ? renderDemoBanner() : ''}${refreshStatusMarkup()}${content}`;
-        commitMarkup(app, markup, forceReplace, routeChanged);
-        restoreOpenDisclosures(app, openDisclosures);
-        for (const input of app.querySelectorAll('[data-codepoint-min], [data-codepoint-max]'))
-            syncPassphraseLengthValidity(input);
-        updateTopbar();
-        const mobileScroll = app.querySelector('.device-list--mobile');
-        if (mobileScroll)
-            mobileScroll.scrollTop = mobileScrollTop;
-        restoreRenderFocus(app, { action: focusedAction, positionGraphic: focusedPositionGraphic, positionInput: focusedPositionInput, inputId: focusedInputId, summaryIndex: focusedSummaryIndex, routeChanged });
-        if (!routeChanged && focusedBatchHeading)
-            app.querySelector('[data-batch-heading]')?.focus({ preventScroll: true });
-        document.title = documentTitleForRoute(route);
-        if (routeChanged)
-            focusRouteHeading(app);
-        serviceWorkerUpdateHandler?.onSafeStateChange();
-        window.scrollTo({ top: scrollPositionAfterRender({ routeChanged, scrollY, routeScrollY: routeScrollPositions.get(route) }), behavior: 'instant' });
-        lastCommittedRoute = route;
-    };
-    if (route === 'add' && addPageModule.loaded) {
-        commit(addPageModule.loaded.renderAddDevicePage({
-            observations: state.observations,
-            managed: state.managed,
-            rooms: roomNamesFromDevices(state.managed, state.rooms),
-            demoMode: state.demoMode,
-            adapterAvailable: state.diagnostics?.scanner?.adapter_available === true,
-            visibleCount: visibleNearbyCount,
-        }));
+    const commit = (content) => commitRenderedPage(context, content, forceReplace);
+    const loadedMarkup = loadedRouteMarkup(route);
+    if (loadedMarkup !== null) {
+        commit(loadedMarkup);
         return;
     }
-    if (isSettingsRoute(route) && settingsPageModule.loaded) {
-        commit(settingsPageModule.loaded.renderSettingsPage({
-            themePreference,
-            displayPreference,
-            panelMode: document.documentElement.dataset.displayMode === 'panel',
-            pwaStatus: pwaStatus(),
-            demoMode: state.demoMode,
-            diagnostics: state.diagnostics,
-            simulators: state.simulators,
-            managedCount: state.managed.length,
-            serviceError: state.serviceError,
-            serverSettings,
-            serverSettingsError,
-            adminAuth,
-            adminAuthError,
-            setupChecks,
-            view: route.slice('settings/'.length),
-            serviceDraft: serviceSettingsDraft,
-            serviceHasChanges: serviceSettingsHasChanges(serviceSettingsDraft, serverSettings),
-            serviceFormInvalid: serviceSettingsDraftIsInvalid(serviceSettingsDraft, serverSettings),
-            serviceSaveStatus: serviceSettingsSaveStatus,
-            serviceSaving: serviceSettingsSaving,
-            advancedExpanded: serviceSettingsAdvancedExpanded,
-            ...healthFreshnessRenderProps(),
-            ...portableConfigRenderProps(),
-            ...configSyncRenderProps(),
-        }));
-        return;
-    }
-    if (route === 'rooms' && roomsPageModule.loaded) {
-        const rooms = roomSummariesFromDevices(state.managed, state.rooms);
-        if (!selectedMobileRoomName || !rooms.some(room => room.name === selectedMobileRoomName))
-            selectedMobileRoomName = rooms[0]?.name || null;
-        commit(roomsPageModule.loaded.renderRoomsPage({
-            rooms,
-            devices: state.managed.map(device => ({ id: device.enrollment.id, label: device.enrollment.label || 'Blind', room: device.enrollment.room, room_id: device.enrollment.room_id })),
-            editingRoomName,
-            editingRoomPresentationId,
-            confirmingRoomRemoval,
-            creatingRoom,
-            selectedRoomName: selectedMobileRoomName,
-            mobileMode: document.documentElement.dataset.displayMode === 'mobile',
-            batchMarkupForRoom: roomManagementBatchMarkup,
-        }));
-        return;
-    }
-    if (route === 'add' || isSettingsRoute(route) || route === 'rooms') {
-        app.setAttribute('aria-busy', 'true');
-        app.innerHTML = '<p class="page-loading" role="status">Loading page…</p>';
-        updateTopbar();
-        const content = route === 'add'
-            ? addPageModule.load().then(({ renderAddDevicePage }) => renderAddDevicePage({
-                observations: state.observations,
-                managed: state.managed,
-                rooms: roomNamesFromDevices(state.managed, state.rooms),
-                demoMode: state.demoMode,
-                adapterAvailable: state.diagnostics?.scanner?.adapter_available === true,
-                visibleCount: visibleNearbyCount,
-            }))
-            : route === 'rooms'
-                ? roomsPageModule.load().then(({ renderRoomsPage }) => {
-                    const rooms = roomSummariesFromDevices(state.managed, state.rooms);
-                    if (!selectedMobileRoomName || !rooms.some(room => room.name === selectedMobileRoomName))
-                        selectedMobileRoomName = rooms[0]?.name || null;
-                    return renderRoomsPage({
-                        rooms,
-                        devices: state.managed.map(device => ({ id: device.enrollment.id, label: device.enrollment.label || 'Blind', room: device.enrollment.room, room_id: device.enrollment.room_id })),
-                        editingRoomName,
-                        editingRoomPresentationId,
-                        confirmingRoomRemoval,
-                        creatingRoom,
-                        selectedRoomName: selectedMobileRoomName,
-                        mobileMode: document.documentElement.dataset.displayMode === 'mobile',
-                        batchMarkupForRoom: roomManagementBatchMarkup,
-                    });
-                })
-                : settingsPageModule.load().then(({ renderSettingsPage }) => renderSettingsPage({
-                    themePreference,
-                    displayPreference,
-                    panelMode: document.documentElement.dataset.displayMode === 'panel',
-                    pwaStatus: pwaStatus(),
-                    demoMode: state.demoMode,
-                    diagnostics: state.diagnostics,
-                    simulators: state.simulators,
-                    managedCount: state.managed.length,
-                    serviceError: state.serviceError,
-                    serverSettings,
-                    serverSettingsError,
-                    adminAuth,
-                    adminAuthError,
-                    setupChecks,
-                    view: route.slice('settings/'.length),
-                    serviceDraft: serviceSettingsDraft,
-                    serviceHasChanges: serviceSettingsHasChanges(serviceSettingsDraft, serverSettings),
-                    serviceFormInvalid: serviceSettingsDraftIsInvalid(serviceSettingsDraft, serverSettings),
-                    serviceSaveStatus: serviceSettingsSaveStatus,
-                    serviceSaving: serviceSettingsSaving,
-                    advancedExpanded: serviceSettingsAdvancedExpanded,
-                    ...healthFreshnessRenderProps(),
-                    ...portableConfigRenderProps(),
-                    ...configSyncRenderProps(),
-                }));
-        void content.then(commit).catch(() => commit('<div class="notice" role="alert">This page could not be loaded. Try opening it again.</div>'));
+    const pendingMarkup = lazyRouteMarkup(route);
+    if (pendingMarkup !== null) {
+        showPageLoading(app);
+        void pendingMarkup.then(commit).catch(() => commit('<div class="notice" role="alert">This page could not be loaded. Try opening it again.</div>'));
         return;
     }
     commit(pageContent(route));
